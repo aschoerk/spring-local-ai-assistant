@@ -1,0 +1,20 @@
+server:
+  port: 8080
+
+spring:
+  ai:
+    openai:
+      api-key: ${OPENROUTER_API_KEY:sk-or-v1-placeholder}
+      base-url: https://openrouter.ai/api/v1
+      chat:
+        options:
+          model: ${AI_MODEL:anthropic/claude-3.5-sonnet}
+          temperature: 0.7
+
+app:
+  allowed-base-path: ${ALLOWED_BASE_PATH:/home/llmuser/shared}
+  tavily-api-key: ${TAVILY_API_KEY:}
+
+logging:
+  level:
+    org.springframework.ai: INFO
