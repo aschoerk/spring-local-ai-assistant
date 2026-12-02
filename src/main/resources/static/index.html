@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Local AI Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-gray-100 min-h-screen" x-data="chatApp()">
+  <div class="max-w-4xl mx-auto p-4">
+    <h1 class="text-3xl font-bold mb-4 text-gray-800">Local AI Assistant</h1>
+    <p class="text-sm text-gray-600 mb-6">OpenRouter / OpenAI-compatible · System tools · Restricted file access · Runs as llmuser</p>
+
+    <div class="bg-white rounded-lg shadow p-4 mb-4 h-96 overflow-y-auto" id="messages">
+      <template x-for="msg in messages" :key="msg.id">
+        <div class="mb-3" :class="msg.role === 'user' ? 'text-right' : 'text-left'">
+          <span class="inline-block px-4 py-2 rounded-lg"
+                :class="msg.role === 'user' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-800'"
+                x-text="msg.content"></span>
+        </div>
+      </template>
+    </div>
+
+    <div class="flex gap-2">
+      <input x-model="input" @keyup.enter="send()"
+             class="flex-1 border rounded px-3 py-2" placeholder="Ask something... (tools available for search, system, files)">
+      <button @click="send()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Send</button>
+    </div>
+
+    <div class="mt-6 text-xs text-gray-500">
+      <p>Configure via env: OPENROUTER_API_KEY, AI_MODEL, ALLOWED_BASE_PATH, TAVILY_API_KEY</p>
+      <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
+    </div>
+  </div>
+
+  <script>
+    function chatApp() {
+      return {
+        messages: [],
+        input: '',
+        nextId: 1,
+        async send() {
+          const text = this.input.trim();
+          if (!text) return;
+          this.messages.push({ id: this.nextId++, role: 'user', content: text });
+          this.input = '';
+          try {
+            const res = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ message: text })
+            });
+            const data = await res.json();
+            this.messages.push({ id: this.nextId++, role: 'assistant', content: data.reply || '(no reply)' });
+          } catch (e) {
+            this.messages.push({ id: this.nextId++, role: 'assistant', content: 'Error: ' + e.message });
+          }
+          this.$nextTick(() => {
+            const el = document.getElementById('messages');
+            el.scrollTop = el.scrollHeight;
+          });
+        }
+      }
+    }
+  </script>
+</body>
+</html>
