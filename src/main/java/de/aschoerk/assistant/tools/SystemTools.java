@@ -29,7 +29,11 @@ public class SystemTools {
         info.put("physicalCores", cpu.getPhysicalProcessorCount());
         info.put("totalMemoryGB", String.format("%.2f", mem.getTotal() / 1e9));
         info.put("availableMemoryGB", String.format("%.2f", mem.getAvailable() / 1e9));
-        info.put("loadAverage", os.getSystemLoadAverage(1));
+        // OSHI exposes load averages on the CPU, not on the OperatingSystem
+        double[] loadAverage = cpu.getSystemLoadAverage(3);
+        info.put("loadAverage1m", loadAverage.length > 0 ? String.format("%.2f", loadAverage[0]) : "n/a");
+        info.put("loadAverage5m", loadAverage.length > 1 ? String.format("%.2f", loadAverage[1]) : "n/a");
+        info.put("loadAverage15m", loadAverage.length > 2 ? String.format("%.2f", loadAverage[2]) : "n/a");
 
         return info.toString();
     }

@@ -7,10 +7,118 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
 </head>
-<body class="bg-gray-100 min-h-screen" x-data="chatApp()">
+<body class="bg-gray-100 min-h-screen" x-data="chatApp()" x-init="loadSettings()">
   <div class="max-w-4xl mx-auto p-4">
     <h1 class="text-3xl font-bold mb-4 text-gray-800">Local AI Assistant</h1>
-    <p class="text-sm text-gray-600 mb-6">OpenRouter / OpenAI-compatible · System tools · Restricted file access · Runs as llmuser</p>
+    <p class="text-sm text-gray-600 mb-6">System tools · Restricted file access · Shell access · Runs as llmuser</p>
+
+    <!-- LLM settings -->
+    <div class="bg-white rounded-lg shadow p-4 mb-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-gray-800">
+          LLM settings
+          <span class="ml-2 text-xs font-normal text-gray-500"
+                x-text="settings.providerLabel ? settings.providerLabel + ' / ' + settings.model : ''"></span>
+        </h2>
+        <button @click="showSettings = !showSettings" class="text-sm text-blue-600"
+                x-text="showSettings ? 'Hide' : 'Edit'"></button>
+      </div>
+
+      <div x-show="showSettings" class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Provider</span>
+          <select x-model="form.provider" @change="onProviderChange()" class="border rounded px-2 py-1.5">
+            <template x-for="p in providers" :key="p.id">
+              <option :value="p.id" x-text="p.label"></option>
+            </template>
+          </select>
+        </label>
+
+        <div class="flex flex-col gap-1 md:col-span-2" @click.outside="modelOpen = false">
+          <span class="text-gray-600 flex items-center justify-between">
+            <span>Model</span>
+            <span class="text-xs text-gray-400" x-show="modelInfo" x-text="modelInfo"></span>
+          </span>
+          <div class="flex gap-1">
+            <button type="button" @click="toggleModelList()"
+                    class="border rounded px-2 py-1.5 flex-1 bg-white text-left truncate"
+                    :class="form.model ? 'text-gray-900' : 'text-gray-400'">
+              <span x-text="form.model || '(select a model)'"></span>
+              <span class="float-right text-gray-400" x-text="modelOpen ? '▲' : '▼'"></span>
+            </button>
+            <button type="button" @click="loadModels(true)" :disabled="loadingModels"
+                    title="Reload model list from provider"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50"
+                    x-text="loadingModels ? '…' : '↻'"></button>
+          </div>
+
+          <div x-show="modelOpen"
+               class="border rounded bg-white shadow">
+            <div class="p-2 border-b">
+              <input x-model="modelFilter" x-ref="modelFilterInput"
+                     @keydown.enter.prevent="pickFirstMatch()"
+                     @keydown.escape="modelOpen = false"
+                     class="border rounded px-2 py-1 w-full text-sm"
+                     placeholder="Filter models…"/>
+            </div>
+            <div class="max-h-64 overflow-y-auto">
+              <template x-for="m in filteredModels()" :key="m">
+                <button type="button" @click="chooseModel(m)"
+                        class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 truncate"
+                        :class="m === form.model ? 'bg-blue-100 font-medium' : ''"
+                        x-text="m"></button>
+              </template>
+              <div x-show="filteredModels().length === 0" class="px-3 py-2 text-xs text-gray-500">
+                No models match.
+              </div>
+              <button type="button"
+                      x-show="modelFilter.trim() && !filteredModels().includes(modelFilter.trim())"
+                      @click="chooseModel(modelFilter.trim())"
+                      class="block w-full text-left px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50 border-t">
+                Use custom id “<span x-text="modelFilter.trim()"></span>”
+              </button>
+            </div>
+          </div>
+
+          <span class="text-xs text-red-600" x-show="modelError" x-text="modelError"></span>
+        </div>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">Base URL</span>
+          <input x-model="form.baseUrl" class="border rounded px-2 py-1.5"
+                 placeholder="https://…/v1 (leave empty for provider default)"/>
+        </label>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">
+            API key
+            <span class="text-xs text-gray-400" x-show="settings.apiKeyConfigured"
+                  x-text="'— currently ' + settings.apiKeyMasked"></span>
+          </span>
+          <input x-model="form.apiKey" type="password" autocomplete="off" class="border rounded px-2 py-1.5"
+                 :placeholder="settings.apiKeyConfigured ? 'leave empty to keep current key' : 'API key'"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Temperature</span>
+          <input x-model.number="form.temperature" type="number" step="0.1" min="0" max="2"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <div class="flex items-end gap-2">
+          <button @click="testProvider()" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test provider</button>
+          <button @click="testModel()" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test model</button>
+          <button @click="saveSettings()" :disabled="busy"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">Save &amp; apply</button>
+        </div>
+
+        <div x-show="status" class="md:col-span-2 text-xs rounded p-2 whitespace-pre-wrap"
+             :class="statusOk ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'"
+             x-text="status"></div>
+      </div>
+    </div>
 
     <div class="bg-white rounded-lg shadow p-4 mb-4 h-96 overflow-y-auto" id="messages">
       <template x-for="msg in messages" :key="msg.id">
@@ -29,7 +137,7 @@
     </div>
 
     <div class="mt-6 text-xs text-gray-500">
-      <p>Configure via env: OPENROUTER_API_KEY, AI_MODEL, ALLOWED_BASE_PATH, TAVILY_API_KEY</p>
+      <p>Defaults can be set via env: AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL, ALLOWED_BASE_PATH, TAVILY_API_KEY</p>
       <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
     </div>
   </div>
@@ -40,6 +148,206 @@
         messages: [],
         input: '',
         nextId: 1,
+        showSettings: false,
+        busy: false,
+        status: '',
+        statusOk: true,
+        providers: [],
+        settings: {},
+        form: { provider: '', baseUrl: '', apiKey: '', model: '', temperature: 0.7 },
+        modelList: [],
+        modelFilter: '',
+        modelInfo: '',
+        modelError: '',
+        modelOpen: false,
+        loadingModels: false,
+
+        filteredModels() {
+          const needle = (this.modelFilter || '').trim().toLowerCase();
+          const list = needle
+            ? this.modelList.filter(m => m.toLowerCase().includes(needle))
+            : this.modelList;
+          return list.slice(0, 500);
+        },
+
+        toggleModelList() {
+          this.modelOpen = !this.modelOpen;
+          if (this.modelOpen) {
+            this.$nextTick(() => this.$refs.modelFilterInput && this.$refs.modelFilterInput.focus());
+          }
+        },
+
+        chooseModel(id) {
+          this.form.model = id || '';
+          this.modelOpen = false;
+          this.modelFilter = '';
+        },
+
+        pickFirstMatch() {
+          const typed = (this.modelFilter || '').trim();
+          const matches = this.filteredModels();
+          if (matches.length > 0) {
+            this.chooseModel(matches[0]);
+          } else if (typed) {
+            this.chooseModel(typed);
+          }
+        },
+
+        async loadModels(announce) {
+          if (!this.form.apiKey && this.settings.apiKeyRequired && !this.settings.apiKeyConfigured) {
+            this.modelList = this.form.model ? [this.form.model] : [];
+            this.modelInfo = 'enter an API key to load models';
+            this.modelError = '';
+            return;
+          }
+          this.loadingModels = true;
+          this.modelError = '';
+          try {
+            const data = await fetch('/api/settings/models', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.payload())
+            }).then(r => r.json());
+            if (!data.ok) {
+              this.modelError = data.error || 'Could not load models.';
+              this.modelInfo = '';
+              return;
+            }
+            const list = (data.models || []).slice();
+            if (this.form.model && !list.includes(this.form.model)) {
+              list.unshift(this.form.model);
+            }
+            this.modelList = list;
+            this.modelInfo = `${data.modelCount} models`;
+            if (announce) {
+              this.setStatus(`Loaded ${data.modelCount} models from ${data.baseUrl} (${data.latencyMs} ms)`, true);
+            }
+          } catch (e) {
+            this.modelError = e.message;
+          } finally {
+            this.loadingModels = false;
+          }
+        },
+
+        async loadSettings() {
+          try {
+            const [s, p] = await Promise.all([
+              fetch('/api/settings').then(r => r.json()),
+              fetch('/api/settings/providers').then(r => r.json())
+            ]);
+            this.settings = s;
+            this.providers = p;
+            this.form.provider = s.provider;
+            this.form.baseUrl = s.baseUrl;
+            this.form.temperature = s.temperature;
+            this.form.apiKey = '';
+            this.chooseModel(s.model);
+            await this.loadModels(false);
+          } catch (e) {
+            this.setStatus('Could not load settings: ' + e.message, false);
+          }
+        },
+
+        onProviderChange() {
+          const preset = this.providers.find(p => p.id === this.form.provider);
+          if (!preset) return;
+          this.form.baseUrl = preset.baseUrl;
+          this.modelList = [];
+          this.modelInfo = '';
+          this.modelError = '';
+          this.form.model = preset.defaultModel || '';
+          this.loadModels(false);
+        },
+
+        payload() {
+          const body = {
+            provider: this.form.provider,
+            baseUrl: this.form.baseUrl,
+            model: this.form.model,
+            temperature: this.form.temperature
+          };
+          if (this.form.apiKey && this.form.apiKey.trim()) {
+            body.apiKey = this.form.apiKey;
+          }
+          return body;
+        },
+
+        setStatus(text, ok) {
+          this.status = text;
+          this.statusOk = ok;
+        },
+
+        async testProvider() {
+          this.busy = true;
+          this.setStatus('Testing provider…', true);
+          try {
+            const data = await fetch('/api/settings/test-provider', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.payload())
+            }).then(r => r.json());
+            if (data.ok) {
+              const sample = (data.models || []).slice(0, 5).join(', ');
+              this.setStatus(`Provider OK (${data.latencyMs} ms) at ${data.baseUrl}\n` +
+                `${data.modelCount} models available${sample ? ': ' + sample : ''}`, true);
+              this.loadModels(false);
+            } else {
+              this.setStatus('Provider test failed: ' + data.error, false);
+            }
+          } catch (e) {
+            this.setStatus('Provider test failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        async testModel() {
+          this.busy = true;
+          this.setStatus('Testing model…', true);
+          try {
+            const data = await fetch('/api/settings/test-model', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.payload())
+            }).then(r => r.json());
+            if (data.ok) {
+              this.setStatus(`Model OK (${data.latencyMs} ms): ${data.model} replied "${data.reply}"`, true);
+            } else {
+              this.setStatus('Model test failed: ' + data.error, false);
+            }
+          } catch (e) {
+            this.setStatus('Model test failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        async saveSettings() {
+          this.busy = true;
+          this.setStatus('Saving…', true);
+          try {
+            const res = await fetch('/api/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.payload())
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              this.setStatus('Save failed: ' + (data.error || res.status), false);
+              return;
+            }
+            this.settings = data;
+            this.form.apiKey = '';
+            this.form.baseUrl = data.baseUrl;
+            this.chooseModel(data.model);
+            this.setStatus(`Applied ${data.providerLabel} / ${data.model}`, true);
+          } catch (e) {
+            this.setStatus('Save failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
         async send() {
           const text = this.input.trim();
           if (!text) return;

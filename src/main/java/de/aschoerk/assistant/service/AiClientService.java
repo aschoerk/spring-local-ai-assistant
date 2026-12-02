@@ -1,0 +1,525 @@
+package de.aschoerk.assistant.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import de.aschoerk.assistant.config.AiProvider;
+import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.tools.FileTools;
+import de.aschoerk.assistant.tools.LoggingToolCallback;
+import de.aschoerk.assistant.tools.ShellTools;
+import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.WebSearchTools;
+import de.aschoerk.assistant.web.SettingsRequest;
+import io.micrometer.observation.ObservationRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.model.tool.DefaultToolCallingManager;
+import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.method.MethodToolCallbackProvider;
+import org.springframework.http.HttpHeaders;
+import org.springframework.lang.NonNull;
+import org.springframework.retry.support.RetryTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
+import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Owns the currently active LLM connection. The provider, base URL, API key and model
+ * can be changed at runtime ({@link #updateSettings}) and are verified with
+ * {@link #testProvider} / {@link #testModel} before being applied. Changes are
+ * persisted so they survive restarts.
+ */
+@Service
+public class AiClientService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AiClientService.class);
+
+    private static final String SYSTEM_PROMPT =
+        "You are a helpful local assistant running on the user's machine as a non-privileged user. " +
+        "You can search the web when needed, inspect the system, work with files under the allowed base directory, " +
+        "and run shell commands with the shell tool. Prefer the dedicated file/system tools for simple operations " +
+        "and use the shell only when it is the right tool (git, process inspection, scripts, text processing). " +
+        "Shell commands run non-interactively and are killed after a timeout, so pass flags like -y or --no-pager " +
+        "and avoid commands that wait for input. Privileged commands (sudo, su, doas, pkexec) are not allowed; " +
+        "if a task needs root, explain what the user should run. " +
+        "Be concise and practical. When using tools, summarize the results clearly.";
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final @NonNull ToolCallback[] toolCallbacks;
+    private final Path settingsFile;
+    private final int testTimeoutSeconds;
+
+    private volatile AiSettings settings;
+    private volatile ChatClient chatClient;
+
+    public AiClientService(AppProperties props,
+                           WebSearchTools webSearchTools,
+                           SystemTools systemTools,
+                           FileTools fileTools,
+                           ShellTools shellTools) {
+        ToolCallback[] found = MethodToolCallbackProvider.builder()
+            .toolObjects(webSearchTools, systemTools, fileTools, shellTools)
+            .build()
+            .getToolCallbacks();
+        this.toolCallbacks = new ToolCallback[found.length];
+        for (int i = 0; i < found.length; i++) {
+            this.toolCallbacks[i] = new LoggingToolCallback(found[i]);
+        }
+
+        AppProperties.Ai aiProps = props.getAi();
+        this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
+        this.testTimeoutSeconds = aiProps.getTestTimeoutSeconds();
+
+        AiSettings initial = loadPersisted();
+        if (initial == null) {
+            initial = new AiSettings(
+                AiProvider.from(aiProps.getProvider()),
+                blankToNull(aiProps.getBaseUrl()) != null
+                    ? aiProps.getBaseUrl()
+                    : AiProvider.from(aiProps.getProvider()).defaultBaseUrl(),
+                aiProps.getApiKey(),
+                blankToNull(aiProps.getModel()) != null
+                    ? aiProps.getModel()
+                    : AiProvider.from(aiProps.getProvider()).defaultModel(),
+                aiProps.getTemperature());
+        }
+        apply(initial);
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    public AiSettings current() {
+        return settings;
+    }
+
+    public Map<String, Object> currentView() {
+        return settings.toView();
+    }
+
+    public List<Map<String, Object>> providerPresets() {
+        List<Map<String, Object>> presets = new ArrayList<>();
+        for (AiProvider p : AiProvider.all()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", p.id());
+            m.put("label", p.label());
+            m.put("baseUrl", p.defaultBaseUrl());
+            m.put("requiresApiKey", p.requiresApiKey());
+            m.put("defaultModel", p.defaultModel());
+            presets.add(m);
+        }
+        return presets;
+    }
+
+    /** Defines provider, base URL, API key and model and applies them immediately. */
+    public synchronized Map<String, Object> updateSettings(SettingsRequest request) {
+        AiSettings candidate = merge(settings, request);
+        AiSettings applied = apply(candidate);
+        persist(applied);
+        LOG.info("LLM settings changed: provider={} baseUrl={} model={} apiKeyConfigured={}",
+            applied.provider().id(), applied.baseUrl(), applied.model(), applied.hasApiKey());
+        return applied.toView();
+    }
+
+    // ------------------------------------------------------------------- testing
+
+    /** Lists every model id the provider offers, for the model picker. */
+    public Map<String, Object> listModels(SettingsRequest request) {
+        AiSettings candidate;
+        try {
+            candidate = request == null ? settings : merge(settings, request);
+        } catch (Exception e) {
+            return failure(e.getMessage(), 0, null);
+        }
+        String validation = validateEndpoint(candidate);
+        if (validation != null) {
+            return failure(validation, 0, candidate);
+        }
+
+        long start = System.nanoTime();
+        try {
+            List<String> models = fetchModelIds(candidate);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("ok", true);
+            result.put("provider", candidate.provider().id());
+            result.put("baseUrl", candidate.baseUrl());
+            result.put("latencyMs", elapsedMillis(start));
+            result.put("modelCount", models.size());
+            result.put("models", models);
+            return result;
+        } catch (WebClientResponseException e) {
+            return failure(modelFetchHint(e), elapsedMillis(start), candidate);
+        } catch (Exception e) {
+            return failure("Could not list models at " + candidate.baseUrl() + ": " + rootMessage(e),
+                elapsedMillis(start), candidate);
+        }
+    }
+
+    /** Checks that the provider endpoint answers and that the API key is accepted. */
+    public Map<String, Object> testProvider(SettingsRequest request) {
+        AiSettings candidate;
+        try {
+            candidate = request == null ? settings : merge(settings, request);
+        } catch (Exception e) {
+            return failure(e.getMessage(), 0, null);
+        }
+        String validation = validate(candidate);
+        if (validation != null) {
+            return failure(validation, 0, candidate);
+        }
+
+        long start = System.nanoTime();
+        try {
+            List<String> all = fetchModelIds(candidate);
+            List<String> models = all.size() > 25 ? new ArrayList<>(all.subList(0, 25)) : all;
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("ok", true);
+            result.put("provider", candidate.provider().id());
+            result.put("baseUrl", candidate.baseUrl());
+            result.put("latencyMs", elapsedMillis(start));
+            result.put("modelCount", all.size());
+            result.put("models", models);
+            return result;
+        } catch (WebClientResponseException e) {
+            return failure(modelFetchHint(e), elapsedMillis(start), candidate);
+        } catch (Exception e) {
+            return failure("Could not reach provider at " + candidate.baseUrl() + ": " + rootMessage(e),
+                elapsedMillis(start), candidate);
+        }
+    }
+
+    /** Fetches and sorts the model ids exposed by the OpenAI-compatible {@code /models} endpoint. */
+    private List<String> fetchModelIds(AiSettings candidate) throws Exception {
+        Endpoint endpoint = resolveEndpoint(candidate.baseUrl());
+        WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
+            // /models lists can be large (OpenRouter ~1 MB)
+            .exchangeStrategies(ExchangeStrategies.builder()
+                .codecs(c -> c.defaultCodecs().maxInMemorySize(16 * 1024 * 1024))
+                .build());
+        if (candidate.hasApiKey()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
+        }
+        String body = builder.build().get().uri("/models")
+            .retrieve()
+            .bodyToMono(String.class)
+            .block(Duration.ofSeconds(testTimeoutSeconds));
+
+        JsonNode data = mapper.readTree(body == null ? "{}" : body).path("data");
+        List<String> models = new ArrayList<>();
+        if (data.isArray()) {
+            for (JsonNode item : data) {
+                String id = item.path("id").asText("");
+                if (!id.isBlank()) {
+                    models.add(id);
+                }
+            }
+        }
+        models.sort(String.CASE_INSENSITIVE_ORDER);
+        return models;
+    }
+
+    private String modelFetchHint(WebClientResponseException e) {
+        String hint = e.getStatusCode().value() == 401 || e.getStatusCode().value() == 403
+            ? "API key rejected — check the key for this provider."
+            : "Provider answered with an error.";
+        return hint + " HTTP " + e.getStatusCode().value() + ": "
+            + abbreviate(e.getResponseBodyAsString());
+    }
+
+    /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
+    public Map<String, Object> testModel(SettingsRequest request) {
+        AiSettings candidate;
+        try {
+            candidate = request == null ? settings : merge(settings, request);
+        } catch (Exception e) {
+            return failure(e.getMessage(), 0, null);
+        }
+        String validation = validate(candidate);
+        if (validation != null) {
+            return failure(validation, 0, candidate);
+        }
+
+        long start = System.nanoTime();
+        try {
+            ChatClient client = buildChatClient(candidate, false);
+            ChatResponse response = client.prompt()
+                .user("Reply with exactly one word: OK")
+                .call()
+                .chatResponse();
+
+            String reply = response == null || response.getResult() == null
+                || response.getResult().getOutput() == null
+                ? ""
+                : String.valueOf(response.getResult().getOutput().getText());
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("ok", true);
+            result.put("provider", candidate.provider().id());
+            result.put("baseUrl", candidate.baseUrl());
+            result.put("model", candidate.model());
+            result.put("latencyMs", elapsedMillis(start));
+            result.put("reply", reply);
+            return result;
+        } catch (Exception e) {
+            return failure("Model '" + candidate.model() + "' did not answer: " + rootMessage(e),
+                elapsedMillis(start), candidate);
+        }
+    }
+
+    // ---------------------------------------------------------------------- chat
+
+    @SuppressWarnings("null")
+    public String chat(String message) {
+        ChatClient client = chatClient;
+        String content = client.prompt().user(message).call().content();
+        return content == null ? "" : content;
+    }
+
+    public String describeCurrent() {
+        AiSettings s = settings;
+        return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
+    }
+
+    // -------------------------------------------------------------------- internals
+
+    private AiSettings apply(AiSettings candidate) {
+        ChatClient client = buildChatClient(candidate, true);
+        this.settings = candidate;
+        this.chatClient = client;
+        return candidate;
+    }
+
+    private ChatClient buildChatClient(AiSettings s, boolean withTools) {
+        Endpoint endpoint = resolveEndpoint(s.baseUrl());
+        OpenAiApi api = OpenAiApi.builder()
+            .baseUrl(endpoint.baseUrl())
+            .completionsPath(endpoint.chatPath())
+            .apiKey(s.effectiveApiKey())
+            .build();
+
+        OpenAiChatOptions options = OpenAiChatOptions.builder()
+            .model(s.model())
+            .temperature(s.temperature())
+            .build();
+
+        OpenAiChatModel model = OpenAiChatModel.builder()
+            .openAiApi(api)
+            .defaultOptions(options)
+            .toolCallingManager(DefaultToolCallingManager.builder().build())
+            .retryTemplate(RetryTemplate.builder().build())
+            .observationRegistry(ObservationRegistry.NOOP)
+            .build();
+
+        ChatClient.Builder builder = ChatClient.builder(Objects.requireNonNull(model)).defaultSystem(SYSTEM_PROMPT);
+        if (withTools) {
+            builder.defaultToolCallbacks(toolCallbacks);
+        }
+        return builder.build();
+    }
+
+    private String validate(AiSettings s) {
+        String endpointProblem = validateEndpoint(s);
+        if (endpointProblem != null) {
+            return endpointProblem;
+        }
+        if (s.model() == null || s.model().isBlank()) {
+            return "No model configured.";
+        }
+        return null;
+    }
+
+    /** Only checks what is needed to talk to the provider (base URL + credentials). */
+    private String validateEndpoint(AiSettings s) {
+        if (s.baseUrl() == null || s.baseUrl().isBlank()) {
+            return "No base URL configured for provider '" + s.provider().id() + "'.";
+        }
+        if (s.provider().requiresApiKey() && !s.hasApiKey()) {
+            return "Provider '" + s.provider().id() + "' requires an API key.";
+        }
+        return null;
+    }
+
+    /**
+     * Split the user-supplied base URL into the endpoint root and the chat completions path.
+     * Accepts "https://host/v1", "https://host/v1/chat/completions" and "https://host".
+     */
+    private static Endpoint resolveEndpoint(String rawBaseUrl) {
+        String url = rawBaseUrl == null ? "" : rawBaseUrl.trim();
+        while (url.endsWith("/")) {
+            url = url.substring(0, url.length() - 1);
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/chat/completions")) {
+            return new Endpoint(url.substring(0, url.length() - "/chat/completions".length()), "/chat/completions");
+        }
+        if (lower.matches(".*/v\\d+")) {
+            // already versioned, e.g. https://openrouter.ai/api/v1
+            return new Endpoint(url, "/chat/completions");
+        }
+        return new Endpoint(url, "/v1/chat/completions");
+    }
+
+    private record Endpoint(String baseUrl, String chatPath) {
+    }
+    /**
+     * Merges a (possibly partial) request onto the current settings. Blank values mean
+     * "keep what is there", so the UI can send back the masked key untouched.
+     */
+    private AiSettings merge(AiSettings base, SettingsRequest req) {
+        AiProvider provider = AiProvider.from(firstNonBlank(req.provider(), base.provider().id()));
+
+        boolean providerChanged = provider != base.provider();
+        String baseUrl;
+        if (hasText(req.baseUrl())) {
+            baseUrl = req.baseUrl().trim();
+        } else if (providerChanged) {
+            baseUrl = provider.defaultBaseUrl();
+        } else {
+            baseUrl = base.baseUrl();
+        }
+
+        String apiKey = hasText(req.apiKey()) ? req.apiKey().trim() : base.apiKey();
+
+        String model;
+        if (hasText(req.model())) {
+            model = req.model().trim();
+        } else if (providerChanged) {
+            model = provider.defaultModel();
+        } else {
+            model = base.model();
+        }
+
+        double temperature = req.temperature() != null ? req.temperature() : base.temperature();
+        return new AiSettings(provider, baseUrl, apiKey, model, temperature);
+    }
+
+    private AiSettings loadPersisted() {
+        if (!Files.isRegularFile(settingsFile)) {
+            return null;
+        }
+        try {
+            JsonNode root = mapper.readTree(Files.readString(settingsFile));
+            AiProvider provider = AiProvider.from(root.path("provider").asText(""));
+            double temperature = root.path("temperature").asDouble(0.7);
+            AiSettings loaded = new AiSettings(
+                provider,
+                firstNonBlank(root.path("baseUrl").asText(""), provider.defaultBaseUrl()),
+                root.path("apiKey").asText(""),
+                firstNonBlank(root.path("model").asText(""), provider.defaultModel()),
+                temperature);
+            LOG.info("Loaded persisted LLM settings from {}: {}", settingsFile, describe(loaded));
+            return loaded;
+        } catch (Exception e) {
+            LOG.warn("Could not read persisted LLM settings from {}: {}", settingsFile, e.toString());
+            return null;
+        }
+    }
+
+    private void persist(AiSettings s) {
+        try {
+            Path parent = settingsFile.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("provider", s.provider().id());
+            data.put("baseUrl", s.baseUrl());
+            data.put("apiKey", s.apiKey());
+            data.put("model", s.model());
+            data.put("temperature", s.temperature());
+            Files.writeString(settingsFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));
+            try {
+                Files.setPosixFilePermissions(settingsFile, PosixFilePermissions.fromString("rw-------"));
+            } catch (UnsupportedOperationException ignored) {
+                // non-POSIX file system
+            }
+        } catch (IOException e) {
+            LOG.warn("Could not persist LLM settings to {}: {}", settingsFile, e.toString());
+        }
+    }
+
+    private Map<String, Object> failure(String message, long latencyMs, AiSettings candidate) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", false);
+        result.put("error", message);
+        result.put("latencyMs", latencyMs);
+        if (candidate != null) {
+            result.put("provider", candidate.provider().id());
+            result.put("baseUrl", candidate.baseUrl());
+            result.put("model", candidate.model());
+        }
+        return result;
+    }
+
+    private static String describe(AiSettings s) {
+        return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
+    }
+
+    private static long elapsedMillis(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    private static String rootMessage(Throwable t) {
+        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName());
+        if (t.getMessage() != null) {
+            sb.append(": ").append(abbreviate(t.getMessage()));
+        }
+        Throwable root = t;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        if (root != t) {
+            sb.append(" (cause: ").append(root.getClass().getSimpleName());
+            if (root.getMessage() != null) {
+                sb.append(": ").append(abbreviate(root.getMessage()));
+            }
+            sb.append(")");
+        }
+        return sb.toString();
+    }
+
+    private static String abbreviate(String text) {
+        if (text == null) {
+            return "";
+        }
+        String single = text.replace("\r", "").replace("\n", " ");
+        return single.length() <= 500 ? single : single.substring(0, 500) + "...";
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String blankToNull(String value) {
+        return hasText(value) ? value : null;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (hasText(value)) {
+                return value;
+            }
+        }
+        return "";
+    }
+}

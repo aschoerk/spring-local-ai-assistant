@@ -14,7 +14,22 @@ spring:
 app:
   allowed-base-path: ${ALLOWED_BASE_PATH:/home/llmuser/shared}
   tavily-api-key: ${TAVILY_API_KEY:}
+  shell-enabled: ${SHELL_ENABLED:true}
+  shell-timeout-seconds: ${SHELL_TIMEOUT_SECONDS:60}
+  shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
+  # Initial LLM connection. Can be changed at runtime via PUT /api/settings;
+  # such changes are persisted to ai-settings.json and override these defaults.
+  ai:
+    provider: ${AI_PROVIDER:openrouter}
+    base-url: ${AI_BASE_URL:}
+    api-key: ${AI_API_KEY:${OPENROUTER_API_KEY:}}
+    model: ${AI_MODEL:anthropic/claude-3.5-sonnet}
+    temperature: ${AI_TEMPERATURE:0.7}
+    settings-file: ${AI_SETTINGS_FILE:ai-settings.json}
+    test-timeout-seconds: ${AI_TEST_TIMEOUT_SECONDS:60}
 
 logging:
   level:
     org.springframework.ai: INFO
+    # Tool invocations: name, arguments, duration and result (console + logs/tool-calls.log)
+    TOOLCALLS: INFO
