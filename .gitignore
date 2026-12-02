@@ -6,3 +6,4 @@ target/
 .env
 application-local.yml
 .DS_Store
+ai-settings.json
