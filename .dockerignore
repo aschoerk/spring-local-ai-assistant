@@ -1,0 +1,15 @@
+# Build artefacts and local state that must not end up in the image build context.
+target/
+logs/
+.git/
+.idea/
+.vscode/
+*.iml
+*.log
+ai-settings.json
+tool-settings.json
+application-local.yml
+.env
+docker/searxng/cache/
+README.md
+LICENSE

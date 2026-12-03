@@ -1,0 +1,20 @@
+{
+  "name": "OpenAI-compatible models list",
+  "request": {
+    "method": "GET",
+    "urlPath": "/v1/models"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "object": "list",
+      "data": [
+        { "id": "mock-model", "object": "model", "owned_by": "wiremock" },
+        { "id": "mock-model-mini", "object": "model", "owned_by": "wiremock" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# SearXNG configuration for local manual tests (docker compose).
+# The JSON API must stay enabled so the assistant's web search tool can talk to it.
+use_default_settings: true
+
+general:
+  instance_name: "SearXNG (local ai assistant)"
+
+server:
+  # Only used to sign cookies / links in this throw-away local instance.
+  secret_key: "local-testing-only-change-me"
+  # No valkey in the compose stack, so the limiter must stay off.
+  limiter: false
+  image_proxy: true
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json

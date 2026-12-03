@@ -55,6 +55,15 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- WireMock stubs the OpenAI-compatible model API and the SearXNG JSON API in tests.
+             The standalone jar shades Jetty, so it does not clash with Spring Boot's managed
+             Jetty 12 / Jackson versions. -->
+        <dependency>
+            <groupId>org.wiremock</groupId>
+            <artifactId>wiremock-standalone</artifactId>
+            <version>3.13.2</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

@@ -1,0 +1,71 @@
+# Local manual-test stack: the assistant plus a SearXNG instance and a
+# WireMock server that mimics an OpenAI-compatible API, so the whole app can be
+# exercised end to end without any real credentials.
+#
+#   docker compose up --build
+#
+#   app        http://localhost:8080           (chat UI)
+#   app        http://localhost:8080/settings.html
+#   app        localhost:5005                  (JDWP remote debugging)
+#   SearXNG    http://localhost:8888           (JSON API enabled)
+#   WireMock   http://localhost:9100/v1/models (mock model API)
+#
+# Only the SearXNG and WireMock mocks are needed if you run the app from your
+# IDE:  docker compose up searxng wiremock
+name: spring-local-ai-assistant
+
+services:
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spring-local-ai-assistant:local
+    ports:
+      - "8080:8080"
+      # JDWP: attach a remote debugger to the app container.
+      - "${DEBUG_PORT:-5005}:5005"
+    environment:
+      # Picked up automatically by the JVM running inside the container.
+      JAVA_TOOL_OPTIONS: >-
+        -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005
+      # Point the assistant at the local WireMock "provider" and the local SearXNG.
+      AI_PROVIDER: custom
+      AI_BASE_URL: http://wiremock:8080/v1
+      AI_API_KEY: dummy-key-not-needed
+      AI_MODEL: mock-model
+      AI_TEMPERATURE: "0.7"
+      SEARXNG_BASE_URL: http://searxng:8080
+      # Persisted settings and the sandbox for file / shell tools.
+      ALLOWED_BASE_PATH: /data/shared
+      AI_SETTINGS_FILE: /data/ai-settings.json
+      TOOLS_SETTINGS_FILE: /data/tool-settings.json
+      SHELL_ENABLED: "false"
+    volumes:
+      - app-data:/data
+    depends_on:
+      - searxng
+      - wiremock
+
+  searxng:
+    image: searxng/searxng:latest
+    ports:
+      - "8888:8080"
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8888/
+      SEARXNG_SECRET: local-testing-only-change-me
+    volumes:
+      # JSON API enabled + limiter disabled (see docker/searxng/settings.yml).
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped
+
+  wiremock:
+    image: wiremock/wiremock:3.13.2
+    ports:
+      - "9100:8080"
+    volumes:
+      - ./docker/wiremock:/home/wiremock:ro
+    command: ["--verbose"]
+
+volumes:
+  app-data:

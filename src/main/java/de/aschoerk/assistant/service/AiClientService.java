@@ -23,14 +23,17 @@ import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.lang.NonNull;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -62,7 +65,9 @@ public class AiClientService {
         "Shell commands run non-interactively and are killed after a timeout, so pass flags like -y or --no-pager " +
         "and avoid commands that wait for input. Privileged commands (sudo, su, doas, pkexec) are not allowed; " +
         "if a task needs root, explain what the user should run. " +
-        "Be concise and practical. When using tools, summarize the results clearly.";
+        "Be concise and practical. When using tools, summarize the results clearly. " +
+        "The chat UI renders GitHub-flavoured Markdown: use fenced code blocks for commands and, " +
+        "if you show tabular data, emit a real GFM table with one row per line and a |---|---| separator row.";
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final @NonNull ToolCallback[] toolCallbacks;
@@ -311,10 +316,15 @@ public class AiClientService {
 
     private ChatClient buildChatClient(AiSettings s, boolean withTools) {
         Endpoint endpoint = resolveEndpoint(s.baseUrl());
+        // Local OpenAI-compatible servers (Ollama, LM Studio, vLLM, WireMock) speak plain
+        // HTTP/1.1. The JDK client otherwise attempts an h2c upgrade, which some servers
+        // answer with RST_STREAM, so pin the blocking client to HTTP/1.1.
+        HttpClient httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         OpenAiApi api = OpenAiApi.builder()
-            .baseUrl(endpoint.baseUrl())
+            .baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
             .completionsPath(endpoint.chatPath())
             .apiKey(s.effectiveApiKey())
+            .restClientBuilder(RestClient.builder().requestFactory(new JdkClientHttpRequestFactory(httpClient)))
             .build();
 
         OpenAiChatOptions options = OpenAiChatOptions.builder()

@@ -22,7 +22,7 @@ Designed to run as a non-privileged user (`llmuser`) on Linux (tested concepts f
 ## Prerequisites
 
 - Java 21+
-- Maven 3.8+
+- Maven 3.8+ (or Docker, see [Docker](#docker-local-manual-tests))
 - OpenRouter (or other OpenAI-compatible) API key
 - Optional: a running SearXNG instance with the JSON API enabled (see below)
 
@@ -58,7 +58,7 @@ tuned under `app.search` in `application.yml`.
 ## Run
 
 ```bash
-./mvnw spring-boot:run
+mvn spring-boot:run
 ```
 
 Then open http://localhost:8080
@@ -83,6 +83,77 @@ defaults for a fresh installation.
 
 > The `/api/settings` endpoints have no authentication. Bind the app to localhost
 > (`--server.address=127.0.0.1`) if other users share the machine.
+
+## Docker (local manual tests)
+
+`docker-compose.yml` brings up a complete, credential-free stack:
+
+| Service    | URL                                  | Purpose                                     |
+|------------|--------------------------------------|---------------------------------------------|
+| `app`      | http://localhost:8080                | The assistant (chat + settings page)        |
+| `searxng`  | http://localhost:8888                | SearXNG with the JSON API enabled           |
+| `wiremock` | http://localhost:9100/v1/models      | Mock OpenAI-compatible provider             |
+
+```bash
+docker compose up --build
+```
+
+### Justfile
+
+The `Justfile` wraps the common tasks (run `just` to list them):
+
+| Recipe          | What it does                                                                 |
+|-----------------|------------------------------------------------------------------------------|
+| `just docker-up` | Builds and starts the stack in the background **including the JDWP debug port** |
+| `just docker-logs [service]` | Follows the stack logs (optionally for one service)                |
+| `just docker-down` / `just docker-clean` | Stops the stack, keeping / deleting the data volume  |
+| `just run-as [user] [dir] [port]` | Builds the jar and starts it as `llmuser` in `/home/llmuser-sub` |
+| `just stop-as [user]` | Stops the process started by `run-as`                                   |
+| `just build` / `just test` / `just compile` | Maven build, tests, compile-only                    |
+
+#### Debug port
+
+The test stack always starts the JVM with
+`-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` and publishes
+the port (override with `DEBUG_PORT`):
+
+```bash
+just docker-up                 # debug listener on localhost:5005
+```
+
+#### Starting as `llmuser`
+
+```bash
+just run-as                                   # llmuser in /home/llmuser-sub, debug on 5005
+just run-as llmuser /tmp/llmuser-run          # other working directory
+just run-as llmuser /home/llmuser-sub 5006    # other debug port
+just run-as llmuser /home/llmuser-sub ""      # no debug agent
+```
+
+The target user normally cannot read the checkout (home directories are `0700`),
+so the recipe installs the jar into the run directory. `ai-settings.json`,
+`tool-settings.json` and the `shared/` sandbox are created there too, and the
+process runs with `ALLOWED_BASE_PATH=<dir>/shared`. `sudo` may prompt for your
+password, so run the recipe from your own terminal.
+
+The `app` container is built from the multi-stage `Dockerfile` (Maven build →
+`eclipse-temurin:21-jre`, running as the non-privileged `llmuser`). It is pointed at
+both mocks via environment variables, so the chat, model picker, *Test provider*,
+*Test model* and web-search buttons all work without a real API key.
+
+Persisted settings and the file/shell sandbox live in the `app-data` volume
+(`/data`). Only the mocks are needed when you run the app from your IDE:
+
+```bash
+docker compose up searxng wiremock
+# then: ./mvnw spring-boot:run with
+#   SEARXNG_BASE_URL=http://localhost:8888
+#   AI_BASE_URL=http://localhost:9100/v1  AI_MODEL=mock-model  AI_PROVIDER=custom
+```
+
+Mock definitions live in `docker/searxng/settings.yml` and
+`docker/wiremock/mappings/`. Enable the limiter/autocomplete features in
+`docker/searxng/settings.yml` only together with a Valkey/Redis service.
 
 ## Better Alternatives
 

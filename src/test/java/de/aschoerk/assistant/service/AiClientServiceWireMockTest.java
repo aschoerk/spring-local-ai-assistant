@@ -1,0 +1,138 @@
+package de.aschoerk.assistant.service;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
+import com.github.tomakehurst.wiremock.junit5.WireMockTest;
+import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.tools.FileTools;
+import de.aschoerk.assistant.tools.ShellTools;
+import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.WebSearchTools;
+import de.aschoerk.assistant.web.SettingsRequest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.verify;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Unit tests for {@link AiClientService} against WireMock standing in for an
+ * OpenAI-compatible provider ({@code /v1/models} and {@code /v1/chat/completions}).
+ */
+@WireMockTest
+class AiClientServiceWireMockTest {
+
+    private static final String CHAT_COMPLETION = """
+        {
+          "id": "chatcmpl-wiremock",
+          "object": "chat.completion",
+          "created": 1733260800,
+          "model": "mock-model",
+          "choices": [
+            { "index": 0,
+              "message": { "role": "assistant", "content": "OK" },
+              "finish_reason": "stop" }
+          ],
+          "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+        }
+        """;
+
+    private static AiClientService service(WireMockRuntimeInfo wm, Path tempDir) {
+        AppProperties props = new AppProperties();
+        // Keep the settings file inside the test temp dir so nothing leaks into the repo.
+        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
+        props.getAi().setTestTimeoutSeconds(5);
+        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
+        props.getAi().setApiKey("dummy-key");
+        props.getAi().setModel("mock-model");
+
+        return new AiClientService(
+            props,
+            new WebSearchTools(props),
+            new SystemTools(),
+            new FileTools(props),
+            new ShellTools(props));
+    }
+
+    private static SettingsRequest request(WireMockRuntimeInfo wm, String model) {
+        return new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "dummy-key", model, 0.0);
+    }
+
+    @Test
+    void listModelsReturnsSortedModelIds(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            {
+              "object": "list",
+              "data": [
+                { "id": "zeta-model",  "object": "model" },
+                { "id": "alpha-model", "object": "model" }
+              ]
+            }
+            """)));
+
+        AiClientService service = service(wm, tempDir);
+
+        Map<String, Object> result = service.listModels(request(wm, "mock-model"));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+        assertThat(result.get("modelCount")).isEqualTo(2);
+        assertThat(result.get("models")).isEqualTo(List.of("alpha-model", "zeta-model"));
+    }
+
+    @Test
+    void testProviderReportsSuccess(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "object": "list", "data": [ { "id": "mock-model" } ] }
+            """)));
+
+        Map<String, Object> result = service(wm, tempDir).testProvider(request(wm, "mock-model"));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+        assertThat(result.get("modelCount")).isEqualTo(1);
+    }
+
+    @Test
+    void testProviderExplainsRejectedApiKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(aResponse()
+            .withStatus(401)
+            .withHeader("Content-Type", "application/json")
+            .withBody("{\"error\":{\"message\":\"invalid api key\"}}")));
+
+        Map<String, Object> result = service(wm, tempDir).testProvider(request(wm, "mock-model"));
+
+        assertThat(result.get("ok")).isEqualTo(false);
+        assertThat(String.valueOf(result.get("error"))).contains("API key rejected");
+    }
+
+    @Test
+    void testModelReturnsReply(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+
+        Map<String, Object> result = service(wm, tempDir).testModel(request(wm, "mock-model"));
+
+        assertThat(result.get("ok")).as("response: %s", result).isEqualTo(true);
+        assertThat(result.get("reply")).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions")));
+    }
+
+    @Test
+    void chatUsesTheCurrentlyAppliedProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello")).isEqualTo("OK");
+    }
+}
