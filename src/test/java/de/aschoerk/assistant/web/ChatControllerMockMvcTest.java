@@ -3,27 +3,33 @@ package de.aschoerk.assistant.web;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.service.AiClientService;
 import de.aschoerk.assistant.service.ChatAnswer;
+import de.aschoerk.assistant.service.ChatEventListener;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -130,5 +136,57 @@ class ChatControllerMockMvcTest {
             .andExpect(status().isNoContent());
 
         verify(history).deleteConversation("abc");
+    }
+
+    @Test
+    void streamEndpointEmitsThinkingDeltasAndDone() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("hello there");
+        when(history.createConversation("hello there")).thenReturn("new-id");
+        doAnswer(invocation -> {
+            ChatEventListener listener = invocation.getArgument(2);
+            listener.onEvent("thinking", Map.of("text", "pondering"));
+            listener.onEvent("delta", Map.of("text", "hi!"));
+            return new ChatAnswer("hi!", "mock-model", 12, 34, null);
+        }).when(ai).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class));
+
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"hello there\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body)
+            .contains("event:meta")
+            .contains("event:thinking")
+            .contains("event:delta")
+            .contains("event:done")
+            .contains("pondering")
+            .contains("hi!");
+
+        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
+        verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model", 12, 34, null);
+    }
+
+    @Test
+    void streamEndpointReportsModelErrors() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("hello");
+        when(history.createConversation("hello")).thenReturn("new-id");
+        when(ai.streamChat(anyList(), eq("hello"), any(ChatEventListener.class)))
+            .thenThrow(new IllegalStateException("no provider configured"));
+
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"hello\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        assertThat(result.getResponse().getContentAsString())
+            .contains("event:error")
+            .contains("no provider configured");
     }
 }

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -47,6 +48,19 @@ class AiClientServiceWireMockTest {
           ],
           "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
         }
+        """;
+
+    private static final String STREAM_THINKING_AND_ANSWER = """
+        data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking "}}]}
+
+        data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}
+
+        data: {"choices":[{"index":0,"delta":{"content":"lo"}}]}
+
+        data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}
+
+        data: [DONE]
+
         """;
 
     private static AiClientService service(WireMockRuntimeInfo wm, Path tempDir) {
@@ -198,5 +212,81 @@ class AiClientServiceWireMockTest {
             .withRequestBody(containing("first question"))
             .withRequestBody(containing("first answer"))
             .withRequestBody(containing("follow up")));
+    }
+
+    @Test
+    void streamChatForwardsThinkingAndAnswerDeltas(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+            .withHeader("Content-Type", "text/event-stream")
+            .withBody(STREAM_THINKING_AND_ANSWER)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> thinking = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        ChatAnswer answer = service.streamChat(List.of(), "hello", (type, data) -> {
+            if ("thinking".equals(type)) {
+                thinking.add(String.valueOf(data.get("text")));
+            } else if ("delta".equals(type)) {
+                text.append(data.get("text"));
+            }
+        });
+
+        assertThat(thinking).containsExactly("thinking ");
+        assertThat(text.toString()).isEqualTo("Hello");
+        assertThat(answer.content()).isEqualTo("Hello");
+        assertThat(answer.promptTokens()).isEqualTo(3);
+        assertThat(answer.completionTokens()).isEqualTo(2);
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+            .withRequestBody(containing("\"stream\":true"))
+            .withRequestBody(containing("include_usage")));
+    }
+
+    @Test
+    void streamChatExecutesToolCallsAndContinues(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        // First round: the model asks for a tool (and may name its arguments in fragments).
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+            .withHeader("Content-Type", "text/event-stream")
+            .withBody("""
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"getSystemInfo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """)));
+        // Second round (the request now carries the tool result): a plain answer.
+        stubFor(post(urlPathEqualTo("/v1/chat/completions"))
+            .withRequestBody(containing("\"role\":\"tool\""))
+            .willReturn(aResponse()
+                .withHeader("Content-Type", "text/event-stream")
+                .withBody("""
+                    data: {"choices":[{"index":0,"delta":{"content":"system ok"}}]}
+
+                    data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}
+
+                    data: [DONE]
+
+                    """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> toolCalls = new ArrayList<>();
+        List<String> toolResults = new ArrayList<>();
+        ChatAnswer answer = service.streamChat(List.of(), "which system is this?", (type, data) -> {
+            if ("tool-call".equals(type)) {
+                toolCalls.add(String.valueOf(data.get("name")));
+            } else if ("tool-result".equals(type)) {
+                toolResults.add(data.get("name") + ":" + data.get("ok"));
+            }
+        });
+
+        assertThat(toolCalls).containsExactly("getSystemInfo");
+        assertThat(toolResults).containsExactly("getSystemInfo:true");
+        assertThat(answer.content()).isEqualTo("system ok");
+        // Token usage of both rounds is summed.
+        assertThat(answer.promptTokens()).isEqualTo(7);
+        assertThat(answer.completionTokens()).isEqualTo(2);
     }
 }

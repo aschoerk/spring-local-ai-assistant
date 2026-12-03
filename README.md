@@ -105,6 +105,7 @@ Endpoints used by the UI:
 | Method & path                    | Purpose                                                        |
 |----------------------------------|----------------------------------------------------------------|
 | `POST /api/chat`                 | `{"message":"…","conversationId":"…"}`; without an id a new chat is created and its id returned |
+| `POST /api/chat/stream`          | same request, answered as Server-Sent Events (see below)       |
 | `GET /api/conversations`         | saved chats, newest activity first (with tokens and cost)      |
 | `GET /api/conversations/{id}`    | one chat with all of its messages                              |
 | `PUT /api/conversations/{id}`    | rename a chat (`{"title":"…"}`)                               |
@@ -112,6 +113,33 @@ Endpoints used by the UI:
 
 The Docker stack stores the database in the `app-data` volume (`/data/chat-history`),
 and `just run-as` creates it in the run directory next to the settings files.
+
+### Live progress while the assistant works
+
+The chat page uses `POST /api/chat/stream` and shows what is happening instead of a
+blank wait:
+
+- **thinking** – for reasoning models the chain of thought streams into a separate
+  collapsible block (providers that send `reasoning_content` / `reasoning` deltas),
+- **tool calls** – every tool call appears with its name, a one-line argument summary,
+  a running/total duration and a collapsible result preview,
+- **answer deltas** – the answer is rendered as Markdown while it arrives,
+- **Stop** – aborts the browser-side stream; the part received so far is kept.
+
+Server-Sent events emitted by the endpoint:
+
+| Event         | Payload                                                              |
+|---------------|----------------------------------------------------------------------|
+| `meta`        | `conversationId`, `title`, `model`                                   |
+| `thinking`    | `text` (reasoning delta)                                             |
+| `delta`       | `text` (answer delta)                                                |
+| `tool-call`   | `id`, `name`, `arguments`                                            |
+| `tool-result` | `id`, `name`, `ok`, `durationMs`, `chars`, `result` (preview), `truncated` |
+| `done`        | the same JSON object `POST /api/chat` returns                        |
+| `error`       | `message`                                                            |
+
+The final answer is persisted like before; thinking and tool activity are live only,
+they are not stored in the chat history.
 
 ### Cost per query and per chat
 
@@ -130,9 +158,10 @@ The chat UI shows the cost
 - in the sidebar: cost per chat and an overall total.
 
 Providers that publish no pricing (Ollama, LM Studio, the WireMock mock) show nothing.
-With tool calling a request may issue several model calls; only the final call is
-reported. The amount is an estimate — provider-side caching discounts or BYOK pricing
-can differ from the published list price.
+With tool calling a request may issue several model calls: the streaming endpoint sums
+their tokens, while `POST /api/chat` reports only the final call. The amount is an
+estimate — provider-side caching discounts or BYOK pricing can differ from the
+published list price.
 
 ## Docker (local manual tests)
 

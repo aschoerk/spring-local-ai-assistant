@@ -223,10 +223,47 @@
           <span x-show="msg.role === 'user'"
                 class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full"
                 x-text="msg.content"></span>
-          <!-- assistant messages: rendered Markdown (sanitized) -->
-          <div x-show="msg.role !== 'user'">
-            <div class="md inline-block text-left px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words"
+          <!-- assistant messages: tool activity, thinking and streamed Markdown -->
+          <div x-show="msg.role !== 'user'" class="text-left max-w-full">
+
+            <!-- tools the model called while working on the answer -->
+            <div x-show="msg.tools && msg.tools.length" class="mb-1 space-y-1">
+              <template x-for="tool in msg.tools" :key="tool.key">
+                <div class="border border-gray-300 rounded bg-gray-50 text-xs overflow-hidden">
+                  <button type="button" @click="tool.open = !tool.open"
+                          class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                    <span x-text="tool.state === 'running' ? '⏳' : (tool.ok ? '✅' : '⚠️')"></span>
+                    <code class="font-semibold text-gray-800" x-text="tool.name"></code>
+                    <span class="flex-1 truncate text-gray-500" x-text="tool.summary"></span>
+                    <span class="text-gray-400 whitespace-nowrap"
+                          x-text="tool.durationMs != null ? tool.durationMs + ' ms' : 'running…'"></span>
+                    <span class="text-gray-400" x-text="tool.open ? '▾' : '▸'"></span>
+                  </button>
+                  <pre x-show="tool.open"
+                       class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-64 overflow-auto"
+                       x-text="tool.result"></pre>
+                </div>
+              </template>
+            </div>
+
+            <!-- reasoning stream, kept separate from the answer -->
+            <details x-show="msg.thinking"
+                     class="mb-1 border-l-4 border-purple-300 bg-purple-50 rounded px-2 py-1 text-xs text-gray-600">
+              <summary class="cursor-pointer select-none text-purple-700">Thinking…</summary>
+              <pre class="mt-1 whitespace-pre-wrap break-words max-h-64 overflow-auto" x-text="msg.thinking"></pre>
+            </details>
+
+            <div x-show="msg.content"
+                 class="md inline-block px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words"
                  x-html="renderMarkdown(msg.content)"></div>
+
+            <!-- what the assistant is doing right now -->
+            <div x-show="msg.streaming" class="text-xs text-gray-500 mt-1 flex items-center gap-1">
+              <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+              <span x-text="msg.content ? 'streaming…'
+                : (msg.tools && msg.tools.some(t => t.state === 'running') ? 'running tool…' : 'waiting for the model…')"></span>
+            </div>
+
             <div class="text-xs text-gray-400 mt-0.5" x-show="usageLine(msg)" x-text="usageLine(msg)"></div>
           </div>
         </div>
@@ -244,7 +281,10 @@
                   style="min-height: 6.5rem;"
                   placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
       </div>
-      <button @click="send()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Send</button>
+      <button @click="send()" :disabled="streaming"
+              class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">Send</button>
+      <button x-show="streaming" @click="stop()"
+              class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">Stop</button>
     </div>
 
     <div class="mt-6 text-xs text-gray-500">
@@ -280,6 +320,10 @@
         modelError: '',
         modelOpen: false,
         loadingModels: false,
+        streaming: false,
+        abortController: null,
+        _scrollTimer: null,
+        _lastScrollAt: 0,
 
         renderMarkdown(text) {
           if (!text) return '';
@@ -462,6 +506,7 @@
         },
 
         newChat() {
+          this.stop();
           this.activeConversationId = null;
           this.activeTitle = 'New chat';
           this.chatTotals = '';
@@ -483,6 +528,7 @@
             localStorage.setItem('activeConversationId', data.id);
             this.messages = (data.messages || []).map(m => ({
               id: this.nextId++, role: m.role, content: m.content,
+              thinking: '', tools: [], streaming: false,
               promptTokens: m.promptTokens, completionTokens: m.completionTokens, costUsd: m.costUsd
             }));
             this.scrollToBottom();
@@ -509,10 +555,22 @@
         },
 
         scrollToBottom() {
-          this.$nextTick(() => {
+          const jump = () => {
             const el = document.getElementById('messages');
             if (el) el.scrollTop = el.scrollHeight;
-          });
+          };
+          const now = Date.now();
+          // Streamed deltas arrive many times per second; scrolling every time janks.
+          if (now - (this._lastScrollAt || 0) > 80) {
+            this._lastScrollAt = now;
+            this.$nextTick(jump);
+          } else if (!this._scrollTimer) {
+            this._scrollTimer = setTimeout(() => {
+              this._scrollTimer = null;
+              this._lastScrollAt = Date.now();
+              jump();
+            }, 90);
+          }
         },
 
         onProviderChange() {
@@ -615,41 +673,174 @@
           }
         },
 
+        /** Sends the input and consumes /api/chat/stream (Server-Sent Events). */
         async send() {
           const text = this.input.trim();
-          if (!text) return;
+          if (!text || this.streaming) return;
+
           this.messages.push({ id: this.nextId++, role: 'user', content: text });
           this.input = '';
+          this.messages.push({
+            id: this.nextId++, role: 'assistant', content: '', thinking: '', tools: [],
+            streaming: true, promptTokens: null, completionTokens: null, costUsd: null
+          });
+          // Read through the reactive array so Alpine sees every later mutation.
+          const msg = this.messages[this.messages.length - 1];
+
+          this.streaming = true;
+          this.abortController = new AbortController();
+          this.scrollToBottom();
+
           try {
             const body = { message: text };
             if (this.activeConversationId) {
               body.conversationId = this.activeConversationId;
             }
-            const res = await fetch('/api/chat', {
+            const res = await fetch('/api/chat/stream', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(body)
+              headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+              body: JSON.stringify(body),
+              signal: this.abortController.signal
             });
-            const data = await res.json();
-            this.messages.push({
-              id: this.nextId++, role: 'assistant', content: data.reply || '(no reply)',
-              promptTokens: data.promptTokens, completionTokens: data.completionTokens, costUsd: data.costUsd
-            });
-            if (data.conversationId) {
-              this.activeConversationId = data.conversationId;
-              localStorage.setItem('activeConversationId', data.conversationId);
-              this.activeTitle = data.title || this.activeTitle;
-              this.chatTotals = this.describeTotals({
-                promptTokens: data.chatPromptTokens,
-                completionTokens: data.chatCompletionTokens,
-                costUsd: data.chatCostUsd
-              });
+            if (!res.ok) {
+              const detail = await res.text().catch(() => '');
+              throw new Error('HTTP ' + res.status + (detail ? ': ' + detail.slice(0, 300) : ''));
             }
-            await this.loadConversations();
+            if (!res.body) {
+              throw new Error('this browser cannot read the response stream');
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let cut;
+              while ((cut = buffer.indexOf('\n\n')) >= 0) {
+                this.applyEvent(buffer.slice(0, cut), msg);
+                buffer = buffer.slice(cut + 2);
+              }
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) this.applyEvent(buffer, msg);
           } catch (e) {
-            this.messages.push({ id: this.nextId++, role: 'assistant', content: 'Error: ' + e.message });
+            if (e.name === 'AbortError') {
+              if (!msg.content) msg.content = '_(stopped)_';
+            } else {
+              msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + e.message;
+            }
+          } finally {
+            msg.streaming = false;
+            this.streaming = false;
+            this.abortController = null;
+            this.scrollToBottom();
+            await this.loadConversations();
+          }
+        },
+
+        /** Aborts the running stream; the answer received so far is kept. */
+        stop() {
+          if (this.abortController) {
+            this.abortController.abort();
+          }
+        },
+
+        /** Applies one Server-Sent-Event frame of /api/chat/stream. */
+        applyEvent(frame, msg) {
+          let name = 'message';
+          const dataLines = [];
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) name = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+          }
+          if (dataLines.length === 0) return;
+
+          let payload;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch (e) {
+            return;
+          }
+
+          switch (name) {
+            case 'meta':
+              this.adoptConversation(payload);
+              break;
+            case 'thinking':
+              msg.thinking += payload.text || '';
+              break;
+            case 'delta':
+              msg.content += payload.text || '';
+              break;
+            case 'tool-call':
+              msg.tools.push({
+                key: (payload.id || payload.name) + '-' + msg.tools.length,
+                id: payload.id,
+                name: payload.name || 'tool',
+                arguments: payload.arguments || '',
+                summary: this.summarizeArgs(payload.arguments),
+                state: 'running', ok: true, result: '', durationMs: null, open: false
+              });
+              break;
+            case 'tool-result': {
+              const tool = msg.tools.find(t => t.id && t.id === payload.id)
+                || msg.tools.find(t => t.state === 'running')
+                || msg.tools[msg.tools.length - 1];
+              if (tool) {
+                tool.state = 'done';
+                tool.ok = payload.ok !== false;
+                tool.durationMs = payload.durationMs;
+                tool.result = (payload.ok === false ? '⚠️ ' : '') + (payload.result || '');
+                if (payload.truncated) {
+                  tool.result += '\n… (' + payload.chars + ' characters in total)';
+                }
+                // Failures are the interesting case, so open them right away.
+                tool.open = !tool.ok;
+              }
+              break;
+            }
+            case 'done':
+              if (payload.reply && !msg.content) msg.content = payload.reply;
+              msg.promptTokens = payload.promptTokens;
+              msg.completionTokens = payload.completionTokens;
+              msg.costUsd = payload.costUsd;
+              this.adoptConversation(payload);
+              this.chatTotals = this.describeTotals({
+                promptTokens: payload.chatPromptTokens,
+                completionTokens: payload.chatCompletionTokens,
+                costUsd: payload.chatCostUsd
+              });
+              break;
+            case 'error':
+              msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + (payload.message || 'unknown error');
+              break;
           }
           this.scrollToBottom();
+        },
+
+        adoptConversation(payload) {
+          if (payload.conversationId) {
+            this.activeConversationId = payload.conversationId;
+            localStorage.setItem('activeConversationId', payload.conversationId);
+          }
+          if (payload.title) this.activeTitle = payload.title;
+        },
+
+        /** "path=/tmp, depth=2" — a compact one-line preview of the tool arguments. */
+        summarizeArgs(args) {
+          if (!args) return '';
+          let text = String(args);
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object') {
+              text = Object.keys(parsed).map(k => k + '=' + JSON.stringify(parsed[k])).join(', ');
+            }
+          } catch (e) {
+            // not JSON — show the raw arguments
+          }
+          return text.length > 90 ? text.slice(0, 87) + '…' : text;
         }
       }
     }
