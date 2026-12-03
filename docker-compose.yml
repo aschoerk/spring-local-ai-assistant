@@ -40,6 +40,8 @@ services:
       ALLOWED_BASE_PATH: /data/shared
       AI_SETTINGS_FILE: /data/ai-settings.json
       TOOLS_SETTINGS_FILE: /data/tool-settings.json
+      # File-based H2 database with the chat history (volume app-data).
+      CHAT_DB_FILE: /data/chat-history
       SHELL_ENABLED: "false"
     volumes:
       - app-data:/data

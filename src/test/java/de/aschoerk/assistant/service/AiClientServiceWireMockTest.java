@@ -3,6 +3,7 @@ package de.aschoerk.assistant.service;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -134,5 +136,24 @@ class AiClientServiceWireMockTest {
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello")).isEqualTo("OK");
+    }
+
+    @Test
+    void chatSendsThePreviousTurnsOfTheConversation(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<ChatHistoryService.ChatTurn> history = List.of(
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
+
+        assertThat(service.chat(history, "follow up")).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+            .withRequestBody(containing("first question"))
+            .withRequestBody(containing("first answer"))
+            .withRequestBody(containing("follow up")));
     }
 }

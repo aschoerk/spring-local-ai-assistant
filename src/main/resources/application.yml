@@ -2,6 +2,21 @@ server:
   port: 8080
 
 spring:
+  # Chat history lives in a local file-based H2 database next to the settings
+  # files. CHAT_DB_FILE is a path *without* the "jdbc:h2:file:" prefix, e.g.
+  #   CHAT_DB_FILE=/data/chat-history
+  # Leaving it empty uses an in-memory database (history is lost on restart).
+  datasource:
+    url: jdbc:h2:${CHAT_DB_FILE:./chat-history};DB_CLOSE_DELAY=-1;AUTO_SERVER=TRUE
+    driver-class-name: org.h2.Driver
+    username: ${CHAT_DB_USER:sa}
+    password: ${CHAT_DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate.jdbc.time_zone: UTC
   ai:
     openai:
       api-key: ${OPENROUTER_API_KEY:sk-or-v1-placeholder}
@@ -18,6 +33,10 @@ app:
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
+  # Stored request/answer history (H2 file, see spring.datasource). Only the number
+  # of past turns replayed to the model when continuing an old chat is limited here.
+  chat-history:
+    max-history-messages: ${CHAT_HISTORY_MAX_MESSAGES:40}
   # Local SearXNG instance. It must expose the JSON API:
   # add `json` to search.formats in its settings.yml and restart searxng.
   search:

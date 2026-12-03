@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AiProvider;
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.ShellTools;
@@ -15,6 +16,9 @@ import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.model.tool.DefaultToolCallingManager;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -295,14 +299,39 @@ public class AiClientService {
 
     @SuppressWarnings("null")
     public String chat(String message) {
+        return chat(List.of(), message);
+    }
+
+    /**
+     * Sends the user message together with the previous turns of the conversation,
+     * so the model can continue an old chat after a restart.
+     */
+    @SuppressWarnings("null")
+    public String chat(List<ChatHistoryService.ChatTurn> history, String message) {
         ChatClient client = chatClient;
-        String content = client.prompt().user(message).call().content();
+        List<Message> prompt = new ArrayList<>();
+        if (history != null) {
+            for (ChatHistoryService.ChatTurn turn : history) {
+                if (turn.content() == null || turn.content().isBlank()) {
+                    continue;
+                }
+                prompt.add(turn.isUser() ? new UserMessage(turn.content()) : new AssistantMessage(turn.content()));
+            }
+        }
+        prompt.add(new UserMessage(message));
+
+        String content = client.prompt().messages(prompt).call().content();
         return content == null ? "" : content;
     }
 
     public String describeCurrent() {
         AiSettings s = settings;
         return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
+    }
+
+    /** Model id of the active connection, stored alongside assistant answers. */
+    public String currentModel() {
+        return settings.model();
     }
 
     // -------------------------------------------------------------------- internals

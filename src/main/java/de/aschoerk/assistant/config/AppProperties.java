@@ -20,6 +20,7 @@ public class AppProperties {
 
     private final Ai ai = new Ai();
     private final Search search = new Search();
+    private final ChatHistory chatHistory = new ChatHistory();
 
     public String getAllowedBasePath() { return allowedBasePath; }
     public void setAllowedBasePath(String allowedBasePath) { this.allowedBasePath = allowedBasePath; }
@@ -33,6 +34,19 @@ public class AppProperties {
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
     public Ai getAi() { return ai; }
     public Search getSearch() { return search; }
+    public ChatHistory getChatHistory() { return chatHistory; }
+
+    /**
+     * Chat history is kept in a local H2 database (see {@code spring.datasource}).
+     * These knobs only control how much of an old conversation is replayed to the LLM.
+     */
+    public static class ChatHistory {
+        /** Number of past request/answer turns sent to the model when continuing a chat. */
+        private int maxHistoryMessages = 40;
+
+        public int getMaxHistoryMessages() { return maxHistoryMessages; }
+        public void setMaxHistoryMessages(int maxHistoryMessages) { this.maxHistoryMessages = maxHistoryMessages; }
+    }
 
     /**
      * Local SearXNG instance used by the web search tool. The instance must expose the

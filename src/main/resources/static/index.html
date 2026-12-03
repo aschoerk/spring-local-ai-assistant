@@ -55,7 +55,39 @@
   </style>
 </head>
 <body class="bg-gray-100 min-h-screen" x-data="chatApp()" x-init="loadSettings()">
-  <div class="max-w-4xl mx-auto p-4">
+  <div class="max-w-6xl mx-auto p-4 flex flex-col md:flex-row gap-4 items-stretch md:items-start">
+
+    <!-- saved conversations -->
+    <aside class="bg-white rounded-lg shadow p-3 md:w-64 md:shrink-0">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="font-semibold text-gray-800 text-sm">Chats</h2>
+        <button @click="loadConversations()" title="Reload chat list"
+                class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+      </div>
+      <button @click="newChat()"
+              class="w-full bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-1.5 text-sm mb-2">
+        + New chat
+      </button>
+      <ul class="space-y-1 max-h-[32rem] overflow-y-auto">
+        <template x-for="c in conversations" :key="c.id">
+          <li class="flex items-start gap-1">
+            <button @click="openConversation(c.id)" :title="c.title"
+                    class="flex-1 min-w-0 text-left rounded px-2 py-1.5"
+                    :class="c.id === activeConversationId ? 'bg-blue-100' : 'hover:bg-gray-100'">
+              <span class="block text-sm truncate" x-text="c.title"></span>
+              <span class="block text-xs text-gray-500" x-text="c.messageCount + ' messages'"></span>
+            </button>
+            <button @click="deleteConversation(c.id)" title="Delete chat"
+                    class="text-gray-400 hover:text-red-600 px-1 leading-6">×</button>
+          </li>
+        </template>
+        <li x-show="conversations.length === 0" class="text-xs text-gray-500 px-2 py-1">
+          No saved chats yet.
+        </li>
+      </ul>
+    </aside>
+
+    <div class="flex-1 min-w-0">
     <div class="flex items-start justify-between mb-6">
       <div>
         <h1 class="text-3xl font-bold text-gray-800">Local AI Assistant</h1>
@@ -173,8 +205,10 @@
       </div>
     </div>
 
-    <div class="bg-white rounded-lg shadow p-4 mb-4 resize-y overflow-auto"
+    <!-- Resizable in both directions: drag the bottom-right corner. -->
+    <div class="bg-white rounded-lg shadow p-4 mb-4 resize overflow-auto min-w-[16rem] max-w-full"
          id="messages" style="height: 24rem; min-height: 8rem;">
+      <div class="text-xs text-gray-400 mb-2" x-text="activeTitle"></div>
       <template x-for="msg in messages" :key="msg.id">
         <div class="mb-3" :class="msg.role === 'user' ? 'text-right' : 'text-left'">
           <!-- user messages: plain text, preserve line breaks -->
@@ -190,10 +224,10 @@
     </div>
 
     <div class="flex gap-2 items-start">
-      <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to grow the box -->
+      <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to resize the box -->
       <textarea x-model="input" rows="4"
                 @keydown.enter="if ($event.isComposing) return; if (!$event.shiftKey) { $event.preventDefault(); send(); }"
-                class="flex-1 border rounded px-3 py-2 resize-y font-sans"
+                class="flex-1 border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
                 style="min-height: 6.5rem;"
                 placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
       <button @click="send()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Send</button>
@@ -206,6 +240,7 @@
          ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED</p>
       <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
     </div>
+    </div>
   </div>
 
   <script>
@@ -214,6 +249,9 @@
         messages: [],
         input: '',
         nextId: 1,
+        conversations: [],
+        activeConversationId: null,
+        activeTitle: 'New chat',
         showSettings: false,
         busy: false,
         status: '',
@@ -328,6 +366,67 @@
           } catch (e) {
             this.setStatus('Could not load settings: ' + e.message, false);
           }
+          await this.loadConversations();
+        },
+
+        // ------------------------------------------------- persisted chat history
+
+        async loadConversations() {
+          try {
+            const list = await fetch('/api/conversations').then(r => r.json());
+            this.conversations = Array.isArray(list) ? list : [];
+          } catch (e) {
+            this.setStatus('Could not load chats: ' + e.message, false);
+          }
+        },
+
+        newChat() {
+          this.activeConversationId = null;
+          this.activeTitle = 'New chat';
+          this.messages = [];
+          this.input = '';
+        },
+
+        async openConversation(id) {
+          try {
+            const data = await fetch('/api/conversations/' + encodeURIComponent(id)).then(r => r.json());
+            if (!data || !data.id) {
+              this.setStatus('Chat not found.', false);
+              return;
+            }
+            this.activeConversationId = data.id;
+            this.activeTitle = data.title;
+            this.messages = (data.messages || []).map(m => ({
+              id: this.nextId++, role: m.role, content: m.content
+            }));
+            this.scrollToBottom();
+          } catch (e) {
+            this.setStatus('Could not open chat: ' + e.message, false);
+          }
+        },
+
+        async deleteConversation(id) {
+          if (!confirm('Delete this chat and all of its messages?')) return;
+          try {
+            const res = await fetch('/api/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
+            if (!res.ok && res.status !== 204) {
+              this.setStatus('Delete failed: HTTP ' + res.status, false);
+              return;
+            }
+            if (this.activeConversationId === id) {
+              this.newChat();
+            }
+            await this.loadConversations();
+          } catch (e) {
+            this.setStatus('Delete failed: ' + e.message, false);
+          }
+        },
+
+        scrollToBottom() {
+          this.$nextTick(() => {
+            const el = document.getElementById('messages');
+            if (el) el.scrollTop = el.scrollHeight;
+          });
         },
 
         onProviderChange() {
@@ -436,20 +535,26 @@
           this.messages.push({ id: this.nextId++, role: 'user', content: text });
           this.input = '';
           try {
+            const body = { message: text };
+            if (this.activeConversationId) {
+              body.conversationId = this.activeConversationId;
+            }
             const res = await fetch('/api/chat', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ message: text })
+              body: JSON.stringify(body)
             });
             const data = await res.json();
             this.messages.push({ id: this.nextId++, role: 'assistant', content: data.reply || '(no reply)' });
+            if (data.conversationId) {
+              this.activeConversationId = data.conversationId;
+              this.activeTitle = data.title || this.activeTitle;
+            }
+            await this.loadConversations();
           } catch (e) {
             this.messages.push({ id: this.nextId++, role: 'assistant', content: 'Error: ' + e.message });
           }
-          this.$nextTick(() => {
-            const el = document.getElementById('messages');
-            el.scrollTop = el.scrollHeight;
-          });
+          this.scrollToBottom();
         }
       }
     }

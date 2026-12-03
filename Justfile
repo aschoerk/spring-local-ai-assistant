@@ -109,6 +109,7 @@ run-as user=app_user directory=run_dir port=debug_port: build
         ALLOWED_BASE_PATH="$directory/shared" \
         AI_SETTINGS_FILE="$directory/ai-settings.json" \
         TOOLS_SETTINGS_FILE="$directory/tool-settings.json" \
+        CHAT_DB_FILE="$directory/chat-history" \
         SEARXNG_BASE_URL="${SEARXNG_BASE_URL:-http://localhost:8888}" \
         AI_PROVIDER="${AI_PROVIDER:-openrouter}" \
         AI_BASE_URL="${AI_BASE_URL:-}" \

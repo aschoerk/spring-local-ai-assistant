@@ -1,0 +1,127 @@
+package de.aschoerk.assistant.web;
+
+import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.service.AiClientService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * MockMvc slice tests for {@link ChatController}: new chats, continued chats and the
+ * conversation history endpoints.
+ */
+@WebMvcTest(ChatController.class)
+class ChatControllerMockMvcTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private AiClientService ai;
+
+    @MockitoBean
+    private ChatHistoryService history;
+
+    @Test
+    void chatWithoutConversationIdStartsANewConversation() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("hello there");
+        when(history.createConversation("hello there")).thenReturn("new-id");
+        when(ai.chat(anyList(), eq("hello there"))).thenReturn("hi!");
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"hello there\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply").value("hi!"))
+            .andExpect(jsonPath("$.conversationId").value("new-id"))
+            .andExpect(jsonPath("$.title").value("hello there"));
+
+        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
+        verify(history).append(eq("new-id"), eq(ChatHistoryService.ROLE_ASSISTANT), eq("hi!"), any());
+    }
+
+    @Test
+    void chatContinuesAnExistingConversationWithItsHistory() throws Exception {
+        when(history.titleOf("old-id")).thenReturn("earlier chat");
+        List<ChatHistoryService.ChatTurn> turns = List.of(
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
+        when(history.turnsForLlm("old-id")).thenReturn(turns);
+        when(ai.chat(turns, "follow up")).thenReturn("second answer");
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"follow up\",\"conversationId\":\"old-id\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply").value("second answer"))
+            .andExpect(jsonPath("$.conversationId").value("old-id"));
+
+        verify(history, never()).createConversation(any());
+        verify(ai).chat(turns, "follow up");
+    }
+
+    @Test
+    void unknownConversationIdFallsBackToANewConversation() throws Exception {
+        when(history.titleOf("gone")).thenReturn(null);
+        when(history.createConversation("hello")).thenReturn("fresh");
+        when(ai.chat(anyList(), eq("hello"))).thenReturn("hi");
+        when(history.titleOf("fresh")).thenReturn("hello");
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"hello\",\"conversationId\":\"gone\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.conversationId").value("fresh"));
+    }
+
+    @Test
+    void returnsHistoryOfAConversation() throws Exception {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", "abc");
+        view.put("title", "disk usage");
+        view.put("messages", List.of(Map.of("role", "user", "content", "df -h?")));
+        when(history.conversation("abc")).thenReturn(view);
+
+        mockMvc.perform(get("/api/conversations/abc"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.title").value("disk usage"))
+            .andExpect(jsonPath("$.messages[0].content").value("df -h?"));
+    }
+
+    @Test
+    void missingConversationReturnsNotFound() throws Exception {
+        when(history.conversation("nope")).thenReturn(null);
+
+        mockMvc.perform(get("/api/conversations/nope"))
+            .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void deleteRemovesTheConversation() throws Exception {
+        when(history.deleteConversation("abc")).thenReturn(true);
+
+        mockMvc.perform(delete("/api/conversations/abc"))
+            .andExpect(status().isNoContent());
+
+        verify(history).deleteConversation("abc");
+    }
+}

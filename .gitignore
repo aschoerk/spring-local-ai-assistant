@@ -9,3 +9,6 @@ application-local.yml
 .DS_Store
 ai-settings.json
 tool-settings.json
+# local H2 chat history (CHAT_DB_FILE)
+chat-history*.db
+*.trace.db
