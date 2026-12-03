@@ -135,7 +135,50 @@ class AiClientServiceWireMockTest {
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
-        assertThat(service.chat("hello")).isEqualTo("OK");
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+    }
+
+    @Test
+    void chatReportsTokenUsageAndEstimatedCost(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            {
+              "object": "list",
+              "data": [
+                { "id": "mock-model", "object": "model",
+                  "pricing": { "prompt": "0.000001", "completion": "0.000002" } }
+              ]
+            }
+            """)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.chat("hello");
+
+        assertThat(answer.content()).isEqualTo("OK");
+        assertThat(answer.model()).isEqualTo("mock-model");
+        // The stub reports 1 prompt + 1 completion token.
+        assertThat(answer.promptTokens()).isEqualTo(1);
+        assertThat(answer.completionTokens()).isEqualTo(1);
+        // 1 * 0.000001 + 1 * 0.000002
+        assertThat(answer.costUsd()).isEqualByComparingTo("0.00000300");
+    }
+
+    @Test
+    void chatWithoutPublishedPricingReportsNoCost(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "object": "list", "data": [ { "id": "mock-model" } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.chat("hello");
+
+        assertThat(answer.promptTokens()).isEqualTo(1);
+        assertThat(answer.costUsd()).isNull();
     }
 
     @Test
@@ -149,7 +192,7 @@ class AiClientServiceWireMockTest {
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
 
-        assertThat(service.chat(history, "follow up")).isEqualTo("OK");
+        assertThat(service.chat(history, "follow up").content()).isEqualTo("OK");
 
         verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
             .withRequestBody(containing("first question"))

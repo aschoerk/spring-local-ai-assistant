@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -113,8 +114,46 @@ class ChatHistoryServiceTest {
         assertThat(history.deleteConversation(id)).isFalse();
     }
 
+    @Test    void sumsTokenUsageAndCostPerConversation() {
+        String id = history.createConversation("cost chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "question 1", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer 1", "mock-model",
+            100, 50, new BigDecimal("0.00015000"));
+        history.append(id, ChatHistoryService.ROLE_USER, "question 2", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer 2", "mock-model",
+            200, 80, new BigDecimal("0.00028000"));
+
+        Map<String, Object> view = history.conversation(id);
+
+        assertThat(view).isNotNull();
+        assertThat(view.get("promptTokens")).isEqualTo(300L);
+        assertThat(view.get("completionTokens")).isEqualTo(130L);
+        assertThat((BigDecimal) view.get("costUsd")).isEqualByComparingTo("0.00043000");
+
+        List<Map<String, Object>> list = history.listConversations();
+        assertThat(list.get(0).get("messageCount")).isEqualTo(4L);
+        assertThat((BigDecimal) list.get(0).get("costUsd")).isEqualByComparingTo("0.00043000");
+
+        List<?> stored = (List<?>) view.get("messages");
+        Map<?, ?> secondAnswer = (Map<?, ?>) stored.get(3);
+        assertThat(secondAnswer.get("promptTokens")).isEqualTo(200);
+        assertThat(secondAnswer.get("completionTokens")).isEqualTo(80);
+    }
+
     @Test
-    void renamingUpdatesTheSidebarTitle() {
+    void conversationsWithoutPricingReportNoCost() {
+        String id = history.createConversation("free chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "hello", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "hi", "local-model");
+
+        Map<String, Object> view = history.conversation(id);
+
+        assertThat(view).isNotNull();
+        assertThat(view.get("costUsd")).isNull();
+        assertThat(view.get("promptTokens")).isEqualTo(0L);
+    }
+
+    @Test    void renamingUpdatesTheSidebarTitle() {
         String id = history.createConversation("old title");
 
         Map<String, Object> renamed = history.renameConversation(id, "new title");

@@ -19,6 +19,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.model.tool.DefaultToolCallingManager;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -37,6 +38,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Objects;
 
 /**
@@ -78,8 +81,15 @@ public class AiClientService {
     private final Path settingsFile;
     private final int testTimeoutSeconds;
 
+    /** How long the model price list fetched from the provider is reused. */
+    private static final Duration PRICING_TTL = Duration.ofMinutes(10);
+
     private volatile AiSettings settings;
     private volatile ChatClient chatClient;
+
+    private volatile Map<String, ModelPricing> pricingCache;
+    private volatile String pricingCacheKey;
+    private volatile long pricingCacheAt;
 
     public AiClientService(AppProperties props,
                            WebSearchTools webSearchTools,
@@ -219,6 +229,19 @@ public class AiClientService {
 
     /** Fetches and sorts the model ids exposed by the OpenAI-compatible {@code /models} endpoint. */
     private List<String> fetchModelIds(AiSettings candidate) throws Exception {
+        List<String> models = new ArrayList<>();
+        for (JsonNode item : fetchModelEntries(candidate)) {
+            String id = item.path("id").asText("");
+            if (!id.isBlank()) {
+                models.add(id);
+            }
+        }
+        models.sort(String.CASE_INSENSITIVE_ORDER);
+        return models;
+    }
+
+    /** Raw {@code data[]} entries of the provider's {@code /models} endpoint. */
+    private List<JsonNode> fetchModelEntries(AiSettings candidate) throws Exception {
         Endpoint endpoint = resolveEndpoint(candidate.baseUrl());
         WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
             // /models lists can be large (OpenRouter ~1 MB)
@@ -234,17 +257,73 @@ public class AiClientService {
             .block(Duration.ofSeconds(testTimeoutSeconds));
 
         JsonNode data = mapper.readTree(body == null ? "{}" : body).path("data");
-        List<String> models = new ArrayList<>();
+        List<JsonNode> entries = new ArrayList<>();
         if (data.isArray()) {
             for (JsonNode item : data) {
-                String id = item.path("id").asText("");
-                if (!id.isBlank()) {
-                    models.add(id);
-                }
+                entries.add(item);
             }
         }
-        models.sort(String.CASE_INSENSITIVE_ORDER);
-        return models;
+        return entries;
+    }
+
+    // ------------------------------------------------------------------- pricing
+
+    /**
+     * USD price per token for a model, taken from the provider's {@code /models} list and
+     * cached for {@link #PRICING_TTL}. Empty when the provider publishes no pricing
+     * (local servers) or the list cannot be fetched.
+     */
+    public Optional<ModelPricing> pricingFor(AiSettings candidate, String modelId) {
+        if (modelId == null || modelId.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(loadPricing(candidate).get(modelId));
+    }
+
+    private Map<String, ModelPricing> loadPricing(AiSettings candidate) {
+        String key = resolveEndpoint(candidate.baseUrl()).baseUrl();
+        long now = System.nanoTime();
+        Map<String, ModelPricing> cached = pricingCache;
+        if (cached != null && key.equals(pricingCacheKey)
+            && now - pricingCacheAt < PRICING_TTL.toNanos()) {
+            return cached;
+        }
+
+        Map<String, ModelPricing> prices = new LinkedHashMap<>();
+        try {
+            for (JsonNode item : fetchModelEntries(candidate)) {
+                String id = item.path("id").asText("");
+                JsonNode pricing = item.path("pricing");
+                if (id.isBlank() || !pricing.isObject()) {
+                    continue;
+                }
+                BigDecimal prompt = decimal(pricing.path("prompt"));
+                BigDecimal completion = decimal(pricing.path("completion"));
+                if (prompt != null && completion != null) {
+                    prices.put(id, new ModelPricing(prompt, completion));
+                }
+            }
+            LOG.debug("Loaded pricing for {} models from {}", prices.size(), key);
+        } catch (Exception e) {
+            LOG.debug("Could not load model pricing from {}: {}", key, e.toString());
+        }
+
+        pricingCacheKey = key;
+        pricingCacheAt = now;
+        pricingCache = prices;
+        return prices;
+    }
+
+    private static BigDecimal decimal(JsonNode node) {
+        String text = node.asText("");
+        if (text.isBlank()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(text.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private String modelFetchHint(WebClientResponseException e) {
@@ -298,17 +377,19 @@ public class AiClientService {
     // ---------------------------------------------------------------------- chat
 
     @SuppressWarnings("null")
-    public String chat(String message) {
+    public ChatAnswer chat(String message) {
         return chat(List.of(), message);
     }
 
     /**
      * Sends the user message together with the previous turns of the conversation,
-     * so the model can continue an old chat after a restart.
+     * so the model can continue an old chat after a restart. The answer carries the
+     * token usage and the estimated cost of the call.
      */
     @SuppressWarnings("null")
-    public String chat(List<ChatHistoryService.ChatTurn> history, String message) {
+    public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message) {
         ChatClient client = chatClient;
+        AiSettings active = settings;
         List<Message> prompt = new ArrayList<>();
         if (history != null) {
             for (ChatHistoryService.ChatTurn turn : history) {
@@ -320,8 +401,27 @@ public class AiClientService {
         }
         prompt.add(new UserMessage(message));
 
-        String content = client.prompt().messages(prompt).call().content();
-        return content == null ? "" : content;
+        ChatResponse response = client.prompt().messages(prompt).call().chatResponse();
+        String content = response == null || response.getResult() == null
+            || response.getResult().getOutput() == null
+            ? ""
+            : String.valueOf(response.getResult().getOutput().getText());
+        if (content == null) {
+            content = "";
+        }
+
+        Usage usage = response == null || response.getMetadata() == null
+            ? null
+            : response.getMetadata().getUsage();
+        Integer promptTokens = usage == null ? null : usage.getPromptTokens();
+        Integer completionTokens = usage == null ? null : usage.getCompletionTokens();
+        BigDecimal cost = promptTokens == null && completionTokens == null
+            ? null
+            : pricingFor(active, active.model())
+                .map(p -> p.estimate(promptTokens, completionTokens))
+                .orElse(null);
+
+        return new ChatAnswer(content, active.model(), promptTokens, completionTokens, cost);
     }
 
     public String describeCurrent() {

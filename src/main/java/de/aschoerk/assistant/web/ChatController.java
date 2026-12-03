@@ -2,6 +2,7 @@ package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.service.AiClientService;
+import de.aschoerk.assistant.service.ChatAnswer;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -54,17 +55,31 @@ public class ChatController {
         history.append(conversationId, ChatHistoryService.ROLE_USER, message, null);
 
         String reply;
+        ChatAnswer answer;
         try {
-            reply = ai.chat(turns, message);
+            answer = ai.chat(turns, message);
+            reply = answer.content();
         } catch (Exception e) {
             reply = "Error calling model (" + ai.describeCurrent() + "): " + e.getMessage();
+            answer = new ChatAnswer(reply, ai.currentModel(), null, null, null);
         }
-        history.append(conversationId, ChatHistoryService.ROLE_ASSISTANT, reply, ai.currentModel());
+        history.append(conversationId, ChatHistoryService.ROLE_ASSISTANT, reply, answer.model(),
+            answer.promptTokens(), answer.completionTokens(), answer.costUsd());
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("reply", reply);
         out.put("conversationId", conversationId);
         out.put("title", history.titleOf(conversationId));
+        out.put("model", answer.model());
+        out.put("promptTokens", answer.promptTokens());
+        out.put("completionTokens", answer.completionTokens());
+        out.put("costUsd", answer.costUsd());
+        Map<String, Object> conversation = history.conversation(conversationId);
+        if (conversation != null) {
+            out.put("chatCostUsd", conversation.get("costUsd"));
+            out.put("chatPromptTokens", conversation.get("promptTokens"));
+            out.put("chatCompletionTokens", conversation.get("completionTokens"));
+        }
         return out;
     }
 

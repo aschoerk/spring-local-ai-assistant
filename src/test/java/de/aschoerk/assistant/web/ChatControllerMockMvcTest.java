@@ -2,6 +2,7 @@ package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.service.AiClientService;
+import de.aschoerk.assistant.service.ChatAnswer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -45,7 +46,8 @@ class ChatControllerMockMvcTest {
     void chatWithoutConversationIdStartsANewConversation() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello there");
         when(history.createConversation("hello there")).thenReturn("new-id");
-        when(ai.chat(anyList(), eq("hello there"))).thenReturn("hi!");
+        when(ai.chat(anyList(), eq("hello there")))
+            .thenReturn(new ChatAnswer("hi!", "mock-model", 12, 34, new java.math.BigDecimal("0.000123")));
 
         mockMvc.perform(post("/api/chat")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -53,10 +55,15 @@ class ChatControllerMockMvcTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.reply").value("hi!"))
             .andExpect(jsonPath("$.conversationId").value("new-id"))
-            .andExpect(jsonPath("$.title").value("hello there"));
+            .andExpect(jsonPath("$.title").value("hello there"))
+            .andExpect(jsonPath("$.model").value("mock-model"))
+            .andExpect(jsonPath("$.promptTokens").value(12))
+            .andExpect(jsonPath("$.completionTokens").value(34))
+            .andExpect(jsonPath("$.costUsd").value(0.000123));
 
         verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
-        verify(history).append(eq("new-id"), eq(ChatHistoryService.ROLE_ASSISTANT), eq("hi!"), any());
+        verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model",
+            12, 34, new java.math.BigDecimal("0.000123"));
     }
 
     @Test
@@ -66,7 +73,7 @@ class ChatControllerMockMvcTest {
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
         when(history.turnsForLlm("old-id")).thenReturn(turns);
-        when(ai.chat(turns, "follow up")).thenReturn("second answer");
+        when(ai.chat(turns, "follow up")).thenReturn(new ChatAnswer("second answer", "mock-model", 5, 6, null));
 
         mockMvc.perform(post("/api/chat")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -83,7 +90,7 @@ class ChatControllerMockMvcTest {
     void unknownConversationIdFallsBackToANewConversation() throws Exception {
         when(history.titleOf("gone")).thenReturn(null);
         when(history.createConversation("hello")).thenReturn("fresh");
-        when(ai.chat(anyList(), eq("hello"))).thenReturn("hi");
+        when(ai.chat(anyList(), eq("hello"))).thenReturn(new ChatAnswer("hi", "mock-model", 1, 1, null));
         when(history.titleOf("fresh")).thenReturn("hello");
 
         mockMvc.perform(post("/api/chat")

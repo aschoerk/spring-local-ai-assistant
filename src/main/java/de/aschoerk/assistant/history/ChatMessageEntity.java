@@ -9,6 +9,7 @@ import jakarta.persistence.Index;
 import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 
 /**
@@ -42,6 +43,18 @@ public class ChatMessageEntity {
     @Column(name = "model", length = 200)
     private String model;
 
+    /** Tokens the request consumed, as reported by the provider. */
+    @Column(name = "prompt_tokens")
+    private Integer promptTokens;
+
+    /** Tokens the answer consumed, as reported by the provider. */
+    @Column(name = "completion_tokens")
+    private Integer completionTokens;
+
+    /** Estimated price in USD; {@code null} when the provider publishes no pricing. */
+    @Column(name = "cost_usd", precision = 18, scale = 8)
+    private BigDecimal costUsd;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -51,11 +64,20 @@ public class ChatMessageEntity {
 
     public ChatMessageEntity(String conversationId, int sequenceNo, String role,
                              String content, String model, Instant createdAt) {
+        this(conversationId, sequenceNo, role, content, model, null, null, null, createdAt);
+    }
+
+    public ChatMessageEntity(String conversationId, int sequenceNo, String role, String content,
+                             String model, Integer promptTokens, Integer completionTokens,
+                             BigDecimal costUsd, Instant createdAt) {
         this.conversationId = conversationId;
         this.sequenceNo = sequenceNo;
         this.role = role;
         this.content = content;
         this.model = model;
+        this.promptTokens = promptTokens;
+        this.completionTokens = completionTokens;
+        this.costUsd = costUsd;
         this.createdAt = createdAt;
     }
 
@@ -65,5 +87,8 @@ public class ChatMessageEntity {
     public String getRole() { return role; }
     public String getContent() { return content; }
     public String getModel() { return model; }
+    public Integer getPromptTokens() { return promptTokens; }
+    public Integer getCompletionTokens() { return completionTokens; }
+    public BigDecimal getCostUsd() { return costUsd; }
     public Instant getCreatedAt() { return createdAt; }
 }

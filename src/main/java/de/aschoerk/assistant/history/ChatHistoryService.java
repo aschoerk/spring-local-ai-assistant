@@ -4,6 +4,7 @@ import de.aschoerk.assistant.config.AppProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -51,17 +52,31 @@ public class ChatHistoryService {
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> listConversations() {
+        Map<String, ChatMessageRepository.ConversationTotals> totals = new LinkedHashMap<>();
+        for (ChatMessageRepository.ConversationTotals t : messages.totalsByConversation()) {
+            totals.put(t.getConversationId(), t);
+        }
         List<Map<String, Object>> result = new ArrayList<>();
         for (Conversation c : conversations.findAllByOrderByUpdatedAtDesc()) {
+            ChatMessageRepository.ConversationTotals t = totals.get(c.getId());
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("id", c.getId());
             view.put("title", c.getTitle());
             view.put("createdAt", c.getCreatedAt());
             view.put("updatedAt", c.getUpdatedAt());
-            view.put("messageCount", messages.countByConversationId(c.getId()));
+            view.put("messageCount", t == null ? 0L : t.getMessageCount());
+            putUsage(view, t);
             result.add(view);
         }
         return result;
+    }
+
+    /** Adds the token and cost totals of a conversation to a view map. */
+    private static void putUsage(Map<String, Object> view, ChatMessageRepository.ConversationTotals t) {
+        view.put("promptTokens", t == null || t.getPromptTokens() == null ? 0L : t.getPromptTokens());
+        view.put("completionTokens", t == null || t.getCompletionTokens() == null ? 0L : t.getCompletionTokens());
+        // Null (not zero) means "pricing unknown" so the UI can hide the amount.
+        view.put("costUsd", t == null ? null : t.getCostUsd());
     }
 
     /** Sidebar title, or {@code null} if the conversation does not exist. */
@@ -80,19 +95,38 @@ public class ChatHistoryService {
         }
         Conversation c = found.get();
         List<Map<String, Object>> turns = new ArrayList<>();
+        long promptTokens = 0;
+        long completionTokens = 0;
+        BigDecimal cost = null;
         for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(id)) {
             Map<String, Object> turn = new LinkedHashMap<>();
             turn.put("role", m.getRole());
             turn.put("content", m.getContent());
             turn.put("model", m.getModel());
+            turn.put("promptTokens", m.getPromptTokens());
+            turn.put("completionTokens", m.getCompletionTokens());
+            turn.put("costUsd", m.getCostUsd());
             turn.put("createdAt", m.getCreatedAt());
             turns.add(turn);
+
+            if (m.getPromptTokens() != null) {
+                promptTokens += m.getPromptTokens();
+            }
+            if (m.getCompletionTokens() != null) {
+                completionTokens += m.getCompletionTokens();
+            }
+            if (m.getCostUsd() != null) {
+                cost = cost == null ? m.getCostUsd() : cost.add(m.getCostUsd());
+            }
         }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", c.getId());
         view.put("title", c.getTitle());
         view.put("createdAt", c.getCreatedAt());
         view.put("updatedAt", c.getUpdatedAt());
+        view.put("promptTokens", promptTokens);
+        view.put("completionTokens", completionTokens);
+        view.put("costUsd", cost);
         view.put("messages", turns);
         return view;
     }
@@ -123,6 +157,13 @@ public class ChatHistoryService {
 
     @Transactional
     public void append(String conversationId, String role, String content, String model) {
+        append(conversationId, role, content, model, null, null, null);
+    }
+
+    /** Appends a turn including the token usage and estimated cost of an answer. */
+    @Transactional
+    public void append(String conversationId, String role, String content, String model,
+                       Integer promptTokens, Integer completionTokens, BigDecimal costUsd) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
             return;
@@ -131,7 +172,8 @@ public class ChatHistoryService {
         int next = messages.findTopByConversationIdOrderBySequenceNoDesc(conversationId)
             .map(m -> m.getSequenceNo() + 1)
             .orElse(0);
-        messages.save(new ChatMessageEntity(conversationId, next, role, content, model, now));
+        messages.save(new ChatMessageEntity(conversationId, next, role, content, model,
+            promptTokens, completionTokens, costUsd, now));
 
         Conversation c = found.get();
         c.touch(now);

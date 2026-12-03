@@ -75,7 +75,7 @@
                     class="flex-1 min-w-0 text-left rounded px-2 py-1.5"
                     :class="c.id === activeConversationId ? 'bg-blue-100' : 'hover:bg-gray-100'">
               <span class="block text-sm truncate" x-text="c.title"></span>
-              <span class="block text-xs text-gray-500" x-text="c.messageCount + ' messages'"></span>
+              <span class="block text-xs text-gray-500 truncate" x-text="sidebarSubtitle(c)"></span>
             </button>
             <button @click="deleteConversation(c.id)" title="Delete chat"
                     class="text-gray-400 hover:text-red-600 px-1 leading-6">×</button>
@@ -85,6 +85,11 @@
           No saved chats yet.
         </li>
       </ul>
+      <div class="mt-2 pt-2 border-t text-xs text-gray-500 flex items-center justify-between"
+           x-show="totalCostLabel()">
+        <span>All chats</span>
+        <span x-text="totalCostLabel()"></span>
+      </div>
     </aside>
 
     <div class="flex-1 min-w-0">
@@ -206,9 +211,12 @@
     </div>
 
     <!-- Resizable in both directions: drag the bottom-right corner. -->
-    <div class="bg-white rounded-lg shadow p-4 mb-4 resize overflow-auto min-w-[16rem] max-w-full"
+    <div class="bg-white rounded-lg shadow p-4 mb-4 resize overflow-auto min-w-[16rem]"
          id="messages" style="height: 24rem; min-height: 8rem;">
-      <div class="text-xs text-gray-400 mb-2" x-text="activeTitle"></div>
+      <div class="mb-2">
+        <span class="text-xs text-gray-400" x-text="activeTitle"></span>
+        <span class="text-xs text-gray-400" x-show="chatTotals" x-text="chatTotals"></span>
+      </div>
       <template x-for="msg in messages" :key="msg.id">
         <div class="mb-3" :class="msg.role === 'user' ? 'text-right' : 'text-left'">
           <!-- user messages: plain text, preserve line breaks -->
@@ -216,20 +224,26 @@
                 class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full"
                 x-text="msg.content"></span>
           <!-- assistant messages: rendered Markdown (sanitized) -->
-          <div x-show="msg.role !== 'user'"
-               class="md inline-block text-left px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words"
-               x-html="renderMarkdown(msg.content)"></div>
+          <div x-show="msg.role !== 'user'">
+            <div class="md inline-block text-left px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words"
+                 x-html="renderMarkdown(msg.content)"></div>
+            <div class="text-xs text-gray-400 mt-0.5" x-show="usageLine(msg)" x-text="usageLine(msg)"></div>
+          </div>
         </div>
       </template>
     </div>
 
     <div class="flex gap-2 items-start">
-      <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to resize the box -->
-      <textarea x-model="input" rows="4"
-                @keydown.enter="if ($event.isComposing) return; if (!$event.shiftKey) { $event.preventDefault(); send(); }"
-                class="flex-1 border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
-                style="min-height: 6.5rem;"
-                placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
+      <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to resize the box.
+           The textarea lives in a block wrapper because a flex-1 item with flex-basis:0
+           would ignore the width set by the resize handle. -->
+      <div class="flex-1 min-w-0">
+        <textarea x-model="input" rows="4"
+                  @keydown.enter="if ($event.isComposing) return; if (!$event.shiftKey) { $event.preventDefault(); send(); }"
+                  class="w-full border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
+                  style="min-height: 6.5rem;"
+                  placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
+      </div>
       <button @click="send()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Send</button>
     </div>
 
@@ -252,6 +266,7 @@
         conversations: [],
         activeConversationId: null,
         activeTitle: 'New chat',
+        chatTotals: '',
         showSettings: false,
         busy: false,
         status: '',
@@ -280,6 +295,63 @@
         escapeHtml(s) {
           const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
           return String(s).replace(/[&<>"']/g, c => map[c]);
+        },
+
+        /** "$0.001234" — empty string when the provider published no price. */
+        formatCost(value) {
+          if (value === null || value === undefined || value === '') return '';
+          const n = Number(value);
+          if (!Number.isFinite(n)) return '';
+          if (n === 0) return '$0';
+          if (n < 0.000001) return '< $0.000001';
+          if (n < 0.01) return '$' + n.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+          if (n < 1) return '$' + n.toFixed(4);
+          return '$' + n.toFixed(2);
+        },
+
+        /** "1 234 in / 256 out · ~$0.0012" under an assistant bubble, or '' if unknown. */
+        usageLine(msg) {
+          const parts = [];
+          if (msg.promptTokens != null || msg.completionTokens != null) {
+            parts.push(`${msg.promptTokens || 0} in / ${msg.completionTokens || 0} out`);
+          }
+          const cost = this.formatCost(msg.costUsd);
+          if (cost) parts.push('~' + cost);
+          return parts.join(' · ');
+        },
+
+        /** Sidebar second line: message count plus the chat's estimated cost. */
+        sidebarSubtitle(c) {
+          const parts = [c.messageCount + (c.messageCount === 1 ? ' message' : ' messages')];
+          const cost = this.formatCost(c.costUsd);
+          if (cost) parts.push('~' + cost);
+          return parts.join(' · ');
+        },
+
+        /** Sum of the estimated cost of all stored chats, '' when no prices are known. */
+        totalCostLabel() {
+          let sum = 0;
+          let priced = false;
+          for (const c of this.conversations) {
+            if (c.costUsd !== null && c.costUsd !== undefined) {
+              sum += Number(c.costUsd) || 0;
+              priced = true;
+            }
+          }
+          if (!priced) return '';
+          const cost = this.formatCost(sum);
+          return cost ? '~' + cost : '';
+        },
+
+        /** Totals shown above the message list for the open chat. */
+        describeTotals(data) {
+          const parts = [];
+          if (data.promptTokens || data.completionTokens) {
+            parts.push(`${data.promptTokens || 0} in / ${data.completionTokens || 0} out`);
+          }
+          const cost = this.formatCost(data.costUsd);
+          if (cost) parts.push('~' + cost + ' so far');
+          return parts.length ? ' · ' + parts.join(' · ') : '';
         },
 
         filteredModels() {
@@ -367,9 +439,18 @@
             this.setStatus('Could not load settings: ' + e.message, false);
           }
           await this.loadConversations();
+          this.restoreLastChat();
         },
 
         // ------------------------------------------------- persisted chat history
+
+        /** Reopens the chat that was open before the page was reloaded. */
+        async restoreLastChat() {
+          const last = localStorage.getItem('activeConversationId');
+          if (last && this.conversations.some(c => c.id === last)) {
+            await this.openConversation(last);
+          }
+        },
 
         async loadConversations() {
           try {
@@ -383,8 +464,10 @@
         newChat() {
           this.activeConversationId = null;
           this.activeTitle = 'New chat';
+          this.chatTotals = '';
           this.messages = [];
           this.input = '';
+          localStorage.removeItem('activeConversationId');
         },
 
         async openConversation(id) {
@@ -396,8 +479,11 @@
             }
             this.activeConversationId = data.id;
             this.activeTitle = data.title;
+            this.chatTotals = this.describeTotals(data);
+            localStorage.setItem('activeConversationId', data.id);
             this.messages = (data.messages || []).map(m => ({
-              id: this.nextId++, role: m.role, content: m.content
+              id: this.nextId++, role: m.role, content: m.content,
+              promptTokens: m.promptTokens, completionTokens: m.completionTokens, costUsd: m.costUsd
             }));
             this.scrollToBottom();
           } catch (e) {
@@ -545,10 +631,19 @@
               body: JSON.stringify(body)
             });
             const data = await res.json();
-            this.messages.push({ id: this.nextId++, role: 'assistant', content: data.reply || '(no reply)' });
+            this.messages.push({
+              id: this.nextId++, role: 'assistant', content: data.reply || '(no reply)',
+              promptTokens: data.promptTokens, completionTokens: data.completionTokens, costUsd: data.costUsd
+            });
             if (data.conversationId) {
               this.activeConversationId = data.conversationId;
+              localStorage.setItem('activeConversationId', data.conversationId);
               this.activeTitle = data.title || this.activeTitle;
+              this.chatTotals = this.describeTotals({
+                promptTokens: data.chatPromptTokens,
+                completionTokens: data.chatCompletionTokens,
+                costUsd: data.chatCostUsd
+              });
             }
             await this.loadConversations();
           } catch (e) {

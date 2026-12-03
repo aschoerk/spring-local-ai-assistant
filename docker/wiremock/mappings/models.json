@@ -12,8 +12,10 @@
     "jsonBody": {
       "object": "list",
       "data": [
-        { "id": "mock-model", "object": "model", "owned_by": "wiremock" },
-        { "id": "mock-model-mini", "object": "model", "owned_by": "wiremock" }
+        { "id": "mock-model", "object": "model", "owned_by": "wiremock",
+          "pricing": { "prompt": "0.000003", "completion": "0.000015" } },
+        { "id": "mock-model-mini", "object": "model", "owned_by": "wiremock",
+          "pricing": { "prompt": "0.0000005", "completion": "0.0000015" } }
       ]
     }
   }

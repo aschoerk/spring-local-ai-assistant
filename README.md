@@ -14,6 +14,8 @@ Designed to run as a non-privileged user (`llmuser`) on Linux (tested concepts f
 
 - Configurable model and API key via environment variables
 - Web UI with a settings page for the LLM connection, web search and tool limits
+- Persistent chat history in a local H2 database, so old chats can be resumed after a restart
+- Token usage and estimated cost per answer and per chat
 - Tool calling so the LLM can search the web, inspect the system, or work with files when needed
 - Secure-ish file operations limited to a configurable base path (prevents path traversal)
 - Modern-ish SPA served from Spring Boot static resources
@@ -84,6 +86,54 @@ defaults for a fresh installation.
 > The `/api/settings` endpoints have no authentication. Bind the app to localhost
 > (`--server.address=127.0.0.1`) if other users share the machine.
 
+## Chat history
+
+Every request and answer is stored in a local, file-based H2 database. The sidebar of
+http://localhost:8080 lists the saved chats; opening one replays its messages, and the
+next message is sent together with that history so an old conversation can be
+continued after a restart.
+
+| Variable                    | Default          | Purpose                                                           |
+|-----------------------------|------------------|-------------------------------------------------------------------|
+| `CHAT_DB_FILE`              | `./chat-history` | H2 file prefix (creates `chat-history.mv.db`)                     |
+| `CHAT_DB_USER`              | `sa`             | database user                                                     |
+| `CHAT_DB_PASSWORD`          | *(empty)*        | database password                                                 |
+| `CHAT_HISTORY_MAX_MESSAGES` | `40`             | past turns replayed to the model when continuing a chat           |
+
+Endpoints used by the UI:
+
+| Method & path                    | Purpose                                                        |
+|----------------------------------|----------------------------------------------------------------|
+| `POST /api/chat`                 | `{"message":"…","conversationId":"…"}`; without an id a new chat is created and its id returned |
+| `GET /api/conversations`         | saved chats, newest activity first (with tokens and cost)      |
+| `GET /api/conversations/{id}`    | one chat with all of its messages                              |
+| `PUT /api/conversations/{id}`    | rename a chat (`{"title":"…"}`)                               |
+| `DELETE /api/conversations/{id}` | delete a chat and its messages                                 |
+
+The Docker stack stores the database in the `app-data` volume (`/data/chat-history`),
+and `just run-as` creates it in the run directory next to the settings files.
+
+### Cost per query and per chat
+
+Every answer stores the token usage reported by the provider plus an **estimated**
+price in USD, computed from the `pricing` block of the provider's `/models` response
+(OpenRouter and other aggregators publish it, cached for 10 minutes):
+
+```
+prompt_tokens × pricing.prompt + completion_tokens × pricing.completion
+```
+
+The chat UI shows the cost
+
+- under each assistant answer: tokens in/out and the cost of that single call,
+- above the message list: the running total of the open chat,
+- in the sidebar: cost per chat and an overall total.
+
+Providers that publish no pricing (Ollama, LM Studio, the WireMock mock) show nothing.
+With tool calling a request may issue several model calls; only the final call is
+reported. The amount is an estimate — provider-side caching discounts or BYOK pricing
+can differ from the published list price.
+
 ## Docker (local manual tests)
 
 `docker-compose.yml` brings up a complete, credential-free stack:
@@ -132,9 +182,9 @@ just run-as llmuser /home/llmuser-sub ""      # no debug agent
 
 The target user normally cannot read the checkout (home directories are `0700`),
 so the recipe installs the jar into the run directory. `ai-settings.json`,
-`tool-settings.json` and the `shared/` sandbox are created there too, and the
-process runs with `ALLOWED_BASE_PATH=<dir>/shared`. `sudo` may prompt for your
-password, so run the recipe from your own terminal.
+`tool-settings.json`, the `chat-history.mv.db` database and the `shared/` sandbox
+are created there too, and the process runs with `ALLOWED_BASE_PATH=<dir>/shared`.
+`sudo` may prompt for your password, so run the recipe from your own terminal.
 
 The `app` container is built from the multi-stage `Dockerfile` (Maven build →
 `eclipse-temurin:21-jre`, running as the non-privileged `llmuser`). It is pointed at
@@ -142,7 +192,8 @@ both mocks via environment variables, so the chat, model picker, *Test provider*
 *Test model* and web-search buttons all work without a real API key.
 
 Persisted settings and the file/shell sandbox live in the `app-data` volume
-(`/data`). Only the mocks are needed when you run the app from your IDE:
+(`/data`), together with the H2 chat history (`CHAT_DB_FILE=/data/chat-history`).
+Only the mocks are needed when you run the app from your IDE:
 
 ```bash
 docker compose up searxng wiremock
