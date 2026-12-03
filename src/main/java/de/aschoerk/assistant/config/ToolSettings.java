@@ -1,0 +1,74 @@
+package de.aschoerk.assistant.config;
+
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Immutable snapshot of everything that can be edited on the settings page:
+ * the file/shell tool limits and the local SearXNG connection.
+ *
+ * <p>The values live in {@link AppProperties}; this record is used for validation,
+ * persistence and for rendering the settings page.</p>
+ */
+public record ToolSettings(
+        String allowedBasePath,
+        boolean shellEnabled,
+        int shellTimeoutSeconds,
+        int shellMaxOutputChars,
+        String searchBaseUrl,
+        int searchMaxResults,
+        String searchLanguage,
+        String searchCategories,
+        int searchTimeoutSeconds,
+        int searchMaxOutputChars) {
+
+    public static ToolSettings from(AppProperties props) {
+        AppProperties.Search search = props.getSearch();
+        return new ToolSettings(
+            props.getAllowedBasePath(),
+            props.isShellEnabled(),
+            props.getShellTimeoutSeconds(),
+            props.getShellMaxOutputChars(),
+            search.getBaseUrl(),
+            search.getMaxResults(),
+            search.getLanguage(),
+            search.getCategories(),
+            search.getTimeoutSeconds(),
+            search.getMaxOutputChars());
+    }
+
+    public boolean searchEnabled() {
+        return searchBaseUrl != null && !searchBaseUrl.isBlank();
+    }
+
+    /** Sanitised view for the settings page. */
+    public Map<String, Object> toView() {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("allowedBasePath", allowedBasePath);
+        view.put("allowedBasePathExists", allowedBasePathExists());
+        view.put("shellEnabled", shellEnabled);
+        view.put("shellTimeoutSeconds", shellTimeoutSeconds);
+        view.put("shellMaxOutputChars", shellMaxOutputChars);
+        view.put("searchBaseUrl", searchBaseUrl);
+        view.put("searchEnabled", searchEnabled());
+        view.put("searchMaxResults", searchMaxResults);
+        view.put("searchLanguage", searchLanguage);
+        view.put("searchCategories", searchCategories);
+        view.put("searchTimeoutSeconds", searchTimeoutSeconds);
+        view.put("searchMaxOutputChars", searchMaxOutputChars);
+        return view;
+    }
+
+    private boolean allowedBasePathExists() {
+        if (allowedBasePath == null || allowedBasePath.isBlank()) {
+            return false;
+        }
+        try {
+            return Files.isDirectory(Paths.get(allowedBasePath.trim()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,18 @@
+package de.aschoerk.assistant.web;
+
+/**
+ * Partial update of the tool settings. A {@code null} field means "keep the current
+ * value"; an explicit empty string for {@code searchBaseUrl} disables web search.
+ */
+public record ToolSettingsRequest(
+        String allowedBasePath,
+        Boolean shellEnabled,
+        Integer shellTimeoutSeconds,
+        Integer shellMaxOutputChars,
+        String searchBaseUrl,
+        Integer searchMaxResults,
+        String searchLanguage,
+        String searchCategories,
+        Integer searchTimeoutSeconds,
+        Integer searchMaxOutputChars) {
+}

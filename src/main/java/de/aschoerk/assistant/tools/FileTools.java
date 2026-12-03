@@ -6,18 +6,24 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.*;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Component
 public class FileTools {
 
-    private final Path basePath;
+    private final AppProperties props;
 
     public FileTools(AppProperties props) {
-        this.basePath = Paths.get(props.getAllowedBasePath()).toAbsolutePath().normalize();
+        this.props = props;
+    }
+
+    private Path basePath() {
+        return Paths.get(props.getAllowedBasePath()).toAbsolutePath().normalize();
     }
 
     private Path resolveSafe(String relative) throws IOException {
+        Path basePath = basePath();
         Path resolved = basePath.resolve(relative).normalize();
         if (!resolved.startsWith(basePath)) {
             throw new IOException("Path traversal attempt blocked: " + relative);
@@ -32,8 +38,7 @@ public class FileTools {
             if (!Files.exists(p)) return "Path does not exist";
             if (!Files.isDirectory(p)) return "Not a directory";
             return Files.list(p)
-                .map(Path::getFileName)
-                .map(Path::toString)
+                .map(f -> Objects.requireNonNull(f.getFileName()).toString())
                 .collect(Collectors.joining("\n"));
         } catch (Exception e) {
             return "Error: " + e.getMessage();

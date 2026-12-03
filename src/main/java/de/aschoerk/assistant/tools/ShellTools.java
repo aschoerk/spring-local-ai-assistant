@@ -32,17 +32,11 @@ public class ShellTools {
         Set.of("env", "nohup", "exec", "command", "builtin", "time", "nice",
                "ionice", "stdbuf", "timeout", "xargs", "watch", "setsid");
 
-    private final Path basePath;
-    private final boolean enabled;
-    private final int timeoutSeconds;
-    private final int maxOutputChars;
+    private final AppProperties props;
     private final String shellExecutable;
 
     public ShellTools(AppProperties props) {
-        this.basePath = Paths.get(props.getAllowedBasePath()).toAbsolutePath().normalize();
-        this.enabled = props.isShellEnabled();
-        this.timeoutSeconds = props.getShellTimeoutSeconds();
-        this.maxOutputChars = props.getShellMaxOutputChars();
+        this.props = props;
         this.shellExecutable = detectShell();
     }
 
@@ -65,8 +59,8 @@ public class ShellTools {
         The command has a limited runtime, so long-running processes should be started detached \
         (e.g. with nohup ... &) or avoided.""")
     public String runShellCommand(String command, String workingDirectory) {
-        if (!enabled) {
-            return "Shell tool is disabled (app.shell-enabled=false).";
+        if (!props.isShellEnabled()) {
+            return "Shell tool is disabled. Enable it on the settings page.";
         }
         if (command == null || command.isBlank()) {
             return "Error: command must not be empty.";
@@ -86,6 +80,7 @@ public class ShellTools {
 
         Process proc = null;
         try {
+            int timeoutSeconds = props.getShellTimeoutSeconds();
             ProcessBuilder pb = new ProcessBuilder(shellExecutable, "-c", command);
             pb.directory(cwd.toFile());
             pb.redirectErrorStream(false);
@@ -137,6 +132,7 @@ public class ShellTools {
     }
 
     private Path resolveWorkingDirectory(String workingDirectory) throws IOException {
+        Path basePath = Paths.get(props.getAllowedBasePath()).toAbsolutePath().normalize();
         if (workingDirectory == null || workingDirectory.isBlank() || ".".equals(workingDirectory)) {
             return basePath;
         }
@@ -200,7 +196,7 @@ public class ShellTools {
 
     private void drain(InputStream in, ByteArrayOutputStream sink) {
         byte[] buffer = new byte[8192];
-        int limit = maxOutputChars * 4; // bytes, generous: UTF-8 can be up to 4 bytes/char
+        int limit = props.getShellMaxOutputChars() * 4; // bytes, generous: UTF-8 can be up to 4 bytes/char
         try (in) {
             int read;
             while (sink.size() < limit && (read = in.read(buffer)) != -1) {
@@ -220,6 +216,7 @@ public class ShellTools {
         if (text == null) {
             return "";
         }
+        int maxOutputChars = props.getShellMaxOutputChars();
         if (text.length() <= maxOutputChars) {
             return text;
         }

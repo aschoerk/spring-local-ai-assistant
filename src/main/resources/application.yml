@@ -13,10 +13,20 @@ spring:
 
 app:
   allowed-base-path: ${ALLOWED_BASE_PATH:/home/llmuser/shared}
-  tavily-api-key: ${TAVILY_API_KEY:}
   shell-enabled: ${SHELL_ENABLED:true}
   shell-timeout-seconds: ${SHELL_TIMEOUT_SECONDS:60}
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
+  # Values edited on the settings page are persisted here and win on restart.
+  tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
+  # Local SearXNG instance. It must expose the JSON API:
+  # add `json` to search.formats in its settings.yml and restart searxng.
+  search:
+    base-url: ${SEARXNG_BASE_URL:http://localhost:8888}
+    max-results: ${SEARCH_MAX_RESULTS:5}
+    language: ${SEARCH_LANGUAGE:en}
+    categories: ${SEARCH_CATEGORIES:general}
+    timeout-seconds: ${SEARCH_TIMEOUT_SECONDS:15}
+    max-output-chars: ${SEARCH_MAX_OUTPUT_CHARS:6000}
   # Initial LLM connection. Can be changed at runtime via PUT /api/settings;
   # such changes are persisted to ai-settings.json and override these defaults.
   ai:

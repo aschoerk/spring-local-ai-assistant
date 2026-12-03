@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Settings · Local AI Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-gray-100 min-h-screen" x-data="settingsApp()" x-init="init()">
+  <div class="max-w-4xl mx-auto p-4 pb-16">
+
+    <!-- Header -->
+    <div class="flex items-start justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">Settings</h1>
+        <p class="text-sm text-gray-600 mt-1">
+          LLM connection · Web search · Shell and file tools
+        </p>
+      </div>
+      <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">← Back to chat</a>
+    </div>
+
+    <!-- Global status -->
+    <div x-show="status" class="mb-4 text-sm rounded p-3 whitespace-pre-wrap"
+         :class="statusOk ? 'bg-green-50 text-green-800 border border-green-200'
+                          : 'bg-red-50 text-red-800 border border-red-200'"
+         x-text="status"></div>
+
+    <!-- ============================ LLM connection ============================ -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">LLM connection</h2>
+        <span class="text-xs text-gray-500"
+              x-text="llm.providerLabel ? llm.providerLabel + ' / ' + llm.model : ''"></span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Provider</span>
+          <select x-model="llmForm.provider" @change="onProviderChange()" class="border rounded px-2 py-1.5 bg-white">
+            <template x-for="p in providers" :key="p.id">
+              <option :value="p.id" x-text="p.label"></option>
+            </template>
+          </select>
+        </label>
+
+        <div class="flex flex-col gap-1" @click.outside="modelOpen = false">
+          <span class="text-gray-600">Model</span>
+          <div class="flex gap-1">
+            <button type="button" @click="toggleModelList()"
+                    class="border rounded px-2 py-1.5 flex-1 bg-white text-left truncate"
+                    :class="llmForm.model ? 'text-gray-900' : 'text-gray-400'">
+              <span x-text="llmForm.model || '(select a model)'"></span>
+              <span class="float-right text-gray-400" x-text="modelOpen ? '▲' : '▼'"></span>
+            </button>
+            <button type="button" @click="loadModels(true)" :disabled="busy" title="Reload model list"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50"
+                    x-text="loadingModels ? '…' : '↻'"></button>
+          </div>
+
+          <div x-show="modelOpen" class="border rounded bg-white shadow">
+            <div class="p-2 border-b">
+              <input x-model="modelFilter" x-ref="modelFilterInput"
+                     @keydown.enter.prevent="pickFirstMatch()"
+                     @keydown.escape="modelOpen = false"
+                     class="border rounded px-2 py-1 w-full text-sm"
+                     placeholder="Filter models…"/>
+            </div>
+            <div class="max-h-64 overflow-y-auto">
+              <template x-for="m in filteredModels()" :key="m">
+                <button type="button" @click="chooseModel(m)"
+                        class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 truncate"
+                        :class="m === llmForm.model ? 'bg-blue-100 font-medium' : ''"
+                        x-text="m"></button>
+              </template>
+              <div x-show="filteredModels().length === 0" class="px-3 py-2 text-xs text-gray-500">
+                No models match.
+              </div>
+              <button type="button"
+                      x-show="modelFilter.trim() && !filteredModels().includes(modelFilter.trim())"
+                      @click="chooseModel(modelFilter.trim())"
+                      class="block w-full text-left px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50 border-t">
+                Use custom id “<span x-text="modelFilter.trim()"></span>”
+              </button>
+            </div>
+          </div>
+          <span class="text-xs text-red-600" x-show="modelError" x-text="modelError"></span>
+        </div>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">Base URL</span>
+          <input x-model="llmForm.baseUrl" class="border rounded px-2 py-1.5"
+                 placeholder="https://…/v1 (leave empty for the provider default)"/>
+        </label>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">
+            API key
+            <span class="text-xs text-gray-400" x-show="llm.apiKeyConfigured"
+                  x-text="'— currently ' + llm.apiKeyMasked"></span>
+          </span>
+          <input x-model="llmForm.apiKey" type="password" autocomplete="off" class="border rounded px-2 py-1.5"
+                 :placeholder="llm.apiKeyConfigured ? 'leave empty to keep the current key' : 'API key'"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Temperature</span>
+          <input x-model.number="llmForm.temperature" type="number" step="0.1" min="0" max="2"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <div class="flex items-end gap-2">
+          <button @click="testProvider()" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test provider</button>
+          <button @click="testModel()" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test model</button>
+          <button @click="saveLlm()" :disabled="busy"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">Save &amp; apply</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Web search ============================== -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">Web search (SearXNG)</h2>
+        <span class="text-xs" :class="tools.searchEnabled ? 'text-green-700' : 'text-gray-500'"
+              x-text="tools.searchEnabled ? 'enabled' : 'disabled'"></span>
+      </div>
+
+      <p class="text-xs text-gray-500 mb-3">
+        The instance must expose the JSON API: add <code>json</code> to <code>search.formats</code>
+        in its <code>settings.yml</code> and restart searxng. Leave the base URL empty to disable web search.
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">SearXNG base URL</span>
+          <input x-model="searchForm.searchBaseUrl" class="border rounded px-2 py-1.5"
+                 placeholder="http://localhost:8888 (empty disables web search)"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Language</span>
+          <input x-model="searchForm.searchLanguage" class="border rounded px-2 py-1.5" placeholder="en"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Categories</span>
+          <input x-model="searchForm.searchCategories" class="border rounded px-2 py-1.5" placeholder="general"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Results per search</span>
+          <input x-model.number="searchForm.searchMaxResults" type="number" min="1" max="50"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Request timeout (s)</span>
+          <input x-model.number="searchForm.searchTimeoutSeconds" type="number" min="1" max="120"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">Max characters returned to the model</span>
+          <input x-model.number="searchForm.searchMaxOutputChars" type="number" min="200" max="50000"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <div class="md:col-span-2 border-t pt-3 mt-1">
+          <div class="flex gap-2">
+            <input x-model="searchQuery" @keyup.enter="testSearch()"
+                   class="flex-1 border rounded px-2 py-1.5" placeholder="Test query, e.g. spring boot oshi"/>
+            <button @click="testSearch()" :disabled="searching"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50"
+                    x-text="searching ? 'Searching…' : 'Test search'"></button>
+          </div>
+          <pre x-show="searchPreview"
+               class="mt-2 bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap max-h-64 overflow-y-auto"
+               :class="searchPreviewOk ? 'text-gray-800' : 'text-red-700'"
+               x-text="searchPreview"></pre>
+        </div>
+
+        <div class="flex items-end gap-2">
+          <button @click="saveSearch()" :disabled="busy"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+            Save search settings
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================== Shell and files ============================ -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">Shell and file tools</h2>
+        <span class="text-xs" :class="tools.shellEnabled ? 'text-green-700' : 'text-gray-500'"
+              x-text="tools.shellEnabled ? 'shell enabled' : 'shell disabled'"></span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">
+            Allowed base path
+            <span class="text-xs" x-show="tools.allowedBasePath && !tools.allowedBasePathExists"
+                  :class="'text-amber-600'">— directory does not exist</span>
+          </span>
+          <input x-model="toolsForm.allowedBasePath" class="border rounded px-2 py-1.5"
+                 placeholder="/home/llmuser/shared"/>
+          <span class="text-xs text-gray-500">
+            Files and shell commands are restricted to this directory.
+          </span>
+        </label>
+
+        <label class="flex items-center gap-2 md:col-span-2 mt-1">
+          <input x-model="toolsForm.shellEnabled" type="checkbox" class="h-4 w-4"/>
+          <span class="text-gray-700">Allow the shell tool</span>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Shell timeout (s)</span>
+          <input x-model.number="toolsForm.shellTimeoutSeconds" type="number" min="1" max="3600"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Max characters returned to the model</span>
+          <input x-model.number="toolsForm.shellMaxOutputChars" type="number" min="100" max="200000"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <div class="flex items-end gap-2 md:col-span-2">
+          <button @click="saveTools()" :disabled="busy"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+            Save tool settings
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <p class="text-xs text-gray-500">
+      Changes are persisted next to the application (ai-settings.json / tool-settings.json).
+      Environment variables configure the defaults for a fresh installation:
+      AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
+      ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED.
+    </p>
+  </div>
+
+  <script>
+    function settingsApp() {
+      return {
+        busy: false,
+        status: '',
+        statusOk: true,
+
+        // LLM
+        providers: [],
+        llm: { provider: '', providerLabel: '', baseUrl: '', model: '', temperature: 0.7,
+               apiKeyConfigured: false, apiKeyMasked: '', apiKeyRequired: true },
+        llmForm: { provider: '', baseUrl: '', apiKey: '', model: '', temperature: 0.7 },
+        modelList: [],
+        modelFilter: '',
+        modelOpen: false,
+        modelError: '',
+        loadingModels: false,
+
+        // Tools / search
+        tools: {},
+        toolsForm: { allowedBasePath: '', shellEnabled: true, shellTimeoutSeconds: 60, shellMaxOutputChars: 20000 },
+        searchForm: { searchBaseUrl: '', searchLanguage: 'en', searchCategories: 'general',
+                      searchMaxResults: 5, searchTimeoutSeconds: 15, searchMaxOutputChars: 6000 },
+        searchQuery: '',
+        searchPreview: '',
+        searchPreviewOk: true,
+        searching: false,
+
+        async init() {
+          try {
+            const [llm, presets, toolSettings] = await Promise.all([
+              fetch('/api/settings').then(r => r.json()),
+              fetch('/api/settings/providers').then(r => r.json()),
+              fetch('/api/settings/tools').then(r => r.json())
+            ]);
+            this.providers = presets;
+            this.applyLlm(llm);
+            this.applyTools(toolSettings);
+            await this.loadModels(false);
+          } catch (e) {
+            this.setStatus('Could not load settings: ' + e.message, false);
+          }
+        },
+
+        setStatus(text, ok) {
+          this.status = text;
+          this.statusOk = ok;
+        },
+
+        // ---------------------------------------------------------------- LLM
+
+        applyLlm(s) {
+          this.llm = s;
+          this.llmForm.provider = s.provider;
+          this.llmForm.baseUrl = s.baseUrl;
+          this.llmForm.model = s.model;
+          this.llmForm.temperature = s.temperature;
+          this.llmForm.apiKey = '';
+        },
+
+        llmPayload() {
+          const body = {
+            provider: this.llmForm.provider,
+            baseUrl: this.llmForm.baseUrl,
+            model: this.llmForm.model,
+            temperature: this.llmForm.temperature
+          };
+          if (this.llmForm.apiKey && this.llmForm.apiKey.trim()) {
+            body.apiKey = this.llmForm.apiKey;
+          }
+          return body;
+        },
+
+        async onProviderChange() {
+          const preset = this.providers.find(p => p.id === this.llmForm.provider);
+          if (!preset) return;
+          this.llmForm.baseUrl = preset.baseUrl;
+          this.llmForm.model = preset.defaultModel || '';
+          this.modelList = [];
+          this.modelError = '';
+          await this.loadModels(false);
+        },
+
+        filteredModels() {
+          const needle = (this.modelFilter || '').trim().toLowerCase();
+          const list = needle
+            ? this.modelList.filter(m => m.toLowerCase().includes(needle))
+            : this.modelList;
+          return list.slice(0, 500);
+        },
+
+        toggleModelList() {
+          this.modelOpen = !this.modelOpen;
+          if (this.modelOpen) {
+            this.$nextTick(() => this.$refs.modelFilterInput && this.$refs.modelFilterInput.focus());
+          }
+        },
+
+        chooseModel(id) {
+          this.llmForm.model = id || '';
+          this.modelOpen = false;
+          this.modelFilter = '';
+        },
+
+        pickFirstMatch() {
+          const typed = (this.modelFilter || '').trim();
+          const matches = this.filteredModels();
+          if (matches.length > 0) {
+            this.chooseModel(matches[0]);
+          } else if (typed) {
+            this.chooseModel(typed);
+          }
+        },
+
+        async loadModels(announce) {
+          if (!this.llmForm.apiKey && this.llm.apiKeyRequired && !this.llm.apiKeyConfigured) {
+            this.modelList = this.llmForm.model ? [this.llmForm.model] : [];
+            this.modelError = '';
+            return;
+          }
+          this.loadingModels = true;
+          this.modelError = '';
+          try {
+            const data = await fetch('/api/settings/models', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.llmPayload())
+            }).then(r => r.json());
+            if (!data.ok) {
+              this.modelError = data.error || 'Could not load models.';
+              return;
+            }
+            const list = (data.models || []).slice();
+            if (this.llmForm.model && !list.includes(this.llmForm.model)) {
+              list.unshift(this.llmForm.model);
+            }
+            this.modelList = list;
+            if (announce) {
+              this.setStatus(`Loaded ${data.modelCount} models from ${data.baseUrl} (${data.latencyMs} ms)`, true);
+            }
+          } catch (e) {
+            this.modelError = e.message;
+          } finally {
+            this.loadingModels = false;
+          }
+        },
+
+        async testProvider() {
+          this.busy = true;
+          this.setStatus('Testing provider…', true);
+          try {
+            const data = await fetch('/api/settings/test-provider', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.llmPayload())
+            }).then(r => r.json());
+            if (data.ok) {
+              this.setStatus(`Provider OK (${data.latencyMs} ms) at ${data.baseUrl} — ` +
+                `${data.modelCount} models available`, true);
+              await this.loadModels(false);
+            } else {
+              this.setStatus('Provider test failed: ' + data.error, false);
+            }
+          } catch (e) {
+            this.setStatus('Provider test failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        async testModel() {
+          this.busy = true;
+          this.setStatus('Testing model…', true);
+          try {
+            const data = await fetch('/api/settings/test-model', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.llmPayload())
+            }).then(r => r.json());
+            if (data.ok) {
+              this.setStatus(`Model OK (${data.latencyMs} ms): ${data.model} replied "${data.reply}"`, true);
+            } else {
+              this.setStatus('Model test failed: ' + data.error, false);
+            }
+          } catch (e) {
+            this.setStatus('Model test failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        async saveLlm() {
+          this.busy = true;
+          this.setStatus('Saving LLM settings…', true);
+          try {
+            const res = await fetch('/api/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.llmPayload())
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              this.setStatus('Save failed: ' + (data.error || res.status), false);
+              return;
+            }
+            this.applyLlm(data);
+            this.setStatus(`Applied ${data.providerLabel} / ${data.model}`, true);
+          } catch (e) {
+            this.setStatus('Save failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        // -------------------------------------------------------------- tools
+
+        applyTools(s) {
+          this.tools = s;
+          this.toolsForm.allowedBasePath = s.allowedBasePath;
+          this.toolsForm.shellEnabled = s.shellEnabled;
+          this.toolsForm.shellTimeoutSeconds = s.shellTimeoutSeconds;
+          this.toolsForm.shellMaxOutputChars = s.shellMaxOutputChars;
+          this.searchForm.searchBaseUrl = s.searchBaseUrl || '';
+          this.searchForm.searchLanguage = s.searchLanguage || 'en';
+          this.searchForm.searchCategories = s.searchCategories || 'general';
+          this.searchForm.searchMaxResults = s.searchMaxResults;
+          this.searchForm.searchTimeoutSeconds = s.searchTimeoutSeconds;
+          this.searchForm.searchMaxOutputChars = s.searchMaxOutputChars;
+        },
+
+        async putTools(payload, successMessage) {
+          this.busy = true;
+          this.setStatus('Saving…', true);
+          try {
+            const res = await fetch('/api/settings/tools', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              this.setStatus('Save failed: ' + (data.error || res.status), false);
+              return;
+            }
+            this.applyTools(data);
+            this.setStatus(successMessage, true);
+          } catch (e) {
+            this.setStatus('Save failed: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        saveSearch() {
+          this.putTools({
+            searchBaseUrl: this.searchForm.searchBaseUrl,
+            searchLanguage: this.searchForm.searchLanguage,
+            searchCategories: this.searchForm.searchCategories,
+            searchMaxResults: this.searchForm.searchMaxResults,
+            searchTimeoutSeconds: this.searchForm.searchTimeoutSeconds,
+            searchMaxOutputChars: this.searchForm.searchMaxOutputChars
+          }, this.searchForm.searchBaseUrl
+              ? `Saved SearXNG settings for ${this.searchForm.searchBaseUrl}`
+              : 'Saved — web search is now disabled');
+        },
+
+        saveTools() {
+          this.putTools({
+            allowedBasePath: this.toolsForm.allowedBasePath,
+            shellEnabled: this.toolsForm.shellEnabled,
+            shellTimeoutSeconds: this.toolsForm.shellTimeoutSeconds,
+            shellMaxOutputChars: this.toolsForm.shellMaxOutputChars
+          }, 'Saved tool settings');
+        },
+
+        async testSearch() {
+          this.searching = true;
+          this.searchPreview = '';
+          try {
+            const data = await fetch('/api/settings/tools/test-search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                query: this.searchQuery,
+                settings: {
+                  searchBaseUrl: this.searchForm.searchBaseUrl,
+                  searchLanguage: this.searchForm.searchLanguage,
+                  searchCategories: this.searchForm.searchCategories,
+                  searchMaxResults: this.searchForm.searchMaxResults,
+                  searchTimeoutSeconds: this.searchForm.searchTimeoutSeconds,
+                  searchMaxOutputChars: this.searchForm.searchMaxOutputChars
+                }
+              })
+            }).then(r => r.json());
+            this.searchPreviewOk = !!data.ok;
+            this.searchPreview = data.ok
+              ? `${data.preview}\n\n(${data.latencyMs} ms)`
+              : data.error;
+          } catch (e) {
+            this.searchPreviewOk = false;
+            this.searchPreview = 'Search test failed: ' + e.message;
+          } finally {
+            this.searching = false;
+          }
+        }
+      }
+    }
+  </script>
+</body>
+</html>

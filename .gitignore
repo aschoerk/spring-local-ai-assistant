@@ -3,7 +3,9 @@ target/
 *.iml
 .vscode/
 *.log
+logs/
 .env
 application-local.yml
 .DS_Store
 ai-settings.json
+tool-settings.json

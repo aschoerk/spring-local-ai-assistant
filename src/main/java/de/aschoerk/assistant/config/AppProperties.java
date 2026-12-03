@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "app")
 public class AppProperties {
     private String allowedBasePath = "/home/llmuser/shared";
-    private String tavilyApiKey = "";
 
     /** Master switch for the shell tool. Keep this off on machines you do not fully trust. */
     private boolean shellEnabled = true;
@@ -16,19 +15,54 @@ public class AppProperties {
     /** Maximum characters of stdout/stderr returned to the LLM. */
     private int shellMaxOutputChars = 20_000;
 
+    /** File the settings page writes the tool/search settings to. */
+    private String toolsSettingsFile = "tool-settings.json";
+
     private final Ai ai = new Ai();
+    private final Search search = new Search();
 
     public String getAllowedBasePath() { return allowedBasePath; }
     public void setAllowedBasePath(String allowedBasePath) { this.allowedBasePath = allowedBasePath; }
-    public String getTavilyApiKey() { return tavilyApiKey; }
-    public void setTavilyApiKey(String tavilyApiKey) { this.tavilyApiKey = tavilyApiKey; }
     public boolean isShellEnabled() { return shellEnabled; }
     public void setShellEnabled(boolean shellEnabled) { this.shellEnabled = shellEnabled; }
     public int getShellTimeoutSeconds() { return shellTimeoutSeconds; }
     public void setShellTimeoutSeconds(int shellTimeoutSeconds) { this.shellTimeoutSeconds = shellTimeoutSeconds; }
     public int getShellMaxOutputChars() { return shellMaxOutputChars; }
     public void setShellMaxOutputChars(int shellMaxOutputChars) { this.shellMaxOutputChars = shellMaxOutputChars; }
+    public String getToolsSettingsFile() { return toolsSettingsFile; }
+    public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
     public Ai getAi() { return ai; }
+    public Search getSearch() { return search; }
+
+    /**
+     * Local SearXNG instance used by the web search tool. The instance must expose the
+     * JSON API: add {@code json} to {@code search.formats} in its settings.yml.
+     */
+    public static class Search {
+        private String baseUrl = "http://localhost:8888";
+        /** Number of results handed to the LLM. */
+        private int maxResults = 5;
+        /** SearXNG language code, e.g. {@code en}, {@code de} or {@code all}. */
+        private String language = "en";
+        /** Comma separated SearXNG categories, e.g. {@code general} or {@code general,news}. */
+        private String categories = "general";
+        private int timeoutSeconds = 15;
+        /** Maximum characters of the formatted result returned to the LLM. */
+        private int maxOutputChars = 6_000;
+
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+        public int getMaxResults() { return maxResults; }
+        public void setMaxResults(int maxResults) { this.maxResults = maxResults; }
+        public String getLanguage() { return language; }
+        public void setLanguage(String language) { this.language = language; }
+        public String getCategories() { return categories; }
+        public void setCategories(String categories) { this.categories = categories; }
+        public int getTimeoutSeconds() { return timeoutSeconds; }
+        public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+        public int getMaxOutputChars() { return maxOutputChars; }
+        public void setMaxOutputChars(int maxOutputChars) { this.maxOutputChars = maxOutputChars; }
+    }
 
     /**
      * Initial LLM settings. These are only the defaults: values changed through the

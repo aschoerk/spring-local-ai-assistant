@@ -9,8 +9,14 @@
 </head>
 <body class="bg-gray-100 min-h-screen" x-data="chatApp()" x-init="loadSettings()">
   <div class="max-w-4xl mx-auto p-4">
-    <h1 class="text-3xl font-bold mb-4 text-gray-800">Local AI Assistant</h1>
-    <p class="text-sm text-gray-600 mb-6">System tools · Restricted file access · Shell access · Runs as llmuser</p>
+    <div class="flex items-start justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">Local AI Assistant</h1>
+        <p class="text-sm text-gray-600 mt-1">System tools · Restricted file access · Shell access · Runs as llmuser</p>
+      </div>
+      <a href="/settings.html"
+         class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+    </div>
 
     <!-- LLM settings -->
     <div class="bg-white rounded-lg shadow p-4 mb-4">
@@ -137,7 +143,10 @@
     </div>
 
     <div class="mt-6 text-xs text-gray-500">
-      <p>Defaults can be set via env: AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL, ALLOWED_BASE_PATH, TAVILY_API_KEY</p>
+      <p>Most settings can be changed on the
+         <a href="/settings.html" class="text-blue-600">settings page</a>.
+         Defaults come from env: AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
+         ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED</p>
       <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
     </div>
   </div>
