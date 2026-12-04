@@ -253,9 +253,14 @@
               <pre class="mt-1 whitespace-pre-wrap break-words max-h-64 overflow-auto" x-text="msg.thinking"></pre>
             </details>
 
+            <!-- double-click opens the Markdown source in an editor -->
             <div x-show="msg.content"
-                 class="md inline-block px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words"
+                 @dblclick="openEditor(msg)"
+                 :title="msg.dbId ? 'Double-click to edit the Markdown' : 'Double-click to edit (not saved yet)'"
+                 class="md inline-block px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words cursor-text"
+                 :class="msg.edited ? 'ring-1 ring-amber-300' : ''"
                  x-html="renderMarkdown(msg.content)"></div>
+            <div class="text-xs text-amber-600 mt-0.5" x-show="msg.edited">edited by you</div>
 
             <!-- what the assistant is doing right now -->
             <div x-show="msg.streaming" class="text-xs text-gray-500 mt-1 flex items-center gap-1">
@@ -297,6 +302,47 @@
     </div>
   </div>
 
+  <!-- Markdown editor, opened by double-clicking an answer -->
+  <div x-show="editor.open" x-cloak @keydown.escape.window="closeEditor()"
+       @keydown.ctrl.enter.prevent="saveEditor()" @keydown.meta.enter.prevent="saveEditor()"
+       class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-4xl flex flex-col max-h-[90vh]"
+         @click.outside="closeEditor()">
+      <div class="flex items-center justify-between px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">
+          Edit Markdown
+          <span class="ml-2 text-xs font-normal text-gray-500"
+                x-text="editor.tokens ? '(' + editor.tokens + (editor.model ? ' · ' + editor.model : '') + ')' : ''"></span>
+        </h2>
+        <div class="flex items-center gap-2 text-sm">
+          <button @click="toggleEditorPreview()" class="text-blue-600"
+                  x-text="editor.preview ? 'Write' : 'Preview'"></button>
+          <button @click="closeEditor()" class="text-gray-400 hover:text-gray-700">✕</button>
+        </div>
+      </div>
+
+      <div class="flex-1 min-h-0 overflow-auto">
+        <textarea x-show="!editor.preview" x-model="editor.text" x-ref="editorText"
+                  spellcheck="false"
+                  class="w-full h-[60vh] p-3 font-mono text-sm outline-none resize-none"
+                  placeholder="Markdown source…"></textarea>
+        <div x-show="editor.preview" class="md p-4" x-html="renderMarkdown(editor.text)"></div>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
+        <span class="text-red-600" x-show="editor.error" x-text="editor.error"></span>
+        <span class="text-gray-500" x-show="!editor.error"
+              x-text="editor.dbId ? 'Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved'"></span>
+        <div class="flex gap-2 text-sm">
+          <button @click="closeEditor()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
+          <button @click="saveEditor()" :disabled="editor.saving || !editor.dbId"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50"
+                  x-text="editor.saving ? 'Saving…' : 'Save'"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     function chatApp() {
       return {
@@ -322,6 +368,7 @@
         loadingModels: false,
         streaming: false,
         abortController: null,
+        editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         _scrollTimer: null,
         _lastScrollAt: 0,
 
@@ -543,8 +590,8 @@
             this.chatTotals = this.describeTotals(data);
             localStorage.setItem('activeConversationId', data.id);
             this.messages = (data.messages || []).map(m => ({
-              id: this.nextId++, role: m.role, content: m.content,
-              thinking: '', tools: [], streaming: false,
+              id: this.nextId++, dbId: m.id, role: m.role, content: m.content,
+              thinking: '', tools: [], streaming: false, done: true, edited: false, model: m.model,
               promptTokens: m.promptTokens, completionTokens: m.completionTokens,
               cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd
             }));
@@ -698,9 +745,9 @@
           this.messages.push({ id: this.nextId++, role: 'user', content: text });
           this.input = '';
           this.messages.push({
-            id: this.nextId++, role: 'assistant', content: '', thinking: '', tools: [],
-            streaming: true, promptTokens: null, completionTokens: null,
-            cacheReadTokens: null, costUsd: null, costSource: null
+            id: this.nextId++, dbId: null, role: 'assistant', content: '', thinking: '', tools: [],
+            streaming: true, done: false, edited: false, model: null, promptTokens: null,
+            completionTokens: null, cacheReadTokens: null, costUsd: null, costSource: null
           });
           // Read through the reactive array so Alpine sees every later mutation.
           const msg = this.messages[this.messages.length - 1];
@@ -743,11 +790,20 @@
             }
             buffer += decoder.decode();
             if (buffer.trim()) this.applyEvent(buffer, msg);
+            if (!msg.done) {
+              // The body ended although the server never said it was finished:
+              // the connection was cut (proxy, sleep, browser) mid-answer.
+              msg.content += (msg.content ? '\n\n' : '')
+                + '**Error:** the connection ended before the answer was complete. ' +
+                'The full answer (if the model finished) is stored in this chat — reopen it to see it.';
+            }
           } catch (e) {
             if (e.name === 'AbortError') {
               if (!msg.content) msg.content = '_(stopped)_';
             } else {
-              msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + e.message;
+              msg.content += (msg.content ? '\n\n' : '')
+                + '**Error:** connection lost (' + e.message + '). ' +
+                'The answer received so far is kept and is stored in this chat.';
             }
           } finally {
             msg.streaming = false;
@@ -820,12 +876,15 @@
               break;
             }
             case 'done':
+              msg.done = true;
               if (payload.reply && !msg.content) msg.content = payload.reply;
+              msg.dbId = payload.messageId;
               msg.promptTokens = payload.promptTokens;
               msg.completionTokens = payload.completionTokens;
               msg.cacheReadTokens = payload.cacheReadTokens;
               msg.costUsd = payload.costUsd;
               msg.costSource = payload.costSource;
+              msg.model = payload.model;
               this.adoptConversation(payload);
               this.chatTotals = this.describeTotals({
                 promptTokens: payload.chatPromptTokens,
@@ -835,6 +894,7 @@
               });
               break;
             case 'error':
+              msg.done = true;
               msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + (payload.message || 'unknown error');
               break;
           }
@@ -847,6 +907,73 @@
             localStorage.setItem('activeConversationId', payload.conversationId);
           }
           if (payload.title) this.activeTitle = payload.title;
+        },
+
+        // ------------------------------------------------------------- Markdown editor
+
+        /** Double-click on an answer: edit its Markdown source. */
+        openEditor(msg) {
+          if (!msg || msg.role === 'user' || msg.streaming) return;
+          this.editor = {
+            open: true,
+            msgId: msg.id,
+            dbId: msg.dbId || null,
+            text: msg.content || '',
+            tokens: (msg.promptTokens == null && msg.completionTokens == null)
+              ? '' : this.tokenSummary(msg),
+            model: msg.model || '',
+            preview: false,
+            saving: false,
+            error: ''
+          };
+          this.$nextTick(() => {
+            const el = this.$refs.editorText;
+            if (el) {
+              el.focus();
+              el.setSelectionRange(0, 0);
+              el.scrollTop = 0;
+            }
+          });
+        },
+
+        toggleEditorPreview() {
+          this.editor.preview = !this.editor.preview;
+        },
+
+        closeEditor() {
+          this.editor = { ...this.editor, open: false, saving: false, error: '' };
+        },
+
+        /** Persists the edited Markdown via PUT /api/messages/{id}. */
+        async saveEditor() {
+          const msg = this.messages.find(m => m.id === this.editor.msgId);
+          if (!msg || !this.editor.dbId) return;
+          const text = this.editor.text;
+          if (!text.trim()) {
+            this.editor.error = 'Content must not be empty.';
+            return;
+          }
+          this.editor.saving = true;
+          this.editor.error = '';
+          try {
+            const res = await fetch('/api/messages/' + encodeURIComponent(this.editor.dbId), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ content: text })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              this.editor.error = data.error || ('Save failed: HTTP ' + res.status);
+              return;
+            }
+            msg.content = data.content != null ? data.content : text;
+            msg.edited = true;
+            this.closeEditor();
+          } catch (e) {
+            this.editor.error = 'Save failed: ' + e.message;
+          } finally {
+            this.editor.saving = false;
+          }
         },
 
         /** "path=/tmp, depth=2" — a compact one-line preview of the tool arguments. */

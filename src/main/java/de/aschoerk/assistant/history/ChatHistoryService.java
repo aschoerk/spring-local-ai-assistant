@@ -101,6 +101,7 @@ public class ChatHistoryService {
         BigDecimal cost = null;
         for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(id)) {
             Map<String, Object> turn = new LinkedHashMap<>();
+            turn.put("id", m.getId());
             turn.put("role", m.getRole());
             turn.put("content", m.getContent());
             turn.put("model", m.getModel());
@@ -162,37 +163,42 @@ public class ChatHistoryService {
     }
 
     @Transactional
-    public void append(String conversationId, String role, String content, String model) {
-        append(conversationId, role, content, model, null, null, null);
+    public Long append(String conversationId, String role, String content, String model) {
+        return append(conversationId, role, content, model, null, null, null);
     }
 
     /** Appends a turn including the token usage and estimated cost of an answer. */
     @Transactional
-    public void append(String conversationId, String role, String content, String model,
+    public Long append(String conversationId, String role, String content, String model,
                        Integer promptTokens, Integer completionTokens, BigDecimal costUsd) {
-        append(conversationId, role, content, model, promptTokens, completionTokens,
+        return append(conversationId, role, content, model, promptTokens, completionTokens,
             null, null, costUsd);
     }
 
-    /** Appends a turn including usage, prompt-cache details and the price of an answer. */
+    /**
+     * Appends a turn including usage, prompt-cache details and the price of an answer.
+     *
+     * @return id of the stored message, or {@code null} when the conversation is unknown
+     */
     @Transactional
-    public void append(String conversationId, String role, String content, String model,
+    public Long append(String conversationId, String role, String content, String model,
                        Integer promptTokens, Integer completionTokens,
                        Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
-            return;
+            return null;
         }
         Instant now = Instant.now();
         int next = messages.findTopByConversationIdOrderBySequenceNoDesc(conversationId)
             .map(m -> m.getSequenceNo() + 1)
             .orElse(0);
-        messages.save(new ChatMessageEntity(conversationId, next, role, content, model,
+        ChatMessageEntity saved = messages.save(new ChatMessageEntity(conversationId, next, role, content, model,
             promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, costUsd, now));
 
         Conversation c = found.get();
         c.touch(now);
         conversations.save(c);
+        return saved.getId();
     }
 
     @Transactional
@@ -216,6 +222,49 @@ public class ChatHistoryService {
         c.touch(Instant.now());
         conversations.save(c);
         return conversation(id);
+    }
+
+    /**
+     * Replaces the content of a stored message, e.g. after the user corrected an answer
+     * in the editor. Nothing else about the message changes: the model, token usage and
+     * price still describe the call that produced the original text.
+     *
+     * @return the updated message, or {@code null} when the id is unknown or the content blank
+     */
+    @Transactional
+    public Map<String, Object> updateMessageContent(Long messageId, String content) {
+        if (messageId == null || content == null || content.isBlank()) {
+            return null;
+        }
+        Optional<ChatMessageEntity> found = messages.findById(messageId);
+        if (found.isEmpty()) {
+            return null;
+        }
+        ChatMessageEntity message = found.get();
+        message.setContent(content);
+
+        Instant now = Instant.now();
+        Optional<Conversation> conversation = conversations.findById(message.getConversationId());
+        conversation.ifPresent(c -> {
+            c.touch(now);
+            conversations.save(c);
+        });
+        return messageView(message);
+    }
+
+    /** One stored message as the UI sees it. */
+    private static Map<String, Object> messageView(ChatMessageEntity m) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", m.getId());
+        view.put("role", m.getRole());
+        view.put("content", m.getContent());
+        view.put("model", m.getModel());
+        view.put("promptTokens", m.getPromptTokens());
+        view.put("completionTokens", m.getCompletionTokens());
+        view.put("cacheReadTokens", m.getCacheReadTokens());
+        view.put("costUsd", m.getCostUsd());
+        view.put("createdAt", m.getCreatedAt());
+        return view;
     }
 
     // -------------------------------------------------------------------- helpers

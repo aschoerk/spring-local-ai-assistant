@@ -33,6 +33,9 @@ app:
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
+  # Keep-alive frames on /api/chat/stream while a tool call keeps the answer silent
+  # (browsers and proxies drop idle responses). 0 disables them.
+  sse-heartbeat: ${SSE_HEARTBEAT:15s}
   # Stored request/answer history (H2 file, see spring.datasource). Only the number
   # of past turns replayed to the model when continuing an old chat is limited here.
   chat-history:
@@ -56,6 +59,9 @@ app:
     temperature: ${AI_TEMPERATURE:0.7}
     settings-file: ${AI_SETTINGS_FILE:ai-settings.json}
     test-timeout-seconds: ${AI_TEST_TIMEOUT_SECONDS:60}
+    # Abort a chat stream that stays silent this long (reasoning models can pause
+    # for a while before the first answer token).
+    stream-idle-timeout-seconds: ${AI_STREAM_IDLE_TIMEOUT_SECONDS:180}
 
 logging:
   level:

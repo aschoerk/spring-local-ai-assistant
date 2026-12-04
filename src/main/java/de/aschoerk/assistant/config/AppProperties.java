@@ -91,6 +91,11 @@ public class AppProperties {
         private String settingsFile = "ai-settings.json";
         /** Seconds to wait for provider/model test calls. */
         private int testTimeoutSeconds = 60;
+        /**
+         * Seconds the chat stream may stay silent before it is aborted. Reasoning models
+         * can think for a long time before the first answer token, so this is generous.
+         */
+        private int streamIdleTimeoutSeconds = 180;
 
         public String getProvider() { return provider; }
         public void setProvider(String provider) { this.provider = provider; }
@@ -106,5 +111,9 @@ public class AppProperties {
         public void setSettingsFile(String settingsFile) { this.settingsFile = settingsFile; }
         public int getTestTimeoutSeconds() { return testTimeoutSeconds; }
         public void setTestTimeoutSeconds(int testTimeoutSeconds) { this.testTimeoutSeconds = testTimeoutSeconds; }
+        public int getStreamIdleTimeoutSeconds() { return streamIdleTimeoutSeconds; }
+        public void setStreamIdleTimeoutSeconds(int streamIdleTimeoutSeconds) {
+            this.streamIdleTimeoutSeconds = streamIdleTimeoutSeconds;
+        }
     }
 }

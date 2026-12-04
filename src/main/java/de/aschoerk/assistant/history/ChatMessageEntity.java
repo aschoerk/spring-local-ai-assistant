@@ -104,6 +104,9 @@ public class ChatMessageEntity {
     public int getSequenceNo() { return sequenceNo; }
     public String getRole() { return role; }
     public String getContent() { return content; }
+
+    /** Used when the user edits a stored answer in the chat UI. */
+    public void setContent(String content) { this.content = content; }
     public String getModel() { return model; }
     public Integer getPromptTokens() { return promptTokens; }
     public Integer getCompletionTokens() { return completionTokens; }

@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Owns the currently active LLM connection. The provider, base URL, API key and model
@@ -79,6 +80,7 @@ public class AiClientService {
     private final @NonNull ToolCallback[] toolCallbacks;
     private final Path settingsFile;
     private final int testTimeoutSeconds;
+    private final int streamIdleTimeoutSeconds;
 
     /** How long the model price list fetched from the provider is reused. */
     private static final Duration PRICING_TTL = Duration.ofMinutes(10);
@@ -112,6 +114,7 @@ public class AiClientService {
         AppProperties.Ai aiProps = props.getAi();
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
         this.testTimeoutSeconds = aiProps.getTestTimeoutSeconds();
+        this.streamIdleTimeoutSeconds = aiProps.getStreamIdleTimeoutSeconds();
 
         AiSettings initial = loadPersisted();
         if (initial == null) {
@@ -480,7 +483,12 @@ public class AiClientService {
 
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
             StreamRound round = new StreamRound();
+            long roundStart = System.nanoTime();
             postStreamingRound(endpoint, active, messages, tools, round, events);
+            LOG.info("Stream round {}: {} chunk(s), finish_reason={}, {} answer char(s), "
+                    + "{} tool call(s) ({} ms)",
+                step + 1, round.chunks, round.finishReason, round.text.length(),
+                round.toolCalls.size(), elapsedMillis(roundStart));
 
             totals.add(round);
             answer.append(round.text);
@@ -492,6 +500,14 @@ public class AiClientService {
             for (ToolCallDraft call : round.toolCalls.values()) {
                 executeToolCall(call, messages, events);
             }
+        }
+
+        if (answer.isEmpty()) {
+            // Reasoning models can spend the whole output budget on their chain of thought.
+            // An empty bubble would look like a hang, so say what happened instead.
+            throw new IllegalStateException("The model finished without any answer text "
+                + "(reasoning only). It probably hit its output token limit — "
+                + "try a shorter request or a different model.");
         }
 
         CostEstimate cost = estimateCost(active, totals);
@@ -561,9 +577,18 @@ public class AiClientService {
                     .map(text -> new IllegalStateException(
                         "Provider answered HTTP " + response.statusCode().value() + ": " + abbreviate(text))))
                 .bodyToFlux(String.class)
+                // Idle timeout, not a total one: it restarts with every chunk. Without it a
+                // provider that stops sending makes the chat spin forever with no feedback.
+                .timeout(Duration.ofSeconds(streamIdleTimeoutSeconds))
                 .toIterable()
                 .forEach(chunk -> consumeStreamChunk(chunk, round, listener));
         } catch (RuntimeException e) {
+            if (hasCause(e, TimeoutException.class)) {
+                throw new IllegalStateException("The provider at " + active.baseUrl()
+                    + " sent no data for " + streamIdleTimeoutSeconds + " s, so the request was "
+                    + "aborted. Reasoning models may stay silent for a long time before the "
+                    + "first token — increase AI_STREAM_IDLE_TIMEOUT_SECONDS if that is expected.", e);
+            }
             throw new IllegalStateException(
                 "Streaming request to " + active.baseUrl() + " failed: " + rootMessage(e), e);
         }
@@ -579,6 +604,7 @@ public class AiClientService {
         if (payload == null) {
             return;
         }
+        round.chunks++;
         String data = payload.strip();
         if (data.isEmpty() || "[DONE]".equals(data)) {
             return;
@@ -627,6 +653,10 @@ public class AiClientService {
         }
 
         JsonNode delta = node.path("choices").path(0).path("delta");
+        String finishReason = node.path("choices").path(0).path("finish_reason").asText("");
+        if (!finishReason.isBlank()) {
+            round.finishReason = finishReason;
+        }
         if (!delta.isObject()) {
             return;
         }
@@ -815,6 +845,10 @@ public class AiClientService {
         /** Exact charge reported by the provider for this round, if it reports one. */
         BigDecimal providerCost;
         boolean receivedAny;
+        /** Number of SSE payloads received; used to tell "silent" from "empty". */
+        int chunks;
+        /** {@code stop}, {@code length}, {@code tool_calls}, ... of the last chunk. */
+        String finishReason = "";
     }
 
     /** A tool call whose name/arguments may arrive split over several chunks. */
@@ -1025,6 +1059,18 @@ public class AiClientService {
 
     private static long elapsedMillis(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    private static boolean hasCause(Throwable t, Class<? extends Throwable> type) {
+        for (Throwable current = t; current != null; current = current.getCause()) {
+            if (type.isInstance(current)) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
     }
 
     private static String rootMessage(Throwable t) {

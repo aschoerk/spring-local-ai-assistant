@@ -103,6 +103,48 @@ class ChatHistoryServiceTest {
     }
 
     @Test
+    void editingAMessageReplacesOnlyItsContent() {
+        String id = history.createConversation("edit chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "question", null);
+        Long messageId = history.append(id, ChatHistoryService.ROLE_ASSISTANT, "original answer",
+            "mock-model", 100, 20, new BigDecimal("0.0001"));
+
+        Map<String, Object> updated = history.updateMessageContent(messageId, "corrected **answer**");
+
+        assertThat(updated).isNotNull();
+        assertThat(updated.get("content")).isEqualTo("corrected **answer**");
+        assertThat(updated.get("role")).isEqualTo(ChatHistoryService.ROLE_ASSISTANT);
+        // Usage and price still describe the model call that produced the original text.
+        assertThat(updated.get("promptTokens")).isEqualTo(100);
+        assertThat(updated.get("completionTokens")).isEqualTo(20);
+        assertThat((BigDecimal) updated.get("costUsd")).isEqualByComparingTo("0.0001");
+
+        List<?> stored = (List<?>) history.conversation(id).get("messages");
+        assertThat(((Map<?, ?>) stored.get(1)).get("content")).isEqualTo("corrected **answer**");
+        assertThat(((Map<?, ?>) stored.get(1)).get("id")).isEqualTo(messageId);
+    }
+
+    @Test
+    void editingAMessageRejectsUnknownIdsAndBlankContent() {
+        String id = history.createConversation("edit chat");
+        Long messageId = history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer", "mock-model");
+
+        assertThat(history.updateMessageContent(9999L, "nope")).isNull();
+        assertThat(history.updateMessageContent(messageId, "   ")).isNull();
+        assertThat(history.updateMessageContent(null, "x")).isNull();
+    }
+
+    @Test
+    void messagesExposeTheirIdForEditing() {
+        String id = history.createConversation("ids");
+        Long messageId = history.append(id, ChatHistoryService.ROLE_USER, "hello", null);
+
+        List<?> stored = (List<?>) history.conversation(id).get("messages");
+
+        assertThat(((Map<?, ?>) stored.get(0)).get("id")).isEqualTo(messageId);
+    }
+
+    @Test
     void deletingAConversationRemovesItsMessages() {
         String id = history.createConversation("temporary");
         history.append(id, ChatHistoryService.ROLE_USER, "hello", null);

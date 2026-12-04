@@ -3,18 +3,26 @@ package de.aschoerk.assistant.web;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.service.AiClientService;
 import de.aschoerk.assistant.service.ChatAnswer;
+import de.aschoerk.assistant.service.ChatEventListener;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Chat endpoint plus the persisted conversation history.
@@ -25,6 +33,7 @@ import java.util.concurrent.Executors;
  *   <li>{@code GET    /api/conversations}      – conversations, newest activity first</li>
  *   <li>{@code GET    /api/conversations/{id}} – a conversation with all of its messages</li>
  *   <li>{@code PUT    /api/conversations/{id}} – rename a conversation</li>
+ *   <li>{@code PUT    /api/messages/{id}}      – replace the Markdown content of one message</li>
  *   <li>{@code DELETE /api/conversations/{id}} – delete a conversation and its messages</li>
  * </ul>
  */
@@ -32,17 +41,30 @@ import java.util.concurrent.Executors;
 @RequestMapping("/api")
 public class ChatController {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ChatController.class);
+
     private final AiClientService ai;
     private final ChatHistoryService history;
+    private final Duration heartbeatInterval;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public ChatController(AiClientService ai, ChatHistoryService history) {
+    /** Sends SSE keep-alives while a tool call keeps the answer silent. */
+    private final ScheduledExecutorService heartbeats = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "sse-heartbeat");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    public ChatController(AiClientService ai, ChatHistoryService history,
+                          @Value("${app.sse-heartbeat:15s}") Duration heartbeatInterval) {
         this.ai = ai;
         this.history = history;
+        this.heartbeatInterval = heartbeatInterval == null ? Duration.ZERO : heartbeatInterval;
     }
 
     @PreDestroy
     void shutdownStreamExecutor() {
+        heartbeats.shutdownNow();
         streamExecutor.shutdownNow();
     }
 
@@ -63,10 +85,10 @@ public class ChatController {
             String reply = "Error calling model (" + ai.describeCurrent() + "): " + e.getMessage();
             answer = new ChatAnswer(reply, ai.currentModel(), null, null, null);
         }
-        history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT, answer.content(),
-            answer.model(), answer.promptTokens(), answer.completionTokens(),
+        Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
+            answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
             answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
-        return answerView(prepared.conversationId(), answer);
+        return answerView(prepared.conversationId(), answer, messageId);
     }
 
     /**
@@ -80,9 +102,10 @@ public class ChatController {
         ChatRequest request = body == null ? new ChatRequest("", null) : body;
         String message = request.message() == null ? "" : request.message().trim();
         SseEmitter emitter = new SseEmitter(0L);
+        SseStream stream = new SseStream(emitter);
 
         if (message.isBlank()) {
-            emit(emitter, "error", Map.of("message", "Please send a message."));
+            stream.send("error", Map.of("message", "Please send a message."));
             emitter.complete();
             return emitter;
         }
@@ -91,7 +114,7 @@ public class ChatController {
         try {
             prepared = prepareChat(request.conversationId(), message);
         } catch (RuntimeException e) {
-            emit(emitter, "error", Map.of("message", errorMessage(e)));
+            stream.send("error", Map.of("message", errorMessage(e)));
             emitter.complete();
             return emitter;
         }
@@ -100,16 +123,15 @@ public class ChatController {
         meta.put("conversationId", prepared.conversationId());
         meta.put("title", history.titleOf(prepared.conversationId()));
         meta.put("model", ai.currentModel());
-        emit(emitter, "meta", meta);
+        stream.send("meta", meta);
 
         streamExecutor.execute(() -> {
             try {
-                ChatAnswer answer = ai.streamChat(prepared.turns(), message,
-                    (type, data) -> emit(emitter, type, data));
-                history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
+                ChatAnswer answer = ai.streamChat(prepared.turns(), message, stream::send);
+                Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
-                emit(emitter, "done", answerView(prepared.conversationId(), answer));
+                stream.send("done", answerView(prepared.conversationId(), answer, messageId));
                 emitter.complete();
             } catch (Exception e) {
                 String error = errorMessage(e);
@@ -118,7 +140,8 @@ public class ChatController {
                         "Error calling model: " + error, ai.currentModel());
                 } catch (RuntimeException ignored) {
                     // history persistence must not keep the emitter open
-                }                emit(emitter, "error", Map.of("message", error));
+                }
+                stream.send("error", Map.of("message", error));
                 emitter.complete();
             }
         });
@@ -148,6 +171,22 @@ public class ChatController {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(renamed);
+    }
+
+    /**
+     * Replaces the Markdown content of one stored message — the chat UI opens an
+     * editor when an answer is double-clicked.
+     */
+    @PutMapping("/messages/{id}")
+    public ResponseEntity<?> editMessage(@PathVariable Long id,
+                                         @RequestBody(required = false) Map<String, String> body) {
+        String content = body == null ? null : body.get("content");
+        Map<String, Object> updated = history.updateMessageContent(id, content);
+        if (updated == null) {
+            return ResponseEntity.badRequest().body(Map.of(
+                "error", "Unknown message id or empty content."));
+        }
+        return ResponseEntity.ok(updated);
     }
 
     @DeleteMapping("/conversations/{id}")
@@ -186,9 +225,10 @@ public class ChatController {
     }
 
     /** The payload both chat endpoints return/report once the answer is complete. */
-    private Map<String, Object> answerView(String conversationId, ChatAnswer answer) {
+    private Map<String, Object> answerView(String conversationId, ChatAnswer answer, Long messageId) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("reply", answer.content());
+        out.put("messageId", messageId);
         out.put("conversationId", conversationId);
         out.put("title", history.titleOf(conversationId));
         out.put("model", answer.model());
@@ -208,19 +248,89 @@ public class ChatController {
         return out;
     }
 
-    @SuppressWarnings("null")
-    private static void emit(SseEmitter emitter, String event, Map<String, Object> data) {
-        try {
-            emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));
-        } catch (IOException | IllegalStateException e) {
-            // The browser went away; the answer is still persisted when it completes.
+    /**
+     * One SSE response. Sends are serialised because the streaming thread, the
+     * error handler and the heartbeat all write to the same response; without the
+     * lock a long tool call plus a concurrent heartbeat can interleave writes and
+     * leave the browser with a truncated chunked body.
+     *
+     * <p>A tool call can keep the answer silent for a minute or more. Many proxies,
+     * port forwarders and browsers drop such an idle response, which surfaces in the
+     * browser as {@code TypeError: Error in input stream}. A comment frame every
+     * {@code app.sse-heartbeat} seconds keeps the connection open.</p>
+     */
+    private final class SseStream implements ChatEventListener {
+
+        private final SseEmitter emitter;
+        private final ScheduledFuture<?> heartbeat;
+        private boolean closed;
+
+        SseStream(SseEmitter emitter) {
+            this.emitter = emitter;
+            emitter.onCompletion(() -> stop("completed"));
+            emitter.onTimeout(() -> stop("timed out"));
+            emitter.onError(error -> stop("client went away: " + errorMessage(error)));
+            long periodMillis = heartbeatInterval.toMillis();
+            this.heartbeat = periodMillis > 0
+                ? heartbeats.scheduleWithFixedDelay(
+                    this::keepAlive, periodMillis, periodMillis, TimeUnit.MILLISECONDS)
+                : null;
         }
+
+        @Override
+        public void onEvent(String event, Map<String, Object> data) {
+            send(event, data);
+        }
+
+        private synchronized void send(String event, Map<String, Object> data) {
+            if (closed) {
+                return;
+            }
+            try {
+                sendEvent(emitter, event, data);
+            } catch (IOException | IllegalStateException e) {
+                // The browser went away; the answer is still persisted when it completes.
+                stop("send failed: " + errorMessage(e));
+            }
+        }
+
+        private synchronized void keepAlive() {
+            if (closed) {
+                return;
+            }
+            try {
+                emitter.send(SseEmitter.event().comment("keep-alive"));
+            } catch (IOException | IllegalStateException e) {
+                stop("heartbeat failed: " + errorMessage(e));
+            }
+        }
+
+        private synchronized void stop(String reason) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (heartbeat != null) {
+                heartbeat.cancel(false);
+            }
+            if (!"completed".equals(reason)) {
+                // Logged so a dropped stream can be diagnosed instead of guessed at.
+                LOG.info("Chat stream closed early ({})", reason);
+            }
+        }
+    }
+
+    @SuppressWarnings("null")
+    private static void sendEvent(SseEmitter emitter, String event, Map<String, Object> data)
+        throws IOException {
+        emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));
     }
 
     private static String errorMessage(Throwable e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
+
 
     private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns) {
     }

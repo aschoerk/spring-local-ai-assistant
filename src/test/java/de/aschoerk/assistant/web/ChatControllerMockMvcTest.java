@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -28,6 +29,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -37,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * conversation history endpoints.
  */
 @WebMvcTest(ChatController.class)
+@TestPropertySource(properties = "app.sse-heartbeat=50ms")
 class ChatControllerMockMvcTest {
 
     @Autowired
@@ -139,6 +142,33 @@ class ChatControllerMockMvcTest {
     }
 
     @Test
+    void editingAMessageReturnsTheStoredContent() throws Exception {
+        Map<String, Object> updated = new LinkedHashMap<>();
+        updated.put("id", 42L);
+        updated.put("role", "assistant");
+        updated.put("content", "# corrected");
+        when(history.updateMessageContent(42L, "# corrected")).thenReturn(updated);
+
+        mockMvc.perform(put("/api/messages/42")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"# corrected\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(42))
+            .andExpect(jsonPath("$.content").value("# corrected"));
+    }
+
+    @Test
+    void editingAMessageWithEmptyContentIsRejected() throws Exception {
+        when(history.updateMessageContent(42L, "  ")).thenReturn(null);
+
+        mockMvc.perform(put("/api/messages/42")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"  \"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
     void streamEndpointEmitsThinkingDeltasAndDone() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello there");
         when(history.createConversation("hello there")).thenReturn("new-id");
@@ -156,6 +186,9 @@ class ChatControllerMockMvcTest {
             .andExpect(request().asyncStarted())
             .andReturn();
 
+        // The emitter completes on a worker thread: wait for it before dispatching,
+        // otherwise this races and intermittently fails with "async result not set".
+        result.getAsyncResult(5_000);
         mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
 
         String body = result.getResponse().getContentAsString();
@@ -187,10 +220,52 @@ class ChatControllerMockMvcTest {
             .andExpect(request().asyncStarted())
             .andReturn();
 
+        // The emitter completes on a worker thread: wait for it before dispatching,
+        // otherwise this races and intermittently fails with "async result not set".
+        result.getAsyncResult(5_000);
         mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
 
         assertThat(result.getResponse().getContentAsString())
             .contains("event:error")
             .contains("no provider configured");
+    }
+
+    /**
+     * A tool call can keep the answer silent for a minute. Without keep-alive frames
+     * browsers and proxies drop the idle response, which the user sees as
+     * "Error in input stream" instead of an answer.
+     */
+    @Test
+    void streamEndpointKeepsAliveWhileTheProviderIsSilent() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("hello");
+        when(history.createConversation("hello")).thenReturn("new-id");
+        doAnswer(invocation -> {
+            try {
+                // Stand-in for a long tool call: nothing is emitted for a while.
+                Thread.sleep(400);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            ChatEventListener listener = invocation.getArgument(2);
+            listener.onEvent("delta", Map.of("text", "late answer"));
+            return new ChatAnswer("late answer", "mock-model", 1, 1, null);
+        }).when(ai).streamChat(anyList(), eq("hello"), any(ChatEventListener.class));
+
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"hello\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        // The emitter completes on a worker thread: wait for it before dispatching,
+        // otherwise this races and intermittently fails with "async result not set".
+        result.getAsyncResult(5_000);
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        assertThat(result.getResponse().getContentAsString())
+            .as("a silent stream must be padded with SSE comments")
+            .contains(":keep-alive")
+            .contains("late answer")
+            .contains("event:done");
     }
 }
