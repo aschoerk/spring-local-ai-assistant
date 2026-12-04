@@ -97,6 +97,7 @@ public class ChatHistoryService {
         List<Map<String, Object>> turns = new ArrayList<>();
         long promptTokens = 0;
         long completionTokens = 0;
+        long cacheReadTokens = 0;
         BigDecimal cost = null;
         for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(id)) {
             Map<String, Object> turn = new LinkedHashMap<>();
@@ -105,6 +106,7 @@ public class ChatHistoryService {
             turn.put("model", m.getModel());
             turn.put("promptTokens", m.getPromptTokens());
             turn.put("completionTokens", m.getCompletionTokens());
+            turn.put("cacheReadTokens", m.getCacheReadTokens());
             turn.put("costUsd", m.getCostUsd());
             turn.put("createdAt", m.getCreatedAt());
             turns.add(turn);
@@ -114,6 +116,9 @@ public class ChatHistoryService {
             }
             if (m.getCompletionTokens() != null) {
                 completionTokens += m.getCompletionTokens();
+            }
+            if (m.getCacheReadTokens() != null) {
+                cacheReadTokens += m.getCacheReadTokens();
             }
             if (m.getCostUsd() != null) {
                 cost = cost == null ? m.getCostUsd() : cost.add(m.getCostUsd());
@@ -126,6 +131,7 @@ public class ChatHistoryService {
         view.put("updatedAt", c.getUpdatedAt());
         view.put("promptTokens", promptTokens);
         view.put("completionTokens", completionTokens);
+        view.put("cacheReadTokens", cacheReadTokens);
         view.put("costUsd", cost);
         view.put("messages", turns);
         return view;
@@ -164,6 +170,15 @@ public class ChatHistoryService {
     @Transactional
     public void append(String conversationId, String role, String content, String model,
                        Integer promptTokens, Integer completionTokens, BigDecimal costUsd) {
+        append(conversationId, role, content, model, promptTokens, completionTokens,
+            null, null, costUsd);
+    }
+
+    /** Appends a turn including usage, prompt-cache details and the price of an answer. */
+    @Transactional
+    public void append(String conversationId, String role, String content, String model,
+                       Integer promptTokens, Integer completionTokens,
+                       Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
             return;
@@ -173,7 +188,7 @@ public class ChatHistoryService {
             .map(m -> m.getSequenceNo() + 1)
             .orElse(0);
         messages.save(new ChatMessageEntity(conversationId, next, role, content, model,
-            promptTokens, completionTokens, costUsd, now));
+            promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, costUsd, now));
 
         Conversation c = found.get();
         c.touch(now);

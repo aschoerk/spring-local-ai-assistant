@@ -16,10 +16,6 @@ import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.model.tool.DefaultToolCallingManager;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -94,7 +90,6 @@ public class AiClientService {
     private static final int TOOL_PREVIEW_CHARS = 4000;
 
     private volatile AiSettings settings;
-    private volatile ChatClient chatClient;
 
     private volatile Map<String, ModelPricing> pricingCache;
     private volatile String pricingCacheKey;
@@ -277,11 +272,7 @@ public class AiClientService {
 
     // ------------------------------------------------------------------- pricing
 
-    /**
-     * USD price per token for a model, taken from the provider's {@code /models} list and
-     * cached for {@link #PRICING_TTL}. Empty when the provider publishes no pricing
-     * (local servers) or the list cannot be fetched.
-     */
+    /** Cache-aware price per token from the provider's {@code /models} list, if published. */
     public Optional<ModelPricing> pricingFor(AiSettings candidate, String modelId) {
         if (modelId == null || modelId.isBlank()) {
             return Optional.empty();
@@ -309,7 +300,11 @@ public class AiClientService {
                 BigDecimal prompt = decimal(pricing.path("prompt"));
                 BigDecimal completion = decimal(pricing.path("completion"));
                 if (prompt != null && completion != null) {
-                    prices.put(id, new ModelPricing(prompt, completion));
+                    // OpenRouter publishes cache prices per token; names differ slightly
+                    // between providers, so accept the common spellings.
+                    prices.put(id, new ModelPricing(prompt, completion,
+                        firstDecimal(pricing, "input_cache_read", "cache_read", "prompt_cache_read"),
+                        firstDecimal(pricing, "input_cache_write", "cache_write", "prompt_cache_write")));
                 }
             }
             LOG.debug("Loaded pricing for {} models from {}", prices.size(), key);
@@ -333,6 +328,51 @@ public class AiClientService {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** First field of {@code node} that holds a number, e.g. one of several cache-price spellings. */
+    private static BigDecimal firstDecimal(JsonNode node, String... fields) {
+        for (String field : fields) {
+            if (node.has(field)) {
+                BigDecimal value = decimal(node.path(field));
+                if (value != null) {
+                    return value;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Integer value of a JSON number, {@code null} when the field is absent or not numeric. */
+    private static Integer intOrNull(JsonNode node) {
+        return node.isNumber() ? node.asInt() : null;
+    }
+
+    /**
+     * Input tokens served from the prompt cache. DeepSeek reports them as
+     * {@code prompt_cache_hit_tokens}, OpenAI and OpenRouter as
+     * {@code prompt_tokens_details.cached_tokens}.
+     */
+    private static Integer cacheReadTokens(JsonNode usage) {
+        Integer deepSeek = intOrNull(usage.path("prompt_cache_hit_tokens"));
+        if (deepSeek != null) {
+            return deepSeek;
+        }
+        return intOrNull(usage.path("prompt_tokens_details").path("cached_tokens"));
+    }
+
+    /** Input tokens written to the prompt cache; only some providers bill (and report) these. */
+    private static Integer cacheWriteTokens(JsonNode usage) {
+        Integer explicit = intOrNull(usage.path("prompt_cache_write_tokens"));
+        if (explicit != null) {
+            return explicit;
+        }
+        return intOrNull(usage.path("prompt_tokens_details").path("cache_write_tokens"));
+    }
+
+    /** OpenRouter accepts extra request fields (such as the actual usage cost) that other APIs reject. */
+    private static boolean isOpenRouter(String baseUrl) {
+        return baseUrl != null && baseUrl.toLowerCase(Locale.ROOT).contains("openrouter.ai");
     }
 
     private String modelFetchHint(WebClientResponseException e) {
@@ -391,46 +431,13 @@ public class AiClientService {
     }
 
     /**
-     * Sends the user message together with the previous turns of the conversation,
-     * so the model can continue an old chat after a restart. The answer carries the
-     * token usage and the estimated cost of the call.
+     * Blocking variant of {@link #streamChat} for API clients that do not consume events.
+     * It uses the same single implementation so that token usage, prompt-cache discounts
+     * and tool rounds are accounted identically on both endpoints.
      */
     @SuppressWarnings("null")
     public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message) {
-        ChatClient client = chatClient;
-        AiSettings active = settings;
-        List<Message> prompt = new ArrayList<>();
-        if (history != null) {
-            for (ChatHistoryService.ChatTurn turn : history) {
-                if (turn.content() == null || turn.content().isBlank()) {
-                    continue;
-                }
-                prompt.add(turn.isUser() ? new UserMessage(turn.content()) : new AssistantMessage(turn.content()));
-            }
-        }
-        prompt.add(new UserMessage(message));
-
-        ChatResponse response = client.prompt().messages(prompt).call().chatResponse();
-        String content = response == null || response.getResult() == null
-            || response.getResult().getOutput() == null
-            ? ""
-            : String.valueOf(response.getResult().getOutput().getText());
-        if (content == null) {
-            content = "";
-        }
-
-        Usage usage = response == null || response.getMetadata() == null
-            ? null
-            : response.getMetadata().getUsage();
-        Integer promptTokens = usage == null ? null : usage.getPromptTokens();
-        Integer completionTokens = usage == null ? null : usage.getCompletionTokens();
-        BigDecimal cost = promptTokens == null && completionTokens == null
-            ? null
-            : pricingFor(active, active.model())
-                .map(p -> p.estimate(promptTokens, completionTokens))
-                .orElse(null);
-
-        return new ChatAnswer(content, active.model(), promptTokens, completionTokens, cost);
+        return streamChat(history, message, ChatEventListener.NOOP);
     }
 
     /**
@@ -475,7 +482,7 @@ public class AiClientService {
             StreamRound round = new StreamRound();
             postStreamingRound(endpoint, active, messages, tools, round, events);
 
-            totals.add(round.promptTokens, round.completionTokens);
+            totals.add(round);
             answer.append(round.text);
 
             if (round.toolCalls.isEmpty()) {
@@ -487,13 +494,31 @@ public class AiClientService {
             }
         }
 
-        BigDecimal cost = !totals.known()
-            ? null
-            : pricingFor(active, active.model())
-                .map(p -> p.estimate(totals.prompt, totals.completion))
-                .orElse(null);
+        CostEstimate cost = estimateCost(active, totals);
+        return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
+            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source());
+    }
 
-        return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion, cost);
+    /**
+     * Price of the whole answer. OpenRouter returns the real charge when asked to
+     * ({@code usage.include}); otherwise the price list is applied, with cache hits
+     * billed at the discounted cache price.
+     */
+    private CostEstimate estimateCost(AiSettings active, UsageTotals totals) {
+        if (totals.providerCostComplete()) {
+            return new CostEstimate(totals.providerCost.setScale(8, java.math.RoundingMode.HALF_UP),
+                ChatAnswer.COST_PROVIDER);
+        }
+        if (!totals.known()) {
+            return new CostEstimate(null, null);
+        }
+        BigDecimal estimated = pricingFor(active, active.model())
+            .map(p -> p.estimate(totals.prompt, totals.completion, totals.cacheRead, totals.cacheWrite))
+            .orElse(null);
+        return new CostEstimate(estimated, estimated == null ? null : ChatAnswer.COST_ESTIMATED);
+    }
+
+    private record CostEstimate(BigDecimal amount, String source) {
     }
 
     /** Sends one {@code stream: true} request and forwards its events to the listener. */
@@ -508,6 +533,11 @@ public class AiClientService {
         body.put("stream", true);
         // Ask OpenAI-compatible servers to report token usage in the last chunk.
         body.put("stream_options", Map.of("include_usage", true));
+        // OpenRouter additionally reports the actual charge (including cache discounts).
+        // The flag is OpenRouter-specific, so only send it there.
+        if (isOpenRouter(endpoint.baseUrl())) {
+            body.put("usage", Map.of("include", true));
+        }
         body.put("messages", messages);
         if (!tools.isEmpty()) {
             body.put("tools", tools);
@@ -573,11 +603,26 @@ public class AiClientService {
 
         JsonNode usage = node.path("usage");
         if (usage.isObject()) {
-            if (usage.path("prompt_tokens").isNumber()) {
-                round.promptTokens = usage.get("prompt_tokens").asInt();
+            Integer promptTokens = intOrNull(usage.path("prompt_tokens"));
+            if (promptTokens != null) {
+                round.promptTokens = promptTokens;
             }
-            if (usage.path("completion_tokens").isNumber()) {
-                round.completionTokens = usage.get("completion_tokens").asInt();
+            Integer completionTokens = intOrNull(usage.path("completion_tokens"));
+            if (completionTokens != null) {
+                round.completionTokens = completionTokens;
+            }
+            Integer cacheRead = cacheReadTokens(usage);
+            if (cacheRead != null) {
+                round.cacheReadTokens = cacheRead;
+            }
+            Integer cacheWrite = cacheWriteTokens(usage);
+            if (cacheWrite != null) {
+                round.cacheWriteTokens = cacheWrite;
+            }
+            // OpenRouter: the exact charge for this call, cache discounts included.
+            BigDecimal reported = decimal(usage.path("cost"));
+            if (reported != null) {
+                round.providerCost = reported;
             }
         }
 
@@ -724,18 +769,38 @@ public class AiClientService {
     private static final class UsageTotals {
         Integer prompt;
         Integer completion;
+        Integer cacheRead;
+        Integer cacheWrite;
+        BigDecimal providerCost;
+        int rounds;
+        int roundsWithProviderCost;
 
-        void add(Integer promptTokens, Integer completionTokens) {
-            if (promptTokens != null) {
-                prompt = prompt == null ? promptTokens : prompt + promptTokens;
+        void add(StreamRound round) {
+            rounds++;
+            prompt = plus(prompt, round.promptTokens);
+            completion = plus(completion, round.completionTokens);
+            cacheRead = plus(cacheRead, round.cacheReadTokens);
+            cacheWrite = plus(cacheWrite, round.cacheWriteTokens);
+            if (round.providerCost != null) {
+                providerCost = providerCost == null ? round.providerCost : providerCost.add(round.providerCost);
+                roundsWithProviderCost++;
             }
-            if (completionTokens != null) {
-                completion = completion == null ? completionTokens : completion + completionTokens;
-            }
+        }
+
+        /** Only trustworthy when every round reported its charge. */
+        boolean providerCostComplete() {
+            return rounds > 0 && roundsWithProviderCost == rounds;
         }
 
         boolean known() {
             return prompt != null || completion != null;
+        }
+
+        private static Integer plus(Integer total, Integer value) {
+            if (value == null) {
+                return total;
+            }
+            return total == null ? value : total + value;
         }
     }
 
@@ -745,6 +810,10 @@ public class AiClientService {
         final Map<Integer, ToolCallDraft> toolCalls = new LinkedHashMap<>();
         Integer promptTokens;
         Integer completionTokens;
+        Integer cacheReadTokens;
+        Integer cacheWriteTokens;
+        /** Exact charge reported by the provider for this round, if it reports one. */
+        BigDecimal providerCost;
         boolean receivedAny;
     }
 
@@ -775,9 +844,10 @@ public class AiClientService {
     // -------------------------------------------------------------------- internals
 
     private AiSettings apply(AiSettings candidate) {
-        ChatClient client = buildChatClient(candidate, true);
+        // Build a client once so a broken base URL/api key fails on the settings call
+        // rather than on the first chat; chat requests are built per call.
+        buildChatClient(candidate, true);
         this.settings = candidate;
-        this.chatClient = client;
         return candidate;
     }
 

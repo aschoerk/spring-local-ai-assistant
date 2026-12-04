@@ -1,5 +1,6 @@
 package de.aschoerk.assistant.service;
 
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import de.aschoerk.assistant.config.AppProperties;
@@ -50,6 +51,16 @@ class AiClientServiceWireMockTest {
         }
         """;
 
+    /** One complete round: answer "OK", usage 1/1. Used by the blocking {@code chat()} tests. */
+    private static final String STREAM_COMPLETE = """
+        data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}
+
+        data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}
+
+        data: [DONE]
+
+        """;
+
     private static final String STREAM_THINKING_AND_ANSWER = """
         data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking "}}]}
 
@@ -82,6 +93,11 @@ class AiClientServiceWireMockTest {
 
     private static SettingsRequest request(WireMockRuntimeInfo wm, String model) {
         return new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "dummy-key", model, 0.0);
+    }
+
+    /** WireMock response that looks like an OpenAI-compatible SSE stream. */
+    private static ResponseDefinitionBuilder sse(String body) {
+        return aResponse().withHeader("Content-Type", "text/event-stream").withBody(body);
     }
 
     @Test
@@ -144,7 +160,7 @@ class AiClientServiceWireMockTest {
 
     @Test
     void chatUsesTheCurrentlyAppliedProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -163,7 +179,7 @@ class AiClientServiceWireMockTest {
               ]
             }
             """)));
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -177,6 +193,7 @@ class AiClientServiceWireMockTest {
         assertThat(answer.completionTokens()).isEqualTo(1);
         // 1 * 0.000001 + 1 * 0.000002
         assertThat(answer.costUsd()).isEqualByComparingTo("0.00000300");
+        assertThat(answer.costSource()).isEqualTo(ChatAnswer.COST_ESTIMATED);
     }
 
     @Test
@@ -184,7 +201,7 @@ class AiClientServiceWireMockTest {
         stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
             { "object": "list", "data": [ { "id": "mock-model" } ] }
             """)));
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -197,7 +214,7 @@ class AiClientServiceWireMockTest {
 
     @Test
     void chatSendsThePreviousTurnsOfTheConversation(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -288,5 +305,76 @@ class AiClientServiceWireMockTest {
         // Token usage of both rounds is summed.
         assertThat(answer.promptTokens()).isEqualTo(7);
         assertThat(answer.completionTokens()).isEqualTo(2);
+    }
+
+    @Test
+    void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "object": "list", "data": [ { "id": "mock-model", "object": "model",
+              "pricing": { "prompt": "0.000003", "completion": "0.000015",
+                           "input_cache_read": "0.0000003" } } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
+            data: {"choices":[{"index":0,"delta":{"content":"cached answer"}}]}
+
+            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1024}}}
+
+            data: [DONE]
+
+            """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.chat("hello");
+
+        assertThat(answer.promptTokens()).isEqualTo(1200);
+        assertThat(answer.cacheReadTokens()).isEqualTo(1024);
+        assertThat(answer.costSource()).isEqualTo(ChatAnswer.COST_ESTIMATED);
+        // 176 uncached * 0.000003 + 1024 cached * 0.0000003 + 40 * 0.000015
+        assertThat(answer.costUsd()).isEqualByComparingTo("0.00143520");
+        // Without the cache discount the same call would look 2x as expensive.
+        assertThat(answer.costUsd()).isLessThan(new java.math.BigDecimal("0.0030"));
+    }
+
+    @Test
+    void chatUnderstandsDeepSeekCacheCounters(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
+            data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}
+
+            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":100}}
+
+            data: [DONE]
+
+            """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.chat("hello");
+
+        assertThat(answer.promptTokens()).isEqualTo(1000);
+        assertThat(answer.cacheReadTokens()).isEqualTo(900);
+    }
+
+    @Test
+    void chatPrefersTheChargeReportedByTheProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
+            data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}
+
+            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"cost":0.00042}}
+
+            data: [DONE]
+
+            """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.chat("hello");
+
+        // No price list is stubbed: only the provider-reported charge can be used.
+        assertThat(answer.costSource()).isEqualTo(ChatAnswer.COST_PROVIDER);
+        assertThat(answer.costUsd()).isEqualByComparingTo("0.00042");
     }
 }

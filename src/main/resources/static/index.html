@@ -353,15 +353,31 @@
           return '$' + n.toFixed(2);
         },
 
-        /** "1 234 in / 256 out · ~$0.0012" under an assistant bubble, or '' if unknown. */
+        /**
+         * "1 234 in (1 024 cached) / 256 out · ~$0.0012" under an assistant bubble.
+         * Cache hits are billed far cheaper than normal input, so they are shown
+         * explicitly; a provider-reported charge has no "~" prefix.
+         */
         usageLine(msg) {
           const parts = [];
           if (msg.promptTokens != null || msg.completionTokens != null) {
-            parts.push(`${msg.promptTokens || 0} in / ${msg.completionTokens || 0} out`);
+            parts.push(this.tokenSummary(msg));
           }
           const cost = this.formatCost(msg.costUsd);
-          if (cost) parts.push('~' + cost);
+          if (cost) parts.push(msg.costSource === 'provider' ? cost : '~' + cost);
           return parts.join(' · ');
+        },
+
+        /** "12 in (8 cached) / 6 out" */
+        tokenSummary(data) {
+          const cached = data.cacheReadTokens;
+          const label = cached ? ` (${this.formatCount(cached)} cached)` : '';
+          return `${this.formatCount(data.promptTokens || 0)} in${label} / ${this.formatCount(data.completionTokens || 0)} out`;
+        },
+
+        /** 1200 -> "1 200" (thin space grouping, no locale surprises in tests). */
+        formatCount(value) {
+          return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
         },
 
         /** Sidebar second line: message count plus the chat's estimated cost. */
@@ -391,7 +407,7 @@
         describeTotals(data) {
           const parts = [];
           if (data.promptTokens || data.completionTokens) {
-            parts.push(`${data.promptTokens || 0} in / ${data.completionTokens || 0} out`);
+            parts.push(this.tokenSummary(data));
           }
           const cost = this.formatCost(data.costUsd);
           if (cost) parts.push('~' + cost + ' so far');
@@ -529,7 +545,8 @@
             this.messages = (data.messages || []).map(m => ({
               id: this.nextId++, role: m.role, content: m.content,
               thinking: '', tools: [], streaming: false,
-              promptTokens: m.promptTokens, completionTokens: m.completionTokens, costUsd: m.costUsd
+              promptTokens: m.promptTokens, completionTokens: m.completionTokens,
+              cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd
             }));
             this.scrollToBottom();
           } catch (e) {
@@ -682,7 +699,8 @@
           this.input = '';
           this.messages.push({
             id: this.nextId++, role: 'assistant', content: '', thinking: '', tools: [],
-            streaming: true, promptTokens: null, completionTokens: null, costUsd: null
+            streaming: true, promptTokens: null, completionTokens: null,
+            cacheReadTokens: null, costUsd: null, costSource: null
           });
           // Read through the reactive array so Alpine sees every later mutation.
           const msg = this.messages[this.messages.length - 1];
@@ -805,11 +823,14 @@
               if (payload.reply && !msg.content) msg.content = payload.reply;
               msg.promptTokens = payload.promptTokens;
               msg.completionTokens = payload.completionTokens;
+              msg.cacheReadTokens = payload.cacheReadTokens;
               msg.costUsd = payload.costUsd;
+              msg.costSource = payload.costSource;
               this.adoptConversation(payload);
               this.chatTotals = this.describeTotals({
                 promptTokens: payload.chatPromptTokens,
                 completionTokens: payload.chatCompletionTokens,
+                cacheReadTokens: payload.chatCacheReadTokens,
                 costUsd: payload.chatCostUsd
               });
               break;

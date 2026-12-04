@@ -64,7 +64,8 @@ public class ChatController {
             answer = new ChatAnswer(reply, ai.currentModel(), null, null, null);
         }
         history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT, answer.content(),
-            answer.model(), answer.promptTokens(), answer.completionTokens(), answer.costUsd());
+            answer.model(), answer.promptTokens(), answer.completionTokens(),
+            answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
         return answerView(prepared.conversationId(), answer);
     }
 
@@ -107,7 +108,7 @@ public class ChatController {
                     (type, data) -> emit(emitter, type, data));
                 history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
-                    answer.costUsd());
+                    answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
                 emit(emitter, "done", answerView(prepared.conversationId(), answer));
                 emitter.complete();
             } catch (Exception e) {
@@ -117,8 +118,7 @@ public class ChatController {
                         "Error calling model: " + error, ai.currentModel());
                 } catch (RuntimeException ignored) {
                     // history persistence must not keep the emitter open
-                }
-                emit(emitter, "error", Map.of("message", error));
+                }                emit(emitter, "error", Map.of("message", error));
                 emitter.complete();
             }
         });
@@ -194,12 +194,16 @@ public class ChatController {
         out.put("model", answer.model());
         out.put("promptTokens", answer.promptTokens());
         out.put("completionTokens", answer.completionTokens());
+        out.put("cacheReadTokens", answer.cacheReadTokens());
+        out.put("cacheWriteTokens", answer.cacheWriteTokens());
         out.put("costUsd", answer.costUsd());
+        out.put("costSource", answer.costSource());
         Map<String, Object> conversation = history.conversation(conversationId);
         if (conversation != null) {
             out.put("chatCostUsd", conversation.get("costUsd"));
             out.put("chatPromptTokens", conversation.get("promptTokens"));
             out.put("chatCompletionTokens", conversation.get("completionTokens"));
+            out.put("chatCacheReadTokens", conversation.get("cacheReadTokens"));
         }
         return out;
     }

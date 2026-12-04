@@ -143,25 +143,45 @@ they are not stored in the chat history.
 
 ### Cost per query and per chat
 
-Every answer stores the token usage reported by the provider plus an **estimated**
-price in USD, computed from the `pricing` block of the provider's `/models` response
-(OpenRouter and other aggregators publish it, cached for 10 minutes):
+Every answer stores the token usage reported by the provider plus its price in USD.
+Two sources are used, in this order:
+
+1. **The provider's own charge.** If the provider reports the actual amount
+   (`usage.cost`), it is used verbatim — the UI shows it without the `~` prefix.
+   OpenRouter returns it when the request sets `usage: {"include": true}`; that flag is
+   only sent to `openrouter.ai` endpoints because other APIs reject unknown parameters.
+2. **The published price list**, with prompt caching taken into account:
 
 ```
-prompt_tokens × pricing.prompt + completion_tokens × pricing.completion
+(uncached_prompt × pricing.prompt)
+  + (cache_read     × pricing.input_cache_read)
+  + (cache_write    × pricing.input_cache_write)
+  + (completion     × pricing.completion)
 ```
+
+`uncached_prompt` is `prompt_tokens` minus the cache hits. Hits are read from
+`usage.prompt_tokens_details.cached_tokens` (OpenAI, OpenRouter) or
+`usage.prompt_cache_hit_tokens` (DeepSeek); cache writes from
+`prompt_tokens_details.cache_write_tokens`. If the provider publishes no cache price
+(`input_cache_read` / `input_cache_write`), hits and writes fall back to the normal
+prompt price — an unknown discount never makes an answer look cheaper than it is.
+
+Caching matters: a long conversation that hits the cache can cost a tenth of the
+uncached price, and a context-heavy tool round is mostly re-sent prompt.
 
 The chat UI shows the cost
 
-- under each assistant answer: tokens in/out and the cost of that single call,
+- under each assistant answer: tokens in (with the cached part), tokens out and the
+  price of that single answer — `~$…` for an estimate, `$…` when the provider
+  reported the exact charge,
 - above the message list: the running total of the open chat,
 - in the sidebar: cost per chat and an overall total.
 
-Providers that publish no pricing (Ollama, LM Studio, the WireMock mock) show nothing.
-With tool calling a request may issue several model calls: the streaming endpoint sums
-their tokens, while `POST /api/chat` reports only the final call. The amount is an
-estimate — provider-side caching discounts or BYOK pricing can differ from the
-published list price.
+With tool calling an answer needs several model calls; both `/api/chat` and
+`/api/chat/stream` share one implementation that sums the usage of every round, so
+tool rounds are included. Providers that publish no pricing at all (Ollama, LM Studio)
+show nothing unless they report a cost. The amount remains an estimate — routing
+discounts or BYOK pricing can differ from the published list price.
 
 ## Docker (local manual tests)
 

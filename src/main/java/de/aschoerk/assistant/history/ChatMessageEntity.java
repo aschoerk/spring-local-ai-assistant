@@ -51,7 +51,15 @@ public class ChatMessageEntity {
     @Column(name = "completion_tokens")
     private Integer completionTokens;
 
-    /** Estimated price in USD; {@code null} when the provider publishes no pricing. */
+    /** Prompt tokens served from the provider's prompt cache (billed at a lower price). */
+    @Column(name = "cache_read_tokens")
+    private Integer cacheReadTokens;
+
+    /** Prompt tokens written to the provider's prompt cache, when the provider charges for that. */
+    @Column(name = "cache_write_tokens")
+    private Integer cacheWriteTokens;
+
+    /** Price in USD — provider-reported when available, otherwise an estimate. */
     @Column(name = "cost_usd", precision = 18, scale = 8)
     private BigDecimal costUsd;
 
@@ -64,11 +72,19 @@ public class ChatMessageEntity {
 
     public ChatMessageEntity(String conversationId, int sequenceNo, String role,
                              String content, String model, Instant createdAt) {
-        this(conversationId, sequenceNo, role, content, model, null, null, null, createdAt);
+        this(conversationId, sequenceNo, role, content, model, null, null, null, null, null, createdAt);
     }
 
     public ChatMessageEntity(String conversationId, int sequenceNo, String role, String content,
                              String model, Integer promptTokens, Integer completionTokens,
+                             BigDecimal costUsd, Instant createdAt) {
+        this(conversationId, sequenceNo, role, content, model, promptTokens, completionTokens,
+            null, null, costUsd, createdAt);
+    }
+
+    public ChatMessageEntity(String conversationId, int sequenceNo, String role, String content,
+                             String model, Integer promptTokens, Integer completionTokens,
+                             Integer cacheReadTokens, Integer cacheWriteTokens,
                              BigDecimal costUsd, Instant createdAt) {
         this.conversationId = conversationId;
         this.sequenceNo = sequenceNo;
@@ -77,6 +93,8 @@ public class ChatMessageEntity {
         this.model = model;
         this.promptTokens = promptTokens;
         this.completionTokens = completionTokens;
+        this.cacheReadTokens = cacheReadTokens;
+        this.cacheWriteTokens = cacheWriteTokens;
         this.costUsd = costUsd;
         this.createdAt = createdAt;
     }
@@ -89,6 +107,8 @@ public class ChatMessageEntity {
     public String getModel() { return model; }
     public Integer getPromptTokens() { return promptTokens; }
     public Integer getCompletionTokens() { return completionTokens; }
+    public Integer getCacheReadTokens() { return cacheReadTokens; }
+    public Integer getCacheWriteTokens() { return cacheWriteTokens; }
     public BigDecimal getCostUsd() { return costUsd; }
     public Instant getCreatedAt() { return createdAt; }
 }
