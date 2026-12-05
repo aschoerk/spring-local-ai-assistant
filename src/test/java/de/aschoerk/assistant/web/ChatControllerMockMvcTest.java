@@ -268,4 +268,40 @@ class ChatControllerMockMvcTest {
             .contains("late answer")
             .contains("event:done");
     }
+
+    /** The UI renders tool activity, so the controller must relay those events verbatim. */
+    @Test
+    void streamEndpointForwardsToolCallAndToolResultEvents() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("which cpu?");
+        when(history.createConversation("which cpu?")).thenReturn("new-id");
+        doAnswer(invocation -> {
+            ChatEventListener listener = invocation.getArgument(2);
+            listener.onEvent("tool-call", Map.of(
+                "id", "call_1", "name", "getSystemInfo", "arguments", "{}"));
+            listener.onEvent("tool-result", Map.of(
+                "id", "call_1", "name", "getSystemInfo", "ok", true, "durationMs", 7,
+                "chars", 24, "result", "cpuModel=Mock CPU", "truncated", false));
+            listener.onEvent("delta", Map.of("text", "You have 8 cores."));
+            return new ChatAnswer("You have 8 cores.", "mock-model", 10, 6, null);
+        }).when(ai).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class));
+
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"which cpu?\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        // The emitter completes on a worker thread: wait for it before dispatching,
+        // otherwise this races and intermittently fails with "async result not set".
+        result.getAsyncResult(5_000);
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        assertThat(result.getResponse().getContentAsString())
+            .contains("event:tool-call")
+            .contains("event:tool-result")
+            .contains("\"name\":\"getSystemInfo\"")
+            .contains("\"ok\":true")
+            .contains("\"result\":\"cpuModel=Mock CPU\"")
+            .contains("You have 8 cores.");
+    }
 }

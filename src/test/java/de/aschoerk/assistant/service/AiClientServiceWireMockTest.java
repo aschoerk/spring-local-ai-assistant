@@ -3,6 +3,7 @@ package de.aschoerk.assistant.service;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.FileTools;
@@ -82,6 +83,10 @@ class AiClientServiceWireMockTest {
         props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
         props.getAi().setApiKey("dummy-key");
         props.getAi().setModel("mock-model");
+        // The real tools run in these tests: keep file/shell access inside the temp dir
+        // and point web search at WireMock instead of a local SearXNG.
+        props.setAllowedBasePath(tempDir.toString());
+        props.getSearch().setBaseUrl(wm.getHttpBaseUrl());
 
         return new AiClientService(
             props,
@@ -305,6 +310,102 @@ class AiClientServiceWireMockTest {
         // Token usage of both rounds is summed.
         assertThat(answer.promptTokens()).isEqualTo(7);
         assertThat(answer.completionTokens()).isEqualTo(2);
+    }
+
+    /**
+     * The complete agent loop: the model thinks, calls a tool, thinks again, calls a
+     * second tool and only then answers. WireMock scenarios are used because the rounds
+     * are indistinguishable by request body alone.
+     */
+    @Test
+    void streamChatRunsTwoToolRoundsWithThinkingInBetween(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        // Stand-in for the local SearXNG instance the webSearch tool talks to.
+        stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("""
+            { "results": [ { "title": "Spring Boot", "url": "https://spring.io",
+                             "content": "Spring Boot reference" } ] }
+            """)));
+
+        // Round 1: think, then ask for the system info.
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willSetStateTo("system info done")
+            .willReturn(sse("""
+                data: {"choices":[{"index":0,"delta":{"reasoning_content":"First check the machine. "}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"getSystemInfo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """)));
+
+        // Round 2: think, then ask for a web search (whose arguments arrive in fragments).
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+            .whenScenarioStateIs("system info done")
+            .willSetStateTo("web search done")
+            .willReturn(sse("""
+                data: {"choices":[{"index":0,"delta":{"reasoning_content":"Now look up the docs. "}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"webSearch","arguments":"{\\"query\\":\\"sp"}}]}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ring boot\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """)));
+
+        // Round 3: the answer.
+        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+            .whenScenarioStateIs("web search done")
+            .willReturn(sse("""
+                data: {"choices":[{"index":0,"delta":{"content":"Spring "}}]}
+
+                data: {"choices":[{"index":0,"delta":{"content":"Boot rocks."}}]}
+
+                data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}
+
+                data: [DONE]
+
+                """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> events = new ArrayList<>();
+        List<Map<String, Object>> toolResults = new ArrayList<>();
+        ChatAnswer answer = service.streamChat(List.of(), "check the system and look up spring", (type, data) -> {
+            switch (type) {
+                case "thinking", "delta" -> events.add(type + ":" + data.get("text"));
+                case "tool-call", "tool-result" -> events.add(type + ":" + data.get("name"));
+                default -> events.add(type);
+            }
+            if ("tool-result".equals(type)) {
+                toolResults.add(data);
+            }
+        });
+
+        assertThat(events).containsExactly(
+            "thinking:First check the machine. ",
+            "tool-call:getSystemInfo",
+            "tool-result:getSystemInfo",
+            "thinking:Now look up the docs. ",
+            "tool-call:webSearch",
+            "tool-result:webSearch",
+            "delta:Spring ",
+            "delta:Boot rocks.");
+
+        // Both tools really ran and their output reached the model.
+        assertThat(toolResults).allMatch(result -> Boolean.TRUE.equals(result.get("ok")));
+        assertThat(String.valueOf(toolResults.get(1).get("result"))).contains("spring.io");
+
+        assertThat(answer.content()).isEqualTo("Spring Boot rocks.");
+        assertThat(answer.promptTokens()).isEqualTo(20);
+        assertThat(answer.completionTokens()).isEqualTo(5);
+
+        // One request per round, and the last round carried both tool results.
+        verify(3, postRequestedFor(urlPathEqualTo("/v1/chat/completions")));
+        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+            .withRequestBody(containing("\"tool_call_id\":\"call_1\""))
+            .withRequestBody(containing("\"tool_call_id\":\"call_2\"")));
     }
 
     @Test
