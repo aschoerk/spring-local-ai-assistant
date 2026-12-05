@@ -12,32 +12,21 @@ import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
-import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.model.tool.DefaultToolCallingManager;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.lang.NonNull;
-import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -58,6 +47,9 @@ import java.util.concurrent.TimeoutException;
  * can be changed at runtime ({@link #updateSettings}) and are verified with
  * {@link #testProvider} / {@link #testModel} before being applied. Changes are
  * persisted so they survive restarts.
+ *
+ * <p>All model traffic goes through the OpenAI-compatible <em>Responses</em> API
+ * ({@code POST /v1/responses}); the older chat-completions protocol is not used.</p>
  */
 @Service
 public class AiClientService {
@@ -129,7 +121,12 @@ public class AiClientService {
                     : AiProvider.from(aiProps.getProvider()).defaultModel(),
                 aiProps.getTemperature());
         }
-        apply(initial);
+        this.settings = initial;
+        String problem = validate(initial);
+        if (problem != null) {
+            // Never fail at startup: the user can fix the connection in the settings page.
+            LOG.warn("LLM connection is incomplete: {}", problem);
+        }
     }
 
     // ------------------------------------------------------------------ settings
@@ -159,11 +156,15 @@ public class AiClientService {
     /** Defines provider, base URL, API key and model and applies them immediately. */
     public synchronized Map<String, Object> updateSettings(SettingsRequest request) {
         AiSettings candidate = merge(settings, request);
-        AiSettings applied = apply(candidate);
-        persist(applied);
+        String problem = validate(candidate);
+        if (problem != null) {
+            throw new IllegalArgumentException(problem);
+        }
+        this.settings = candidate;
+        persist(candidate);
         LOG.info("LLM settings changed: provider={} baseUrl={} model={} apiKeyConfigured={}",
-            applied.provider().id(), applied.baseUrl(), applied.model(), applied.hasApiKey());
-        return applied.toView();
+            candidate.provider().id(), candidate.baseUrl(), candidate.model(), candidate.hasApiKey());
+        return candidate.toView();
     }
 
     // ------------------------------------------------------------------- testing
@@ -401,16 +402,7 @@ public class AiClientService {
 
         long start = System.nanoTime();
         try {
-            ChatClient client = buildChatClient(candidate, false);
-            ChatResponse response = client.prompt()
-                .user("Reply with exactly one word: OK")
-                .call()
-                .chatResponse();
-
-            String reply = response == null || response.getResult() == null
-                || response.getResult().getOutput() == null
-                ? ""
-                : String.valueOf(response.getResult().getOutput().getText());
+            String reply = requestOneShot(candidate);
 
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", true);
@@ -424,6 +416,76 @@ public class AiClientService {
             return failure("Model '" + candidate.model() + "' did not answer: " + rootMessage(e),
                 elapsedMillis(start), candidate);
         }
+    }
+
+    /**
+     * One non-streaming {@code POST /responses} with a throwaway prompt, used by the
+     * "test model" button of the settings page.
+     */
+    @SuppressWarnings("null")
+    private String requestOneShot(AiSettings candidate) throws Exception {
+        Endpoint endpoint = resolveEndpoint(candidate.baseUrl());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", candidate.model());
+        body.put("input", "Reply with exactly one word: OK");
+        body.put("store", false);
+
+        WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()));
+        if (candidate.hasApiKey()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
+        }
+        String raw = builder.build().post()
+            .uri(endpoint.responsesPath())
+            .contentType(MediaType.APPLICATION_JSON)
+            .accept(MediaType.APPLICATION_JSON)
+            .bodyValue(body)
+            .retrieve()
+            .onStatus(HttpStatusCode::isError, response -> response.bodyToMono(String.class)
+                .defaultIfEmpty("")
+                .map(text -> new IllegalStateException(
+                    "Provider answered HTTP " + response.statusCode().value() + ": " + abbreviate(text))))
+            .bodyToMono(String.class)
+            .block(Duration.ofSeconds(testTimeoutSeconds));
+
+        JsonNode response = mapper.readTree(raw == null || raw.isBlank() ? "{}" : raw);
+        JsonNode error = response.path("error");
+        if (error.isObject() || error.isTextual()) {
+            throw new IllegalStateException("Model error: " + errorText(error));
+        }
+        return outputText(response);
+    }
+
+    /** Answer text of a Responses object: the {@code output[].content[].text} parts joined. */
+    private static String outputText(JsonNode response) {
+        // Convenience field that some OpenAI-compatible servers (and the official SDKs) add.
+        String direct = response.path("output_text").asText("");
+        if (!direct.isBlank()) {
+            return direct;
+        }
+        StringBuilder text = new StringBuilder();
+        for (JsonNode item : response.path("output")) {
+            if (!"message".equals(item.path("type").asText(""))) {
+                continue;
+            }
+            for (JsonNode part : item.path("content")) {
+                String value = part.path("text").asText("");
+                if (!value.isEmpty()) {
+                    text.append(value);
+                }
+            }
+        }
+        return text.toString();
+    }
+
+    /** Human-readable message of an {@code error} object or string. */
+    private static String errorText(JsonNode error) {
+        if (error.isTextual()) {
+            return error.asText();
+        }
+        if (error.isObject()) {
+            return firstNonBlank(error.path("message").asText(""), error.toString());
+        }
+        return String.valueOf(error);
     }
 
     // ---------------------------------------------------------------------- chat
@@ -449,9 +511,9 @@ public class AiClientService {
      * reasoning text ({@code thinking}), answer text ({@code delta}) and tool activity
      * ({@code tool-call} / {@code tool-result}).
      *
-     * <p>Spring AI's {@code OpenAiChatModel} does not execute tools in streaming mode, so
-     * this method drives the tool loop itself with a plain OpenAI-compatible
-     * {@code stream: true} request.</p>
+     * <p>Tool execution is driven here rather than by a framework client: the Responses
+     * stream reports function calls as its own items, and each one has to be answered
+     * with a matching {@code function_call_output} before the next round.</p>
      */
     @SuppressWarnings("null")
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
@@ -464,18 +526,18 @@ public class AiClientService {
         }
         ChatEventListener events = listener == null ? ChatEventListener.NOOP : listener;
 
-        List<Map<String, Object>> messages = new ArrayList<>();
-        messages.add(Map.of("role", "system", "content", SYSTEM_PROMPT));
+        // The system prompt travels in "instructions"; "input" holds the conversation.
+        List<Map<String, Object>> input = new ArrayList<>();
         if (history != null) {
             for (ChatHistoryService.ChatTurn turn : history) {
                 if (turn.content() == null || turn.content().isBlank()) {
                     continue;
                 }
-                messages.add(Map.of("role", turn.isUser() ? "user" : "assistant",
+                input.add(Map.of("role", turn.isUser() ? "user" : "assistant",
                     "content", turn.content()));
             }
         }
-        messages.add(Map.of("role", "user", "content", message));
+        input.add(Map.of("role", "user", "content", message));
 
         List<Map<String, Object>> tools = toolSchemas();
         StringBuilder answer = new StringBuilder();
@@ -484,8 +546,8 @@ public class AiClientService {
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
             StreamRound round = new StreamRound();
             long roundStart = System.nanoTime();
-            postStreamingRound(endpoint, active, messages, tools, round, events);
-            LOG.info("Stream round {}: {} chunk(s), finish_reason={}, {} answer char(s), "
+            postStreamingRound(endpoint, active, input, tools, round, events);
+            LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
                     + "{} tool call(s) ({} ms)",
                 step + 1, round.chunks, round.finishReason, round.text.length(),
                 round.toolCalls.size(), elapsedMillis(roundStart));
@@ -496,9 +558,14 @@ public class AiClientService {
             if (round.toolCalls.isEmpty()) {
                 break;
             }
-            messages.add(assistantToolCallMessage(round));
+            if (!round.text.isEmpty()) {
+                // Keep the intermediate text in the conversation replayed to the model.
+                input.add(assistantTextItem(round.text.toString()));
+            }
             for (ToolCallDraft call : round.toolCalls.values()) {
-                executeToolCall(call, messages, events);
+                // A function call and its output belong together, in that order.
+                input.add(functionCallItem(call));
+                executeToolCall(call, input, events);
             }
         }
 
@@ -537,24 +604,26 @@ public class AiClientService {
     private record CostEstimate(BigDecimal amount, String source) {
     }
 
-    /** Sends one {@code stream: true} request and forwards its events to the listener. */
+    /** Sends one {@code stream: true} Responses request and forwards its events to the listener. */
     @SuppressWarnings("null")
     private void postStreamingRound(Endpoint endpoint, AiSettings active,
-                                    List<Map<String, Object>> messages,
+                                    List<Map<String, Object>> input,
                                     List<Map<String, Object>> tools,
                                     StreamRound round, ChatEventListener listener) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", active.model());
-        body.put("temperature", active.temperature());
+        body.put("instructions", SYSTEM_PROMPT);
+        body.put("input", input);
         body.put("stream", true);
-        // Ask OpenAI-compatible servers to report token usage in the last chunk.
-        body.put("stream_options", Map.of("include_usage", true));
+        // Nothing is kept provider-side: every round carries the whole conversation, so no
+        // previous_response_id is needed and no conversation data lingers at the provider.
+        body.put("store", false);
+        body.put("temperature", active.temperature());
         // OpenRouter additionally reports the actual charge (including cache discounts).
         // The flag is OpenRouter-specific, so only send it there.
         if (isOpenRouter(endpoint.baseUrl())) {
             body.put("usage", Map.of("include", true));
         }
-        body.put("messages", messages);
         if (!tools.isEmpty()) {
             body.put("tools", tools);
             body.put("tool_choice", "auto");
@@ -567,7 +636,7 @@ public class AiClientService {
 
         try {
             builder.build().post()
-                .uri(endpoint.chatPath())
+                .uri(endpoint.responsesPath())
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .bodyValue(body)
@@ -595,11 +664,14 @@ public class AiClientService {
 
         if (!round.receivedAny) {
             throw new IllegalStateException("Provider at " + active.baseUrl()
-                + " sent no streaming data — does it support \"stream\": true?");
+                + " sent no streaming data — does it support the Responses API with \"stream\": true?");
         }
     }
 
-    /** Parses one Server-Sent-Event payload of the provider's chat completion stream. */
+    /**
+     * Parses one Server-Sent-Event payload of the provider's Responses stream. The event
+     * name is not needed: every Responses event repeats it in its {@code type} field.
+     */
     private void consumeStreamChunk(String payload, StreamRound round, ChatEventListener listener) {
         if (payload == null) {
             return;
@@ -619,101 +691,194 @@ public class AiClientService {
         }
         round.receivedAny = true;
 
-        JsonNode error = node.path("error");
-        if (error.isObject() || error.isTextual()) {
-            String text = error.isObject()
-                ? error.path("message").asText(error.toString())
-                : error.asText();
-            throw new IllegalStateException("Model error: " + text);
+        String type = node.path("type").asText("");
+        switch (type) {
+            case "error" -> throw new IllegalStateException(
+                "Model error: " + errorText(node.path("error")));
+            case "response.failed" -> throw new IllegalStateException(
+                "Model error: " + errorText(node.path("response").path("error")));
+            // Reasoning models stream their chain of thought separately from the answer.
+            case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
+                String reasoning = node.path("delta").asText("");
+                if (!reasoning.isEmpty()) {
+                    listener.onEvent("thinking", Map.of("text", reasoning));
+                }
+            }
+            case "response.output_text.delta" -> {
+                String text = node.path("delta").asText("");
+                if (!text.isEmpty()) {
+                    round.text.append(text);
+                    listener.onEvent("delta", Map.of("text", text));
+                }
+            }
+            case "response.output_item.added" -> trackFunctionCall(
+                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), false, round);
+            case "response.function_call_arguments.delta" -> draftFor(
+                    node.path("output_index").asInt(round.toolCalls.size()), round)
+                .arguments.append(node.path("delta").asText(""));
+            case "response.function_call_arguments.done" -> draftFor(
+                    node.path("output_index").asInt(round.toolCalls.size()), round)
+                .setArguments(node.path("arguments").asText(""));
+            case "response.output_item.done" -> trackFunctionCall(
+                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), true, round);
+            case "response.completed", "response.incomplete" ->
+                consumeFinalResponse(node.path("response"), round, listener);
+            default -> {
+                // response.created, response.in_progress, response.content_part.added and
+                // unknown events carry nothing this client needs.
+            }
         }
 
         JsonNode usage = node.path("usage");
-        if (usage.isObject()) {
-            Integer promptTokens = intOrNull(usage.path("prompt_tokens"));
-            if (promptTokens != null) {
-                round.promptTokens = promptTokens;
-            }
-            Integer completionTokens = intOrNull(usage.path("completion_tokens"));
-            if (completionTokens != null) {
-                round.completionTokens = completionTokens;
-            }
-            Integer cacheRead = cacheReadTokens(usage);
-            if (cacheRead != null) {
-                round.cacheReadTokens = cacheRead;
-            }
-            Integer cacheWrite = cacheWriteTokens(usage);
-            if (cacheWrite != null) {
-                round.cacheWriteTokens = cacheWrite;
-            }
-            // OpenRouter: the exact charge for this call, cache discounts included.
-            BigDecimal reported = decimal(usage.path("cost"));
-            if (reported != null) {
-                round.providerCost = reported;
-            }
+        if (!usage.isObject()) {
+            usage = node.path("response").path("usage");
         }
+        consumeUsage(usage, round);
+    }
 
-        JsonNode delta = node.path("choices").path(0).path("delta");
-        String finishReason = node.path("choices").path(0).path("finish_reason").asText("");
-        if (!finishReason.isBlank()) {
-            round.finishReason = finishReason;
-        }
-        if (!delta.isObject()) {
+    /**
+     * Consumes token usage of one round. The Responses API reports
+     * {@code input_tokens}/{@code output_tokens} with an
+     * {@code input_tokens_details.cached_tokens} breakdown; the older
+     * chat-completions spellings are still accepted for compatible servers.
+     */
+    private void consumeUsage(JsonNode usage, StreamRound round) {
+        if (!usage.isObject()) {
             return;
         }
-
-        // Reasoning models stream their chain of thought separately from the answer.
-        String reasoning = firstNonBlank(
-            delta.path("reasoning_content").asText(""),
-            delta.path("reasoning").asText(""));
-        if (!reasoning.isEmpty()) {
-            listener.onEvent("thinking", Map.of("text", reasoning));
+        Integer prompt = intOrNull(usage.path("input_tokens"));
+        if (prompt == null) {
+            prompt = intOrNull(usage.path("prompt_tokens"));
         }
+        if (prompt != null) {
+            round.promptTokens = prompt;
+        }
+        Integer completion = intOrNull(usage.path("output_tokens"));
+        if (completion == null) {
+            completion = intOrNull(usage.path("completion_tokens"));
+        }
+        if (completion != null) {
+            round.completionTokens = completion;
+        }
+        Integer cacheRead = intOrNull(usage.path("input_tokens_details").path("cached_tokens"));
+        if (cacheRead == null) {
+            cacheRead = cacheReadTokens(usage);
+        }
+        if (cacheRead != null) {
+            round.cacheReadTokens = cacheRead;
+        }
+        Integer cacheWrite = intOrNull(usage.path("input_tokens_details").path("cache_write_tokens"));
+        if (cacheWrite == null) {
+            cacheWrite = cacheWriteTokens(usage);
+        }
+        if (cacheWrite != null) {
+            round.cacheWriteTokens = cacheWrite;
+        }
+        // OpenRouter: the exact charge for this call, cache discounts included.
+        BigDecimal reported = decimal(usage.path("cost"));
+        if (reported != null) {
+            round.providerCost = reported;
+        }
+    }
 
-        String text = delta.path("content").asText("");
-        if (!text.isEmpty()) {
+    /**
+     * Fallback for providers that only send the final {@code response} object instead of
+     * per-token events: pulls text and function calls out of its {@code output[]} array.
+     */
+    private void consumeFinalResponse(JsonNode response, StreamRound round, ChatEventListener listener) {
+        if (!response.isObject()) {
+            return;
+        }
+        String status = response.path("status").asText("");
+        if (!status.isEmpty()) {
+            round.finishReason = status;
+        }
+        if (!response.path("output").isArray()) {
+            return;
+        }
+        StringBuilder fallbackText = new StringBuilder();
+        int index = 0;
+        for (JsonNode item : response.path("output")) {
+            String itemType = item.path("type").asText("");
+            if ("function_call".equals(itemType)) {
+                trackFunctionCall(index, item, true, round);
+            } else if ("message".equals(itemType)) {
+                for (JsonNode part : item.path("content")) {
+                    String piece = part.path("text").asText("");
+                    if (!piece.isEmpty()) {
+                        fallbackText.append(piece);
+                    }
+                }
+            }
+            index++;
+        }
+        // Only when the deltas never arrived, otherwise the text would be doubled.
+        if (round.text.isEmpty() && fallbackText.length() > 0) {
+            String text = fallbackText.toString();
             round.text.append(text);
             listener.onEvent("delta", Map.of("text", text));
         }
+    }
 
-        // Tool calls arrive either complete or as fragments keyed by their index.
-        for (JsonNode call : delta.path("tool_calls")) {
-            int index = call.path("index").asInt(round.toolCalls.size());
-            ToolCallDraft draft = round.toolCalls.computeIfAbsent(index, key -> new ToolCallDraft());
-            String id = call.path("id").asText("");
-            if (!id.isBlank()) {
-                draft.id = id;
-            }
-            JsonNode function = call.path("function");
-            String name = function.path("name").asText("");
-            if (!name.isBlank()) {
-                draft.name = name;
-            }
-            draft.arguments.append(function.path("arguments").asText(""));
+    /** Records a {@code function_call} output item the provider announced (or finished). */
+    private static void trackFunctionCall(int index, JsonNode item, boolean complete, StreamRound round) {
+        if (!"function_call".equals(item.path("type").asText(""))) {
+            return;
+        }
+        // "call_id" is what a function_call_output has to reference; "id" is the fallback.
+        String callId = firstNonBlank(item.path("call_id").asText(""), item.path("id").asText(""));
+        // A final response repeats the calls that already streamed as events, so look
+        // them up by id instead of creating a second draft for the same call.
+        ToolCallDraft draft = callId.isEmpty() ? null : findByCallId(callId, round);
+        if (draft == null) {
+            draft = draftFor(index, round);
+        }
+        if (!callId.isEmpty()) {
+            draft.id = callId;
+        }
+        String name = item.path("name").asText("");
+        if (!name.isEmpty()) {
+            draft.name = name;
+        }
+        if (complete) {
+            draft.setArguments(item.path("arguments").asText(""));
         }
     }
 
-    /** The assistant message that carries the tool calls of one round. */
-    private static Map<String, Object> assistantToolCallMessage(StreamRound round) {
-        List<Map<String, Object>> calls = new ArrayList<>();
+    private static ToolCallDraft findByCallId(String callId, StreamRound round) {
         for (ToolCallDraft draft : round.toolCalls.values()) {
-            Map<String, Object> function = new LinkedHashMap<>();
-            function.put("name", draft.name);
-            function.put("arguments", draft.arguments.isEmpty() ? "{}" : draft.arguments.toString());
-            Map<String, Object> call = new LinkedHashMap<>();
-            call.put("id", draft.resolvedId());
-            call.put("type", "function");
-            call.put("function", function);
-            calls.add(call);
+            if (callId.equals(draft.id)) {
+                return draft;
+            }
         }
+        return null;
+    }
+
+    private static ToolCallDraft draftFor(int index, StreamRound round) {
+        return round.toolCalls.computeIfAbsent(index, key -> new ToolCallDraft());
+    }
+
+    /** An assistant message item, used to keep intermediate text in the conversation. */
+    private static Map<String, Object> assistantTextItem(String text) {
         Map<String, Object> message = new LinkedHashMap<>();
+        message.put("type", "message");
         message.put("role", "assistant");
-        message.put("content", round.text.isEmpty() ? null : round.text.toString());
-        message.put("tool_calls", calls);
+        message.put("content", List.of(Map.of("type", "output_text", "text", text)));
         return message;
     }
 
+    /** Echoes one tool call back to the model as a {@code function_call} input item. */
+    private static Map<String, Object> functionCallItem(ToolCallDraft draft) {
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("type", "function_call");
+        call.put("call_id", draft.resolvedId());
+        call.put("name", draft.name);
+        call.put("arguments", draft.arguments.isEmpty() ? "{}" : draft.arguments.toString());
+        return call;
+    }
+
     /** Runs one tool, reports it to the UI and appends its result to the conversation. */
-    private void executeToolCall(ToolCallDraft draft, List<Map<String, Object>> messages,
+    private void executeToolCall(ToolCallDraft draft, List<Map<String, Object>> input,
                                  ChatEventListener listener) {
         String id = draft.resolvedId();
         String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
@@ -745,11 +910,12 @@ public class AiClientService {
         resultEvent.put("truncated", content.length() > TOOL_PREVIEW_CHARS);
         listener.onEvent("tool-result", resultEvent);
 
-        Map<String, Object> message = new LinkedHashMap<>();
-        message.put("role", "tool");
-        message.put("tool_call_id", id);
-        message.put("content", content);
-        messages.add(message);
+        // The Responses API answers a function call with a function_call_output item.
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("type", "function_call_output");
+        output.put("call_id", id);
+        output.put("output", content);
+        input.add(output);
     }
 
     @SuppressWarnings("null")
@@ -766,18 +932,16 @@ public class AiClientService {
         return "Unknown tool '" + name + "'. Available tools: " + String.join(", ", known);
     }
 
-    /** Tool definitions in the OpenAI {@code tools[]} format. */
+    /** Tool definitions in the Responses API's flat {@code tools[]} format. */
     private List<Map<String, Object>> toolSchemas() {
         List<Map<String, Object>> tools = new ArrayList<>();
         for (ToolCallback callback : toolCallbacks) {
             var definition = callback.getToolDefinition();
-            Map<String, Object> function = new LinkedHashMap<>();
-            function.put("name", definition.name());
-            function.put("description", definition.description() == null ? "" : definition.description());
-            function.put("parameters", schemaNode(definition.inputSchema()));
             Map<String, Object> tool = new LinkedHashMap<>();
             tool.put("type", "function");
-            tool.put("function", function);
+            tool.put("name", definition.name());
+            tool.put("description", definition.description() == null ? "" : definition.description());
+            tool.put("parameters", schemaNode(definition.inputSchema()));
             tools.add(tool);
         }
         return tools;
@@ -847,7 +1011,7 @@ public class AiClientService {
         boolean receivedAny;
         /** Number of SSE payloads received; used to tell "silent" from "empty". */
         int chunks;
-        /** {@code stop}, {@code length}, {@code tool_calls}, ... of the last chunk. */
+        /** {@code completed}, {@code incomplete}, {@code failed}, ... of the final response. */
         String finishReason = "";
     }
 
@@ -856,6 +1020,12 @@ public class AiClientService {
         String id = "";
         String name = "";
         final StringBuilder arguments = new StringBuilder();
+
+        /** Replaces the accumulated fragments with the complete argument string. */
+        void setArguments(String complete) {
+            arguments.setLength(0);
+            arguments.append(complete);
+        }
 
         String resolvedId() {
             if (id.isBlank()) {
@@ -876,48 +1046,6 @@ public class AiClientService {
     }
 
     // -------------------------------------------------------------------- internals
-
-    private AiSettings apply(AiSettings candidate) {
-        // Build a client once so a broken base URL/api key fails on the settings call
-        // rather than on the first chat; chat requests are built per call.
-        buildChatClient(candidate, true);
-        this.settings = candidate;
-        return candidate;
-    }
-
-    @SuppressWarnings("null")
-    private ChatClient buildChatClient(AiSettings s, boolean withTools) {
-        Endpoint endpoint = resolveEndpoint(s.baseUrl());
-        // Local OpenAI-compatible servers (Ollama, LM Studio, vLLM, WireMock) speak plain
-        // HTTP/1.1. The JDK client otherwise attempts an h2c upgrade, which some servers
-        // answer with RST_STREAM, so pin the blocking client to HTTP/1.1.
-        HttpClient httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-        OpenAiApi api = OpenAiApi.builder()
-            .baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
-            .completionsPath(endpoint.chatPath())
-            .apiKey(s.effectiveApiKey())
-            .restClientBuilder(RestClient.builder().requestFactory(new JdkClientHttpRequestFactory(httpClient)))
-            .build();
-
-        OpenAiChatOptions options = OpenAiChatOptions.builder()
-            .model(s.model())
-            .temperature(s.temperature())
-            .build();
-
-        OpenAiChatModel model = OpenAiChatModel.builder()
-            .openAiApi(api)
-            .defaultOptions(options)
-            .toolCallingManager(DefaultToolCallingManager.builder().build())
-            .retryTemplate(RetryTemplate.builder().build())
-            .observationRegistry(ObservationRegistry.NOOP)
-            .build();
-
-        ChatClient.Builder builder = ChatClient.builder(Objects.requireNonNull(model)).defaultSystem(SYSTEM_PROMPT);
-        if (withTools) {
-            builder.defaultToolCallbacks(toolCallbacks);
-        }
-        return builder.build();
-    }
 
     private String validate(AiSettings s) {
         String endpointProblem = validateEndpoint(s);
@@ -942,8 +1070,9 @@ public class AiClientService {
     }
 
     /**
-     * Split the user-supplied base URL into the endpoint root and the chat completions path.
-     * Accepts "https://host/v1", "https://host/v1/chat/completions" and "https://host".
+     * Split the user-supplied base URL into the endpoint root and the Responses path.
+     * Accepts "https://host/v1", "https://host/v1/responses" and "https://host"; a legacy
+     * "/chat/completions" ending is accepted and mapped to "/responses".
      */
     private static Endpoint resolveEndpoint(String rawBaseUrl) {
         String url = rawBaseUrl == null ? "" : rawBaseUrl.trim();
@@ -951,17 +1080,19 @@ public class AiClientService {
             url = url.substring(0, url.length() - 1);
         }
         String lower = url.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("/chat/completions")) {
-            return new Endpoint(url.substring(0, url.length() - "/chat/completions".length()), "/chat/completions");
+        for (String suffix : new String[] {"/chat/completions", "/responses"}) {
+            if (lower.endsWith(suffix)) {
+                return new Endpoint(url.substring(0, url.length() - suffix.length()), "/responses");
+            }
         }
         if (lower.matches(".*/v\\d+")) {
             // already versioned, e.g. https://openrouter.ai/api/v1
-            return new Endpoint(url, "/chat/completions");
+            return new Endpoint(url, "/responses");
         }
-        return new Endpoint(url, "/v1/chat/completions");
+        return new Endpoint(url, "/v1/responses");
     }
 
-    private record Endpoint(String baseUrl, String chatPath) {
+    private record Endpoint(String baseUrl, String responsesPath) {
     }
     /**
      * Merges a (possibly partial) request onto the current settings. Blank values mean

@@ -1,0 +1,38 @@
+{
+  "name": "OpenAI-compatible responses (non-streaming)",
+  "request": {
+    "method": "POST",
+    "urlPath": "/v1/responses"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "resp-wiremock",
+      "object": "response",
+      "created_at": 1733260800,
+      "status": "completed",
+      "model": "mock-model",
+      "output": [
+        {
+          "type": "message",
+          "id": "msg-wiremock",
+          "role": "assistant",
+          "status": "completed",
+          "content": [
+            { "type": "output_text", "text": "OK", "annotations": [] }
+          ]
+        }
+      ],
+      "usage": {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "total_tokens": 2,
+        "input_tokens_details": { "cached_tokens": 0 },
+        "output_tokens_details": { "reasoning_tokens": 0 }
+      }
+    }
+  }
+}

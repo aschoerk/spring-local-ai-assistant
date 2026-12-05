@@ -159,10 +159,10 @@ Two sources are used, in this order:
   + (completion     × pricing.completion)
 ```
 
-`uncached_prompt` is `prompt_tokens` minus the cache hits. Hits are read from
-`usage.prompt_tokens_details.cached_tokens` (OpenAI, OpenRouter) or
+`uncached_prompt` is `input_tokens` minus the cache hits. Hits are read from
+`usage.input_tokens_details.cached_tokens` (OpenAI, OpenRouter) or
 `usage.prompt_cache_hit_tokens` (DeepSeek); cache writes from
-`prompt_tokens_details.cache_write_tokens`. If the provider publishes no cache price
+`input_tokens_details.cache_write_tokens`. If the provider publishes no cache price
 (`input_cache_read` / `input_cache_write`), hits and writes fall back to the normal
 prompt price — an unknown discount never makes an answer look cheaper than it is.
 
@@ -191,7 +191,7 @@ discounts or BYOK pricing can differ from the published list price.
 |------------|--------------------------------------|---------------------------------------------|
 | `app`      | http://localhost:8080                | The assistant (chat + settings page)        |
 | `searxng`  | http://localhost:8888                | SearXNG with the JSON API enabled           |
-| `wiremock` | http://localhost:9100/v1/models      | Mock OpenAI-compatible provider             |
+| `wiremock` | http://localhost:9100/v1/responses   | Mock OpenAI-compatible provider             |
 
 ```bash
 docker compose up --build

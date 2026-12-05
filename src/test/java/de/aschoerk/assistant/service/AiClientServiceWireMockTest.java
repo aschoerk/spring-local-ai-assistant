@@ -32,46 +32,44 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Unit tests for {@link AiClientService} against WireMock standing in for an
- * OpenAI-compatible provider ({@code /v1/models} and {@code /v1/chat/completions}).
+ * OpenAI-compatible provider ({@code /v1/models} and {@code /v1/responses}).
  */
 @WireMockTest
 class AiClientServiceWireMockTest {
 
-    private static final String CHAT_COMPLETION = """
+    private static final String RESPONSE_JSON = """
         {
-          "id": "chatcmpl-wiremock",
-          "object": "chat.completion",
-          "created": 1733260800,
+          "id": "resp-wiremock",
+          "object": "response",
+          "created_at": 1733260800,
+          "status": "completed",
           "model": "mock-model",
-          "choices": [
-            { "index": 0,
-              "message": { "role": "assistant", "content": "OK" },
-              "finish_reason": "stop" }
+          "output": [
+            { "type": "message", "id": "msg-wiremock", "role": "assistant", "status": "completed",
+              "content": [ { "type": "output_text", "text": "OK", "annotations": [] } ] }
           ],
-          "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+          "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+                     "input_tokens_details": { "cached_tokens": 0 },
+                     "output_tokens_details": { "reasoning_tokens": 0 } }
         }
         """;
 
     /** One complete round: answer "OK", usage 1/1. Used by the blocking {@code chat()} tests. */
     private static final String STREAM_COMPLETE = """
-        data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}
+        data: {"type":"response.output_text.delta","output_index":0,"delta":"OK"}
 
-        data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}
-
-        data: [DONE]
+        data: {"type":"response.completed","response":{"id":"resp-1","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
 
         """;
 
     private static final String STREAM_THINKING_AND_ANSWER = """
-        data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking "}}]}
+        data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"thinking "}
 
-        data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}
+        data: {"type":"response.output_text.delta","output_index":1,"delta":"Hel"}
 
-        data: {"choices":[{"index":0,"delta":{"content":"lo"}}]}
+        data: {"type":"response.output_text.delta","output_index":1,"delta":"lo"}
 
-        data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}
-
-        data: [DONE]
+        data: {"type":"response.completed","response":{"id":"resp-2","status":"completed","usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
 
         """;
 
@@ -153,19 +151,19 @@ class AiClientServiceWireMockTest {
 
     @Test
     void testModelReturnsReply(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(CHAT_COMPLETION)));
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(okJson(RESPONSE_JSON)));
 
         Map<String, Object> result = service(wm, tempDir).testModel(request(wm, "mock-model"));
 
         assertThat(result.get("ok")).as("response: %s", result).isEqualTo(true);
         assertThat(result.get("reply")).isEqualTo("OK");
 
-        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions")));
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses")));
     }
 
     @Test
     void chatUsesTheCurrentlyAppliedProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -184,7 +182,7 @@ class AiClientServiceWireMockTest {
               ]
             }
             """)));
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -206,7 +204,7 @@ class AiClientServiceWireMockTest {
         stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
             { "object": "list", "data": [ { "id": "mock-model" } ] }
             """)));
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -219,7 +217,7 @@ class AiClientServiceWireMockTest {
 
     @Test
     void chatSendsThePreviousTurnsOfTheConversation(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse(STREAM_COMPLETE)));
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
         AiClientService service = service(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
@@ -230,7 +228,7 @@ class AiClientServiceWireMockTest {
 
         assertThat(service.chat(history, "follow up").content()).isEqualTo("OK");
 
-        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
             .withRequestBody(containing("first question"))
             .withRequestBody(containing("first answer"))
             .withRequestBody(containing("follow up")));
@@ -238,7 +236,7 @@ class AiClientServiceWireMockTest {
 
     @Test
     void streamChatForwardsThinkingAndAnswerDeltas(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(aResponse()
             .withHeader("Content-Type", "text/event-stream")
             .withBody(STREAM_THINKING_AND_ANSWER)));
 
@@ -261,33 +259,33 @@ class AiClientServiceWireMockTest {
         assertThat(answer.promptTokens()).isEqualTo(3);
         assertThat(answer.completionTokens()).isEqualTo(2);
 
-        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
             .withRequestBody(containing("\"stream\":true"))
-            .withRequestBody(containing("include_usage")));
+            .withRequestBody(containing("\"store\":false")));
     }
 
     @Test
     void streamChatExecutesToolCallsAndContinues(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        // First round: the model asks for a tool (and may name its arguments in fragments).
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+        // First round: the model announces a function call and sends its arguments.
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(aResponse()
             .withHeader("Content-Type", "text/event-stream")
             .withBody("""
-                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"getSystemInfo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":""}}
 
-                data: [DONE]
+                data: {"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":"{}"}
+
+                data: {"type":"response.completed","response":{"id":"resp-tool","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}]}}
 
                 """)));
-        // Second round (the request now carries the tool result): a plain answer.
-        stubFor(post(urlPathEqualTo("/v1/chat/completions"))
-            .withRequestBody(containing("\"role\":\"tool\""))
+        // Second round (the request now carries the function call output): a plain answer.
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"function_call_output\""))
             .willReturn(aResponse()
                 .withHeader("Content-Type", "text/event-stream")
                 .withBody("""
-                    data: {"choices":[{"index":0,"delta":{"content":"system ok"}}]}
+                    data: {"type":"response.output_text.delta","output_index":0,"delta":"system ok"}
 
-                    data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}
-
-                    data: [DONE]
+                    data: {"type":"response.completed","response":{"id":"resp-tool-2","status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}
 
                     """)));
 
@@ -326,44 +324,44 @@ class AiClientServiceWireMockTest {
             """)));
 
         // Round 1: think, then ask for the system info.
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+        stubFor(post(urlPathEqualTo("/v1/responses")).inScenario("two tool rounds")
             .whenScenarioStateIs(Scenario.STARTED)
             .willSetStateTo("system info done")
             .willReturn(sse("""
-                data: {"choices":[{"index":0,"delta":{"reasoning_content":"First check the machine. "}}]}
+                data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"First check the machine. "}
 
-                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"getSystemInfo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
 
-                data: [DONE]
+                data: {"type":"response.completed","response":{"id":"resp-a","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}]}}
 
                 """)));
 
         // Round 2: think, then ask for a web search (whose arguments arrive in fragments).
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+        stubFor(post(urlPathEqualTo("/v1/responses")).inScenario("two tool rounds")
             .whenScenarioStateIs("system info done")
             .willSetStateTo("web search done")
             .willReturn(sse("""
-                data: {"choices":[{"index":0,"delta":{"reasoning_content":"Now look up the docs. "}}]}
+                data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"Now look up the docs. "}
 
-                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"webSearch","arguments":"{\\"query\\":\\"sp"}}]}}]}
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"webSearch","arguments":""}}
 
-                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ring boot\\"}"}}]},"finish_reason":"tool_calls"}]}
+                data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\\"query\\":\\"sp"}
 
-                data: [DONE]
+                data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"ring boot\\"}"}
+
+                data: {"type":"response.completed","response":{"id":"resp-b","status":"completed"}}
 
                 """)));
 
         // Round 3: the answer.
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).inScenario("two tool rounds")
+        stubFor(post(urlPathEqualTo("/v1/responses")).inScenario("two tool rounds")
             .whenScenarioStateIs("web search done")
             .willReturn(sse("""
-                data: {"choices":[{"index":0,"delta":{"content":"Spring "}}]}
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"Spring "}
 
-                data: {"choices":[{"index":0,"delta":{"content":"Boot rocks."}}]}
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"Boot rocks."}
 
-                data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}
-
-                data: [DONE]
+                data: {"type":"response.completed","response":{"id":"resp-c","status":"completed","usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}
 
                 """)));
 
@@ -402,10 +400,10 @@ class AiClientServiceWireMockTest {
         assertThat(answer.completionTokens()).isEqualTo(5);
 
         // One request per round, and the last round carried both tool results.
-        verify(3, postRequestedFor(urlPathEqualTo("/v1/chat/completions")));
-        verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
-            .withRequestBody(containing("\"tool_call_id\":\"call_1\""))
-            .withRequestBody(containing("\"tool_call_id\":\"call_2\"")));
+        verify(3, postRequestedFor(urlPathEqualTo("/v1/responses")));
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .withRequestBody(containing("\"call_id\":\"call_2\"")));
     }
 
     @Test
@@ -415,12 +413,10 @@ class AiClientServiceWireMockTest {
               "pricing": { "prompt": "0.000003", "completion": "0.000015",
                            "input_cache_read": "0.0000003" } } ] }
             """)));
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
-            data: {"choices":[{"index":0,"delta":{"content":"cached answer"}}]}
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_text.delta","output_index":0,"delta":"cached answer"}
 
-            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1024}}}
-
-            data: [DONE]
+            data: {"type":"response.completed","response":{"id":"resp-cache","status":"completed","usage":{"input_tokens":1200,"output_tokens":40,"total_tokens":1240,"input_tokens_details":{"cached_tokens":1024}}}}
 
             """)));
 
@@ -439,13 +435,11 @@ class AiClientServiceWireMockTest {
     }
 
     @Test
-    void chatUnderstandsDeepSeekCacheCounters(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
-            data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}
+    void chatFallsBackToDeepSeekCacheCounters(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}
 
-            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":100}}
-
-            data: [DONE]
+            data: {"type":"response.completed","response":{"id":"resp-ds","status":"completed","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010,"prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":100}}}
 
             """)));
 
@@ -460,12 +454,10 @@ class AiClientServiceWireMockTest {
 
     @Test
     void chatPrefersTheChargeReportedByTheProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(sse("""
-            data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}
 
-            data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"cost":0.00042}}
-
-            data: [DONE]
+            data: {"type":"response.completed","response":{"id":"resp-cost","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"cost":0.00042}}}
 
             """)));
 

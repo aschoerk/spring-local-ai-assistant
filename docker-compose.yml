@@ -9,6 +9,7 @@
 #   app        localhost:5005                  (JDWP remote debugging)
 #   SearXNG    http://localhost:8888           (JSON API enabled)
 #   WireMock   http://localhost:9100/v1/models (mock model API)
+#              http://localhost:9100/v1/responses (mock answers)
 #
 # Only the SearXNG and WireMock mocks are needed if you run the app from your
 # IDE:  docker compose up searxng wiremock
