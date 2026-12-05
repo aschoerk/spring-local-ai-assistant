@@ -4,8 +4,8 @@
 #
 #   docker compose up --build
 #
-#   app        http://localhost:8080           (chat UI)
-#   app        http://localhost:8080/settings.html
+#   app        http://localhost:4300           (chat UI)
+#   app        http://localhost:4300/settings.html
 #   app        localhost:5005                  (JDWP remote debugging)
 #   SearXNG    http://localhost:8888           (JSON API enabled)
 #   WireMock   http://localhost:9100/v1/models (mock model API)
@@ -23,7 +23,7 @@ services:
       dockerfile: Dockerfile
     image: spring-local-ai-assistant:local
     ports:
-      - "8080:8080"
+      - "4300:4300"
       # JDWP: attach a remote debugger to the app container.
       - "${DEBUG_PORT:-5005}:5005"
     environment:

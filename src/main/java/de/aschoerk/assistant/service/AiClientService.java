@@ -68,6 +68,15 @@ public class AiClientService {
         "The chat UI renders GitHub-flavoured Markdown: use fenced code blocks for commands and, " +
         "if you show tabular data, emit a real GFM table with one row per line and a |---|---| separator row.";
 
+    /**
+     * App identity for OpenRouter. The referer URL is what OpenRouter keys the app by —
+     * it creates the app entry on the first request and fixes its metadata then — and
+     * {@code X-OpenRouter-Title} is the display name. Both are configurable because a
+     * bare localhost referer ends up as an app named after the URL.
+     */
+    private final String attributionTitle;
+    private final String attributionReferer;
+
     private final ObjectMapper mapper = new ObjectMapper();
     private final @NonNull ToolCallback[] toolCallbacks;
     private final Path settingsFile;
@@ -107,6 +116,9 @@ public class AiClientService {
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
         this.testTimeoutSeconds = aiProps.getTestTimeoutSeconds();
         this.streamIdleTimeoutSeconds = aiProps.getStreamIdleTimeoutSeconds();
+        this.attributionTitle = aiProps.getAttributionTitle();
+        this.attributionReferer = aiProps.getAttributionReferer();
+        LOG.info("OpenRouter attribution: title='{}' referer='{}'", attributionTitle, attributionReferer);
 
         AiSettings initial = loadPersisted();
         if (initial == null) {
@@ -259,6 +271,7 @@ public class AiClientService {
         if (candidate.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
         }
+        attributeApp(builder, endpoint.baseUrl());
         String body = builder.build().get().uri("/models")
             .retrieve()
             .bodyToMono(String.class)
@@ -379,6 +392,22 @@ public class AiClientService {
         return baseUrl != null && baseUrl.toLowerCase(Locale.ROOT).contains("openrouter.ai");
     }
 
+    /**
+     * Identifies this client to OpenRouter: {@code HTTP-Referer} creates/selects the app
+     * entry and {@code X-OpenRouter-Title} sets the name shown next to it (apps on
+     * localhost are only tracked when that exact header is sent). {@code X-Title} is
+     * still accepted by OpenRouter under its old name. Other providers reject unknown
+     * headers, so they are only sent to OpenRouter.
+     */
+    private void attributeApp(WebClient.Builder builder, String baseUrl) {
+        if (!isOpenRouter(baseUrl)) {
+            return;
+        }
+        builder.defaultHeader("HTTP-Referer", attributionReferer);
+        builder.defaultHeader("X-OpenRouter-Title", attributionTitle);
+        builder.defaultHeader("X-Title", attributionTitle);
+    }
+
     private String modelFetchHint(WebClientResponseException e) {
         String hint = e.getStatusCode().value() == 401 || e.getStatusCode().value() == 403
             ? "API key rejected — check the key for this provider."
@@ -434,6 +463,7 @@ public class AiClientService {
         if (candidate.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
         }
+        attributeApp(builder, endpoint.baseUrl());
         String raw = builder.build().post()
             .uri(endpoint.responsesPath())
             .contentType(MediaType.APPLICATION_JSON)
@@ -633,6 +663,7 @@ public class AiClientService {
         if (active.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + active.apiKey());
         }
+        attributeApp(builder, endpoint.baseUrl());
 
         try {
             builder.build().post()

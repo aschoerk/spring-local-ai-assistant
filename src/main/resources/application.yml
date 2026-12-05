@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:4300}
 
 spring:
   # Chat history lives in a local file-based H2 database next to the settings
@@ -62,6 +62,11 @@ app:
     # Abort a chat stream that stays silent this long (reasoning models can pause
     # for a while before the first answer token).
     stream-idle-timeout-seconds: ${AI_STREAM_IDLE_TIMEOUT_SECONDS:180}
+    # OpenRouter attribution. The referer URL is the app's identity there and its
+    # metadata is fixed when the first request creates it, so it must not be a URL
+    # that was already used before the title header existed.
+    attribution-title: ${AI_ATTRIBUTION_TITLE:localassi}
+    attribution-referer: ${AI_ATTRIBUTION_REFERER:http://localhost:${SERVER_PORT:4300}}
 
 logging:
   level:

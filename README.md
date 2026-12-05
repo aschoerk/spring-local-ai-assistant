@@ -63,13 +63,13 @@ tuned under `app.search` in `application.yml`.
 mvn spring-boot:run
 ```
 
-Then open http://localhost:8080
+Then open http://localhost:4300
 
 As `llmuser` you can run it directly (no sudo needed).
 
 ## Settings page
 
-Open http://localhost:8080/settings.html (also reachable via **⚙ Settings** in the chat header).
+Open http://localhost:4300/settings.html (also reachable via **⚙ Settings** in the chat header).
 It changes and persists the following without restarting the application:
 
 - **LLM connection** – provider, base URL, API key, model (searchable picker) and temperature,
@@ -89,7 +89,7 @@ defaults for a fresh installation.
 ## Chat history
 
 Every request and answer is stored in a local, file-based H2 database. The sidebar of
-http://localhost:8080 lists the saved chats; opening one replays its messages, and the
+http://localhost:4300 lists the saved chats; opening one replays its messages, and the
 next message is sent together with that history so an old conversation can be
 continued after a restart.
 
@@ -150,6 +150,26 @@ Two sources are used, in this order:
    (`usage.cost`), it is used verbatim — the UI shows it without the `~` prefix.
    OpenRouter returns it when the request sets `usage: {"include": true}`; that flag is
    only sent to `openrouter.ai` endpoints because other APIs reject unknown parameters.
+
+### OpenRouter app attribution
+
+Requests to `openrouter.ai` carry `HTTP-Referer` and `X-OpenRouter-Title` (plus the legacy
+`X-Title`) so usage is attributed to the app instead of an anonymous client.
+
+OpenRouter treats the referer URL as the app's **identity** and creates the app entry on
+the first request, fixing its metadata at that moment — an app first seen as
+`http://localhost:8080` therefore stays an app *named after that URL* even after the title
+header is added. The default referer follows the server port, so moving the app to a new
+port (here `4300`) yields a fresh identity that is named from the title on creation. Use a
+real page as the referer if you want a publicly listed app:
+
+| Variable                 | Default                            | Meaning                                    |
+|--------------------------|------------------------------------|--------------------------------------------|
+| `AI_ATTRIBUTION_TITLE`   | `localassi`                        | App name in the activity list / rankings   |
+| `AI_ATTRIBUTION_REFERER` | `http://localhost:$SERVER_PORT`    | App identity (creates the app entry)       |
+
+The app page is `openrouter.ai/apps?url=<referer>`; renaming an app that already exists
+is only possible through OpenRouter support.
 2. **The published price list**, with prompt caching taken into account:
 
 ```
@@ -189,7 +209,7 @@ discounts or BYOK pricing can differ from the published list price.
 
 | Service    | URL                                  | Purpose                                     |
 |------------|--------------------------------------|---------------------------------------------|
-| `app`      | http://localhost:8080                | The assistant (chat + settings page)        |
+| `app`      | http://localhost:4300                | The assistant (chat + settings page)        |
 | `searxng`  | http://localhost:8888                | SearXNG with the JSON API enabled           |
 | `wiremock` | http://localhost:9100/v1/responses   | Mock OpenAI-compatible provider             |
 

@@ -21,6 +21,7 @@ import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -169,6 +170,42 @@ class AiClientServiceWireMockTest {
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
+    }
+
+    /**
+     * OpenRouter only lists an app under its name when the request carries
+     * {@code HTTP-Referer} plus a title. The host is faked by adding an
+     * {@code openrouter.ai} path segment, which is all the check looks at.
+     */
+    @Test
+    void openRouterRequestsAreAttributedToTheApp(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key", "mock-model", 0.0));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/responses"))
+            .withHeader("HTTP-Referer", equalTo("http://localhost:4300"))
+            .withHeader("X-OpenRouter-Title", equalTo("localassi"))
+            .withHeader("X-Title", equalTo("localassi")));
+    }
+
+    /** Other providers reject unknown headers, so attribution must stay OpenRouter-only. */
+    @Test
+    void otherProvidersGetNoAttributionHeaders(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withoutHeader("HTTP-Referer")
+            .withoutHeader("X-OpenRouter-Title"));
     }
 
     @Test

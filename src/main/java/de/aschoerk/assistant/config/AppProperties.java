@@ -96,6 +96,18 @@ public class AppProperties {
          * can think for a long time before the first answer token, so this is generous.
          */
         private int streamIdleTimeoutSeconds = 180;
+        /**
+         * Name of this app in OpenRouter's activity list and rankings
+         * ({@code X-OpenRouter-Title}).
+         */
+        private String attributionTitle = "localassi";
+        /**
+         * App identity for OpenRouter ({@code HTTP-Referer}). OpenRouter keys the app by
+         * this URL and fixes its metadata when the first request creates it, so a URL
+         * that was already used without a title stays an app named after the URL. Thus
+         * the default follows the server port: a new port is a new, clean app identity.
+         */
+        private String attributionReferer = "http://localhost:4300";
 
         public String getProvider() { return provider; }
         public void setProvider(String provider) { this.provider = provider; }
@@ -115,5 +127,9 @@ public class AppProperties {
         public void setStreamIdleTimeoutSeconds(int streamIdleTimeoutSeconds) {
             this.streamIdleTimeoutSeconds = streamIdleTimeoutSeconds;
         }
+        public String getAttributionTitle() { return attributionTitle; }
+        public void setAttributionTitle(String attributionTitle) { this.attributionTitle = attributionTitle; }
+        public String getAttributionReferer() { return attributionReferer; }
+        public void setAttributionReferer(String attributionReferer) { this.attributionReferer = attributionReferer; }
     }
 }

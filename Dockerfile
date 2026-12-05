@@ -30,5 +30,5 @@ RUN mkdir -p /data/shared \
 
 USER llmuser
 
-EXPOSE 8080
+EXPOSE 4300
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

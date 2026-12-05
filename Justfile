@@ -26,8 +26,8 @@ default:
 docker-up:
     DEBUG_PORT={{debug_port}} {{compose}} up --build --detach
     @echo
-    @echo "chat       http://localhost:8080"
-    @echo "settings   http://localhost:8080/settings.html"
+    @echo "chat       http://localhost:4300"
+    @echo "settings   http://localhost:4300/settings.html"
     @echo "searxng    http://localhost:8888"
     @echo "wiremock   http://localhost:9100/v1/models"
     @echo "debug      localhost:{{debug_port}} (agentlib:jdwp, suspend=n)"
@@ -117,6 +117,7 @@ run-as user=app_user directory=run_dir port=debug_port: build
         AI_MODEL="${AI_MODEL:-anthropic/claude-3.5-sonnet}" \
         AI_TEMPERATURE="${AI_TEMPERATURE:-0.7}" \
         SHELL_ENABLED="${SHELL_ENABLED:-true}" \
+        SERVER_PORT="${SERVER_PORT:-4300}" \
         bash -c "cd '$directory' && exec java $jdwp -jar app.jar"
 
 # Stop the java process running as the given user (for `just run-as`).
