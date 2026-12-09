@@ -25,9 +25,9 @@ public class AppProperties {
     /**
      * Command prefixes that may run <em>without</em> the timeout, e.g. {@code mvn test}.
      * Entries are single command prefixes (command name plus optional parameters), never
-     * complete command lines. They are edited on the settings page and persisted to
-     * {@code tool-settings.json}; the session-only allowlist lives in
-     * {@code ShellApprovalService} and is not persisted.
+     * complete command lines and never carrying a shell operator. They are edited on the
+     * settings page and persisted to {@code tool-settings.json}; the session-only
+     * allowlist lives in {@code ShellApprovalService} and is not persisted.
      */
     private List<String> shellAllowlist = new ArrayList<>();
 

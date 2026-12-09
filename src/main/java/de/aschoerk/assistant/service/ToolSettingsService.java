@@ -186,8 +186,7 @@ public class ToolSettingsService {
             for (String entry : s.shellAllowlist()) {
                 if (ShellCommand.normalizePrefix(entry) == null) {
                     return "Allowlist entry '" + entry + "' is not a single command part "
-                        + "(one command, optionally ending with |, ||, && or ; — no $(...), "
-                        + "backticks or redirections).";
+                        + "(one command, no $(...), backticks, redirections or shell operators).";
                 }
             }
         }
@@ -221,12 +220,13 @@ public class ToolSettingsService {
         }
         try {
             JsonNode root = mapper.readTree(Files.readString(settingsFile));
+            List<String> rawAllowlist = rawAllowlist(root.path("shellAllowlist"));
             ToolSettings loaded = new ToolSettings(
                 firstNonBlank(root.path("allowedBasePath").asText(""), defaults.allowedBasePath()),
                 root.path("shellEnabled").asBoolean(defaults.shellEnabled()),
                 root.path("shellTimeoutSeconds").asInt(defaults.shellTimeoutSeconds()),
                 root.path("shellMaxOutputChars").asInt(defaults.shellMaxOutputChars()),
-                readAllowlist(root.path("shellAllowlist"), defaults.shellAllowlist()),
+                normalizeAllowlist(rawAllowlist),
                 root.path("searchBaseUrl").asText(defaults.searchBaseUrl()),
                 root.path("searchMaxResults").asInt(defaults.searchMaxResults()),
                 firstNonBlank(root.path("searchLanguage").asText(""), defaults.searchLanguage()),
@@ -240,6 +240,13 @@ public class ToolSettingsService {
                 root.path("fetchDenylist").asText(defaults.fetchDenylist()));
             apply(loaded);
             LOG.info("Loaded persisted tool settings from {}", settingsFile);
+            // Older versions stored the operator that follows a command part in the
+            // allowlist entry ("git status &&"). Entries are now operator-free, so rewrite
+            // the file once when the normalisation changed something.
+            if (!rawAllowlist.equals(loaded.shellAllowlist())) {
+                persist(loaded);
+                LOG.info("Migrated shell allowlist to operator-free prefixes: {}", loaded.shellAllowlist());
+            }
         } catch (Exception e) {
             LOG.warn("Could not read persisted tool settings from {}: {}", settingsFile, e.toString());
         }
@@ -307,11 +314,19 @@ public class ToolSettingsService {
         if (node == null || !node.isArray()) {
             return defaults;
         }
+        return normalizeAllowlist(rawAllowlist(node));
+    }
+
+    /** The persisted allowlist entries exactly as written, without normalisation. */
+    private static List<String> rawAllowlist(JsonNode node) {
+        if (node == null || !node.isArray()) {
+            return List.of();
+        }
         List<String> entries = new ArrayList<>();
         for (JsonNode entry : node) {
             entries.add(entry.asText(""));
         }
-        return normalizeAllowlist(entries);
+        return entries;
     }
 
     private static String firstNonBlank(String... values) {

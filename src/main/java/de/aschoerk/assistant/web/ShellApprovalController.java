@@ -72,16 +72,16 @@ public class ShellApprovalController {
             String normalized = toolSettings.addPersistentAllowlist(prefix);
             if (normalized == null) {
                 return ResponseEntity.badRequest().body(Map.of("error",
-                    "A prefix must be one command part (name plus optional parameters), "
-                        + "optionally ending with |, ||, && or ; — no $(...), backticks or redirections."));
+                    "A prefix must be one command part (name plus optional parameters) — "
+                        + "no $(...), backticks, redirections or shell operators."));
             }
             return ResponseEntity.ok(allowlist());
         }
         String normalized = approvals.allowForSession(prefix);
         if (normalized == null) {
             return ResponseEntity.badRequest().body(Map.of("error",
-                "A prefix must be one command part (name plus optional parameters), "
-                    + "optionally ending with |, ||, && or ; — no $(...), backticks or redirections."));
+                "A prefix must be one command part (name plus optional parameters) — "
+                    + "no $(...), backticks, redirections or shell operators."));
         }
         return ResponseEntity.ok(allowlist());
     }

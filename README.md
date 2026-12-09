@@ -104,8 +104,8 @@ Configure it under `app.fetch` (`FETCH_ENABLED`, `FETCH_TIMEOUT_SECONDS`,
 A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
 for a build or a test run, so the shell tool asks before it runs a command unbounded:
 the chat UI shows the command and up to ten allowlist prefixes it could add for the part
-being approved (from the bare command name up to the whole part, each ending with the
-part's operator; the suggested one preselected), and offers
+being approved (from the bare command name up to the whole part; the suggested one
+preselected), and offers
 
 - **Allow once** – this command runs without a timeout, nothing is remembered,
 - **Allow for this session** – the selected prefix is remembered until the app restarts,
@@ -118,14 +118,14 @@ with the normal timeout, so an unattended assistant never blocks forever. A bloc
 `POST /api/chat` call has no UI to ask, so it always uses the normal timeout.
 
 Allowlist entries are **single command parts** — a command name plus optional
-parameters such as `mvn test` or `git status`, optionally followed by the operator that
-ends the part (`|`, `||`, `&&` or `;`). A pipeline or chain is approved **part by part**:
-every part that is not allowlisted is asked about separately, and the command runs
-unbounded only when all parts are allowed. Matching is token based, so `git status`
-allows `git status --short` but not `git statusx`; the trailing operator must match
-exactly, so `git status` does not cover the first part of `git status && rm -rf /`
-(that needs `git status &&`). Entries containing `$(...)`, backticks or redirections
-are rejected, because such a part cannot be matched safely by a prefix.
+parameters such as `mvn test` or `git status`. A pipeline or chain is approved **part by
+part**: every part that is not allowlisted is asked about separately, and the command
+runs unbounded only when all parts are allowed. Matching is token based, so `git status`
+allows `git status --short` but not `git statusx`. Because each part is matched on its
+own, an entry never carries the operator that follows its part: `git status` covers the
+first part of `git status && rm -rf /`, and the `rm -rf /` part is still asked about
+separately. Entries containing `$(...)`, backticks or redirections are rejected, because
+such a part cannot be matched safely by a prefix.
 
 | Variable                          | Default | Meaning                                                        |
 |-----------------------------------|---------|----------------------------------------------------------------|

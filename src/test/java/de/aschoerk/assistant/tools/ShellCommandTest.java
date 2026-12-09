@@ -42,13 +42,14 @@ class ShellCommandTest {
         assertThat(ShellCommand.matches("git status", "git status")).isTrue();
         assertThat(ShellCommand.matches("git statusx", "git status")).isFalse();
         assertThat(ShellCommand.matches("git", "git status")).isFalse();
-        // A prefix without an operator does not cover a part that is followed by one.
-        assertThat(ShellCommand.matches("git status; rm -rf /", "git status")).isFalse();
-        assertThat(ShellCommand.matches("git status; rm -rf /", "git status ;")).isTrue();
+        // A prefix covers one part regardless of the operator that follows it; the next
+        // part is matched (and asked about) on its own.
+        assertThat(ShellCommand.matches("git status; rm -rf /", "git status")).isTrue();
+        assertThat(ShellCommand.matches("git status; rm -rf /", "rm -rf /")).isTrue();
         // Any part of a pipeline may match.
         assertThat(ShellCommand.matches("cat foo | grep bar", "grep bar")).isTrue();
-        assertThat(ShellCommand.matches("cat foo | grep bar", "cat foo |")).isTrue();
-        assertThat(ShellCommand.matches("cat foo | grep bar", "cat foo")).isFalse();
+        assertThat(ShellCommand.matches("cat foo | grep bar", "cat foo")).isTrue();
+        assertThat(ShellCommand.matches("cat foo | grep bar", "cat")).isTrue();
     }
 
     @Test
@@ -77,11 +78,11 @@ class ShellCommandTest {
         assertThat(ShellCommand.suggestPrefix("mvn test -DskipTests")).isEqualTo("mvn test");
         assertThat(ShellCommand.suggestPrefix("git status --short")).isEqualTo("git status");
         assertThat(ShellCommand.suggestPrefix("ls")).isEqualTo("ls");
-        // The suggested prefix of a part ends with the part's operator.
+        // The suggested prefix of a part never carries the part's operator.
         assertThat(ShellCommand.suggestPrefix("cat foo | grep bar"))
-            .isEqualTo("cat foo |");
+            .isEqualTo("cat foo");
         assertThat(ShellCommand.suggestPrefix("mvn test && echo ok"))
-            .isEqualTo("mvn test &&");
+            .isEqualTo("mvn test");
         assertThat(ShellCommand.suggestPrefix("echo $(id)")).isNull();
     }
 
@@ -93,9 +94,9 @@ class ShellCommandTest {
         assertThat(ShellCommand.prefixCandidates("echo $(id)")).isEmpty();
         assertThat(ShellCommand.prefixCandidates(null)).isEmpty();
 
-        // Every part contributes candidates, each ending with its operator.
+        // Every part contributes candidates, none carrying the operator.
         assertThat(ShellCommand.prefixCandidates("cat foo | grep bar"))
-            .containsExactly("cat |", "cat foo |", "grep", "grep bar");
+            .containsExactly("cat", "cat foo", "grep", "grep bar");
 
         // At most MAX_PREFIX_CANDIDATES entries, starting with the bare command name.
         String longCommand = "cmd a b c d e f g h i j k l";
@@ -109,9 +110,11 @@ class ShellCommandTest {
     void normalisesPrefixesAndRejectsChainedCommands() {
         assertThat(ShellCommand.normalizePrefix("  mvn   test ")).isEqualTo("mvn test");
         assertThat(ShellCommand.normalizePrefix("echo 'a b'")).isEqualTo("echo 'a b'");
-        // One part plus its operator is a valid entry; two parts are not.
-        assertThat(ShellCommand.normalizePrefix("cat foo |")).isEqualTo("cat foo |");
-        assertThat(ShellCommand.normalizePrefix("mvn test &&")).isEqualTo("mvn test &&");
+        // A trailing operator is dropped, so legacy entries keep working.
+        assertThat(ShellCommand.normalizePrefix("cat foo |")).isEqualTo("cat foo");
+        assertThat(ShellCommand.normalizePrefix("mvn test &&")).isEqualTo("mvn test");
+        assertThat(ShellCommand.normalizePrefix("git show ;")).isEqualTo("git show");
+        // Two parts are not a valid entry.
         assertThat(ShellCommand.normalizePrefix("a && b")).isNull();
         assertThat(ShellCommand.normalizePrefix("   ")).isNull();
         assertThat(ShellCommand.normalizePrefix(null)).isNull();

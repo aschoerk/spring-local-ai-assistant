@@ -30,9 +30,9 @@ import java.util.concurrent.TimeoutException;
  * so an unattended assistant never blocks forever.</p>
  *
  * <p>Allowlist entries are single command prefixes (command name plus optional
- * parameters, optionally followed by the operator that ends the part), never complete
- * command lines; see {@link ShellCommand}. A pipeline or chain is approved part by
- * part: every part that is not allowlisted is asked about separately.</p>
+ * parameters), never complete command lines; see {@link ShellCommand}. A pipeline or
+ * chain is approved part by part: every part that is not allowlisted is asked about
+ * separately, so an entry never carries the operator that follows its part.</p>
  */
 @Service
 public class ShellApprovalService {

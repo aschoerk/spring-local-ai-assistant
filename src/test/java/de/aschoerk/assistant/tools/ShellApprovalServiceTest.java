@@ -177,15 +177,15 @@ class ShellApprovalServiceTest {
 
         assertThat(service.requestApproval("cat foo | grep bar", listener))
             .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
-        // One question per part, each with its own operator-terminated prefix.
+        // One question per part, each with its own operator-free prefix.
         assertThat(listener.events).hasSize(2);
         assertThat(listener.events.get(0)).containsEntry("segment", "cat foo")
             .containsEntry("separator", "|")
-            .containsEntry("prefix", "cat foo |");
+            .containsEntry("prefix", "cat foo");
         assertThat(listener.events.get(1)).containsEntry("segment", "grep bar")
             .containsEntry("separator", "")
             .containsEntry("prefix", "grep bar");
-        assertThat(service.sessionAllowlist()).containsExactly("cat foo |", "grep bar");
+        assertThat(service.sessionAllowlist()).containsExactly("cat foo", "grep bar");
         // Both parts are now allowlisted, so the same pipeline runs without asking.
         assertThat(service.requestApproval("cat foo | grep bar", null))
             .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
@@ -206,7 +206,7 @@ class ShellApprovalServiceTest {
     @Test
     void anAllowlistedPartIsNotAskedAgain() {
         AppProperties props = props();
-        props.setShellAllowlist(List.of("mvn test &&"));
+        props.setShellAllowlist(List.of("mvn test"));
         ShellApprovalService service = new ShellApprovalService(props, null);
         AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
 
