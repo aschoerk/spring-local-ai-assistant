@@ -23,6 +23,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
@@ -206,6 +207,54 @@ class AiClientServiceWireMockTest {
         verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
             .withoutHeader("HTTP-Referer")
             .withoutHeader("X-OpenRouter-Title"));
+    }
+
+    /**
+     * A disabled tool must not be advertised: it is left out of {@code tools[]} and out of
+     * the system prompt, so the model cannot try to use it.
+     */
+    @Test
+    void disabledToolsAreNotOfferedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        AppProperties props = new AppProperties();
+        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
+        props.getAi().setTestTimeoutSeconds(5);
+        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
+        props.getAi().setApiKey("dummy-key");
+        props.getAi().setModel("mock-model");
+        props.setAllowedBasePath(tempDir.toString());
+        // Shell off, web search off (empty SearXNG URL).
+        props.setShellEnabled(false);
+        props.getSearch().setBaseUrl("");
+
+        AiClientService service = new AiClientService(props, new WebSearchTools(props),
+            new SystemTools(), new FileTools(props), new ShellTools(props));
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"listFiles\""))
+            .withRequestBody(notMatching(".*\"name\":\"runShellCommand\".*"))
+            .withRequestBody(notMatching(".*\"name\":\"webSearch\".*"))
+            .withRequestBody(notMatching(".*shell tool.*"))
+            .withRequestBody(notMatching(".*search the web.*")));
+    }
+
+    /** With the shell enabled the tool is offered again — the filter is not a one-way switch. */
+    @Test
+    void enabledShellToolIsOfferedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"runShellCommand\""))
+            .withRequestBody(containing("\"name\":\"webSearch\"")));
     }
 
     @Test
@@ -411,6 +460,12 @@ class AiClientServiceWireMockTest {
             switch (type) {
                 case "thinking", "delta" -> events.add(type + ":" + data.get("text"));
                 case "tool-call", "tool-result" -> events.add(type + ":" + data.get("name"));
+                // The exact provider payload is reported for the browser-side log.
+                case "request" -> { }
+                // HTTP status/headers of the provider's answer, also for the log.
+                case "response-meta" -> { }
+                // The raw provider stream, also for the log.
+                case "response-raw" -> { }
                 default -> events.add(type);
             }
             if ("tool-result".equals(type)) {
@@ -443,9 +498,45 @@ class AiClientServiceWireMockTest {
             .withRequestBody(containing("\"call_id\":\"call_2\"")));
     }
 
+    /**
+     * A model that never stops calling tools must not fail the whole answer: after the
+     * round limit the tools are withheld and one final round asks for a summary.
+     */
     @Test
-    void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+    void streamChatAsksForASummaryWhenTheToolRoundLimitIsReached(WireMockRuntimeInfo wm,
+                                                                 @TempDir Path tempDir) {
+        // Every round with tools: the model asks for the system info again.
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"tools\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_loop","call_id":"call_loop","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-loop","status":"completed"}}
+
+                """)));
+        // The final round has no tools and carries the "stop using tools" instruction.
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("Stop using tools"))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"summary"}
+
+                data: {"type":"response.completed","response":{"id":"resp-final","status":"completed","usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}
+
+                """)));
+
+        AiClientService service = service(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.streamChat(List.of(), "loop forever", (type, data) -> { });
+
+        assertThat(answer.content()).isEqualTo("summary");
+        assertThat(answer.promptTokens()).isEqualTo(5);
+        // 12 tool rounds plus the final summary round.
+        verify(13, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    @Test
+    void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
             { "object": "list", "data": [ { "id": "mock-model", "object": "model",
               "pricing": { "prompt": "0.000003", "completion": "0.000015",
                            "input_cache_read": "0.0000003" } } ] }

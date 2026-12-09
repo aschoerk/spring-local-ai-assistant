@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -56,17 +57,22 @@ public class AiClientService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AiClientService.class);
 
-    private static final String SYSTEM_PROMPT =
+    private static final String SYSTEM_PROMPT_BASE =
         "You are a helpful local assistant running on the user's machine as a non-privileged user. " +
-        "You can search the web when needed, inspect the system, work with files under the allowed base directory, " +
-        "and run shell commands with the shell tool. Prefer the dedicated file/system tools for simple operations " +
-        "and use the shell only when it is the right tool (git, process inspection, scripts, text processing). " +
-        "Shell commands run non-interactively and are killed after a timeout, so pass flags like -y or --no-pager " +
-        "and avoid commands that wait for input. Privileged commands (sudo, su, doas, pkexec) are not allowed; " +
-        "if a task needs root, explain what the user should run. " +
+        "You can inspect the system and work with files under the allowed base directory. " +
         "Be concise and practical. When using tools, summarize the results clearly. " +
         "The chat UI renders GitHub-flavoured Markdown: use fenced code blocks for commands and, " +
         "if you show tabular data, emit a real GFM table with one row per line and a |---|---| separator row.";
+
+    private static final String SYSTEM_PROMPT_SEARCH =
+        " You can search the web when needed; cite the URLs you used.";
+
+    private static final String SYSTEM_PROMPT_SHELL =
+        " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
+        "simple operations and use the shell only when it is the right tool (git, process inspection, " +
+        "scripts, text processing). Shell commands run non-interactively and are killed after a timeout, " +
+        "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
+        "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
 
     /**
      * App identity for OpenRouter. The referer URL is what OpenRouter keys the app by —
@@ -79,6 +85,8 @@ public class AiClientService {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final @NonNull ToolCallback[] toolCallbacks;
+    /** Live tool settings; read on every request so a settings change applies immediately. */
+    private final AppProperties props;
     private final Path settingsFile;
     private final int testTimeoutSeconds;
     private final int streamIdleTimeoutSeconds;
@@ -91,6 +99,9 @@ public class AiClientService {
 
     /** Tool output shown in the UI; the model always receives the full result. */
     private static final int TOOL_PREVIEW_CHARS = 4000;
+
+    /** Raw provider stream kept for the browser log; longer answers are truncated. */
+    private static final int RAW_RESPONSE_LIMIT = 200_000;
 
     private volatile AiSettings settings;
 
@@ -111,6 +122,7 @@ public class AiClientService {
         for (int i = 0; i < found.length; i++) {
             this.toolCallbacks[i] = new LoggingToolCallback(found[i]);
         }
+        this.props = props;
 
         AppProperties.Ai aiProps = props.getAi();
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
@@ -408,6 +420,52 @@ public class AiClientService {
         builder.defaultHeader("X-Title", attributionTitle);
     }
 
+    /**
+     * The request headers as they are sent, for the browser-side communication log.
+     * Credentials are masked: the log is stored in the browser and must never contain
+     * the API key in clear text.
+     */
+    private Map<String, String> redactedHeaders(AiSettings active, String baseUrl) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
+        headers.put(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE);
+        if (active.hasApiKey()) {
+            headers.put(HttpHeaders.AUTHORIZATION, "Bearer " + maskSecret(active.apiKey()));
+        }
+        if (isOpenRouter(baseUrl)) {
+            headers.put("HTTP-Referer", attributionReferer);
+            headers.put("X-OpenRouter-Title", attributionTitle);
+            headers.put("X-Title", attributionTitle);
+        }
+        return headers;
+    }
+
+    /** Response headers worth keeping; hop-by-hop and cookie headers are dropped. */
+    private static Map<String, String> responseHeaders(HttpHeaders headers) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String name : new String[] {"content-type", "x-request-id", "x-ratelimit-limit",
+            "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after", "cache-control",
+            "openrouter-processing-time", "openrouter-version", "server", "date"}) {
+            String value = headers.getFirst(name);
+            if (value != null && !value.isBlank()) {
+                out.put(name, value);
+            }
+        }
+        return out;
+    }
+
+    /** "sk-or-v1-…c0ffee" — enough to identify a key, not enough to use it. */
+    private static String maskSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            return "";
+        }
+        String trimmed = secret.strip();
+        if (trimmed.length() <= 12) {
+            return "***";
+        }
+        return trimmed.substring(0, 6) + "…" + trimmed.substring(trimmed.length() - 4);
+    }
+
     private String modelFetchHint(WebClientResponseException e) {
         String hint = e.getStatusCode().value() == 401 || e.getStatusCode().value() == 403
             ? "API key rejected — check the key for this provider."
@@ -572,11 +630,12 @@ public class AiClientService {
         List<Map<String, Object>> tools = toolSchemas();
         StringBuilder answer = new StringBuilder();
         UsageTotals totals = new UsageTotals();
+        boolean toolLimitReached = true;
 
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
             StreamRound round = new StreamRound();
             long roundStart = System.nanoTime();
-            postStreamingRound(endpoint, active, input, tools, round, events);
+            postStreamingRound(endpoint, active, input, tools, round, events, step);
             LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
                     + "{} tool call(s) ({} ms)",
                 step + 1, round.chunks, round.finishReason, round.text.length(),
@@ -586,6 +645,7 @@ public class AiClientService {
             answer.append(round.text);
 
             if (round.toolCalls.isEmpty()) {
+                toolLimitReached = false;
                 break;
             }
             if (!round.text.isEmpty()) {
@@ -599,12 +659,28 @@ public class AiClientService {
             }
         }
 
+        if (toolLimitReached) {
+            // The model kept asking for tools until the round limit. Withhold the tools
+            // and ask once more so it has to summarize what it found instead of failing.
+            LOG.info("Tool round limit ({}) reached, asking for a final answer without tools",
+                MAX_STREAM_STEPS);
+            input.add(Map.of("role", "user", "content",
+                "Stop using tools. Summarize what you found and answer the question now."));
+            StreamRound finalRound = new StreamRound();
+            postStreamingRound(endpoint, active, input, List.of(), finalRound, events, MAX_STREAM_STEPS);
+            totals.add(finalRound);
+            answer.append(finalRound.text);
+        }
+
         if (answer.isEmpty()) {
             // Reasoning models can spend the whole output budget on their chain of thought.
             // An empty bubble would look like a hang, so say what happened instead.
-            throw new IllegalStateException("The model finished without any answer text "
-                + "(reasoning only). It probably hit its output token limit — "
-                + "try a shorter request or a different model.");
+            throw new IllegalStateException(toolLimitReached
+                ? "The model kept calling tools for " + MAX_STREAM_STEPS + " rounds and never "
+                    + "produced an answer, even after being asked to summarize. Try a more "
+                    + "specific request or a different model."
+                : "The model finished without any answer text (reasoning only). It probably "
+                    + "hit its output token limit — try a shorter request or a different model.");
         }
 
         CostEstimate cost = estimateCost(active, totals);
@@ -639,10 +715,10 @@ public class AiClientService {
     private void postStreamingRound(Endpoint endpoint, AiSettings active,
                                     List<Map<String, Object>> input,
                                     List<Map<String, Object>> tools,
-                                    StreamRound round, ChatEventListener listener) {
+                                    StreamRound round, ChatEventListener listener, int step) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", active.model());
-        body.put("instructions", SYSTEM_PROMPT);
+        body.put("instructions", systemPrompt());
         body.put("input", input);
         body.put("stream", true);
         // Nothing is kept provider-side: every round carries the whole conversation, so no
@@ -659,30 +735,64 @@ public class AiClientService {
             body.put("tool_choice", "auto");
         }
 
+        // The exact request is reported to the UI so the browser-side communication log
+        // can show what was really sent (URL, headers, system prompt, history, tools).
+        Map<String, Object> requestEvent = new LinkedHashMap<>();
+        requestEvent.put("round", step + 1);
+        requestEvent.put("method", "POST");
+        requestEvent.put("url", endpoint.baseUrl() + endpoint.responsesPath());
+        requestEvent.put("headers", redactedHeaders(active, endpoint.baseUrl()));
+        requestEvent.put("body", body);
+        listener.onEvent("request", requestEvent);
+
         WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()));
         if (active.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + active.apiKey());
         }
         attributeApp(builder, endpoint.baseUrl());
 
+        // The raw SSE payload of this round, reported to the log so the provider's actual
+        // answer can be inspected (not just the text this client assembled from it).
+        StringBuilder raw = new StringBuilder();
+
         try {
+            // exchangeToFlux keeps the response status and headers, which are reported to
+            // the log as well; bodyToFlux would drop them.
             builder.build().post()
                 .uri(endpoint.responsesPath())
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .bodyValue(body)
-                .retrieve()
-                .onStatus(HttpStatusCode::isError, response -> response.bodyToMono(String.class)
-                    .defaultIfEmpty("")
-                    .map(text -> new IllegalStateException(
-                        "Provider answered HTTP " + response.statusCode().value() + ": " + abbreviate(text))))
-                .bodyToFlux(String.class)
+                .exchangeToFlux(response -> {
+                    if (response.statusCode().isError()) {
+                        return response.bodyToMono(String.class)
+                            .defaultIfEmpty("")
+                            .flatMapMany(text -> Flux.error(new IllegalStateException(
+                                "Provider answered HTTP " + response.statusCode().value()
+                                    + ": " + abbreviate(text))));
+                    }
+                    if (!round.responseReported) {
+                        round.responseReported = true;
+                        Map<String, Object> responseEvent = new LinkedHashMap<>();
+                        responseEvent.put("round", step + 1);
+                        responseEvent.put("status", response.statusCode().value());
+                        responseEvent.put("headers", responseHeaders(response.headers().asHttpHeaders()));
+                        listener.onEvent("response-meta", responseEvent);
+                    }
+                    return response.bodyToFlux(String.class);
+                })
                 // Idle timeout, not a total one: it restarts with every chunk. Without it a
                 // provider that stops sending makes the chat spin forever with no feedback.
                 .timeout(Duration.ofSeconds(streamIdleTimeoutSeconds))
                 .toIterable()
-                .forEach(chunk -> consumeStreamChunk(chunk, round, listener));
+                .forEach(chunk -> {
+                    if (raw.length() < RAW_RESPONSE_LIMIT) {
+                        raw.append(chunk).append('\n');
+                    }
+                    consumeStreamChunk(chunk, round, listener);
+                });
         } catch (RuntimeException e) {
+            reportRawResponse(step, raw, listener);
             if (hasCause(e, TimeoutException.class)) {
                 throw new IllegalStateException("The provider at " + active.baseUrl()
                     + " sent no data for " + streamIdleTimeoutSeconds + " s, so the request was "
@@ -693,10 +803,24 @@ public class AiClientService {
                 "Streaming request to " + active.baseUrl() + " failed: " + rootMessage(e), e);
         }
 
+        reportRawResponse(step, raw, listener);
+
         if (!round.receivedAny) {
             throw new IllegalStateException("Provider at " + active.baseUrl()
                 + " sent no streaming data — does it support the Responses API with \"stream\": true?");
         }
+    }
+
+    /** Reports the raw SSE text of one round to the log (truncated for very long answers). */
+    private static void reportRawResponse(int step, StringBuilder raw, ChatEventListener listener) {
+        if (raw.isEmpty()) {
+            return;
+        }
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("round", step + 1);
+        event.put("text", raw.toString());
+        event.put("truncated", raw.length() >= RAW_RESPONSE_LIMIT);
+        listener.onEvent("response-raw", event);
     }
 
     /**
@@ -968,6 +1092,9 @@ public class AiClientService {
         List<Map<String, Object>> tools = new ArrayList<>();
         for (ToolCallback callback : toolCallbacks) {
             var definition = callback.getToolDefinition();
+            if (!isToolEnabled(definition.name())) {
+                continue;
+            }
             Map<String, Object> tool = new LinkedHashMap<>();
             tool.put("type", "function");
             tool.put("name", definition.name());
@@ -976,6 +1103,37 @@ public class AiClientService {
             tools.add(tool);
         }
         return tools;
+    }
+
+    /**
+     * Whether a tool is offered to the model at all. A disabled tool is not just refused
+     * when called — it is left out of {@code tools[]}, so the model does not see it and
+     * cannot waste a round trying to use it.
+     */
+    private boolean isToolEnabled(String name) {
+        return switch (name) {
+            case "runShellCommand" -> props.isShellEnabled();
+            case "webSearch" -> {
+                String baseUrl = props.getSearch().getBaseUrl();
+                yield baseUrl != null && !baseUrl.isBlank();
+            }
+            default -> true;
+        };
+    }
+
+    /**
+     * The system prompt only mentions the capabilities that are actually available, so a
+     * disabled shell or web search is not advertised to the model.
+     */
+    private String systemPrompt() {
+        StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
+        if (isToolEnabled("webSearch")) {
+            prompt.append(SYSTEM_PROMPT_SEARCH);
+        }
+        if (isToolEnabled("runShellCommand")) {
+            prompt.append(SYSTEM_PROMPT_SHELL);
+        }
+        return prompt.toString();
     }
 
     private Object schemaNode(String schema) {
@@ -1044,6 +1202,8 @@ public class AiClientService {
         int chunks;
         /** {@code completed}, {@code incomplete}, {@code failed}, ... of the final response. */
         String finishReason = "";
+        /** Whether the HTTP status/headers of this round were already reported. */
+        boolean responseReported;
     }
 
     /** A tool call whose name/arguments may arrive split over several chunks. */

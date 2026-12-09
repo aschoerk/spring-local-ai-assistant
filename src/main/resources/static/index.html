@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="/llm-log-db.js?v=2"></script>
   <style>
     [x-cloak] { display: none !important; }
 
@@ -98,8 +99,12 @@
         <h1 class="text-3xl font-bold text-gray-800">Local AI Assistant</h1>
         <p class="text-sm text-gray-600 mt-1">System tools · Restricted file access · Shell access · Runs as llmuser</p>
       </div>
-      <a href="/settings.html"
-         class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      <div class="flex items-center gap-2">
+        <a href="/llm-log.html"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📜 LLM log</a>
+        <a href="/settings.html"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      </div>
     </div>
 
     <!-- LLM settings -->
@@ -746,6 +751,7 @@
           this.input = '';
           this.messages.push({
             id: this.nextId++, dbId: null, role: 'assistant', content: '', thinking: '', tools: [],
+            requests: [], responseMeta: null, rawResponses: [],
             streaming: true, done: false, edited: false, model: null, promptTokens: null,
             completionTokens: null, cacheReadTokens: null, costUsd: null, costSource: null
           });
@@ -756,11 +762,31 @@
           this.abortController = new AbortController();
           this.scrollToBottom();
 
+          // Everything sent to and received from the model is logged in IndexedDB so it
+          // can be inspected on /llm-log.html. Logging must never break the chat.
+          const logEntry = {
+            ts: Date.now(),
+            status: 'running',
+            durationMs: null,
+            conversationId: this.activeConversationId,
+            model: this.form.model || this.settings.model || null,
+            provider: this.form.provider || this.settings.provider || null,
+            baseUrl: this.form.baseUrl || this.settings.baseUrl || null,
+            temperature: this.form.temperature,
+            request: { message: text, conversationId: this.activeConversationId },
+            response: { content: '', thinking: '', tools: [], usage: null, error: null }
+          };
+          const logStart = Date.now();
+
           try {
             const body = { message: text };
             if (this.activeConversationId) {
               body.conversationId = this.activeConversationId;
             }
+            logEntry.request = Object.assign({}, body);
+            logEntry.request.method = 'POST';
+            logEntry.request.url = '/api/chat/stream';
+            logEntry.request.headers = { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' };
             const res = await fetch('/api/chat/stream', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
@@ -796,22 +822,61 @@
               msg.content += (msg.content ? '\n\n' : '')
                 + '**Error:** the connection ended before the answer was complete. ' +
                 'The full answer (if the model finished) is stored in this chat — reopen it to see it.';
+              logEntry.status = 'error';
+              logEntry.response.error = 'stream ended before completion';
             }
           } catch (e) {
             if (e.name === 'AbortError') {
               if (!msg.content) msg.content = '_(stopped)_';
+              logEntry.status = 'aborted';
             } else {
               msg.content += (msg.content ? '\n\n' : '')
                 + '**Error:** connection lost (' + e.message + '). ' +
                 'The answer received so far is kept and is stored in this chat.';
+              logEntry.status = 'error';
+              logEntry.response.error = e.message;
             }
           } finally {
             msg.streaming = false;
             this.streaming = false;
             this.abortController = null;
             this.scrollToBottom();
+            this.saveLogEntry(logEntry, msg, logStart);
             await this.loadConversations();
           }
+        },
+
+        /** Persists one request/response pair in the browser's IndexedDB log. */
+        saveLogEntry(entry, msg, startedAt) {
+          if (!window.LlmLog) return;
+          entry.durationMs = Date.now() - startedAt;
+          if (msg.error) {
+            entry.status = 'error';
+            entry.response.error = msg.error;
+          } else if (entry.status === 'running') {
+            entry.status = 'ok';
+          }
+          entry.conversationId = entry.conversationId || this.activeConversationId;
+          entry.response.content = msg.content || '';
+          entry.response.thinking = msg.thinking || '';
+          entry.response.tools = (msg.tools || []).map(t => ({
+            name: t.name, arguments: t.arguments, ok: t.ok, result: t.result,
+            durationMs: t.durationMs
+          }));
+          entry.response.usage = {
+            model: msg.model,
+            promptTokens: msg.promptTokens,
+            completionTokens: msg.completionTokens,
+            cacheReadTokens: msg.cacheReadTokens,
+            costUsd: msg.costUsd,
+            costSource: msg.costSource
+          };
+          // The provider payloads the server reported (one per model round).
+          entry.request.rounds = msg.requests || [];
+          entry.response.raw = msg.rawResponses || [];
+          entry.response.status = msg.responseMeta ? msg.responseMeta.status : null;
+          entry.response.headers = msg.responseMeta ? msg.responseMeta.headers : null;
+          window.LlmLog.record(entry).catch(e => console.warn('LLM log write failed:', e));
         },
 
         /** Aborts the running stream; the answer received so far is kept. */
@@ -841,6 +906,18 @@
           switch (name) {
             case 'meta':
               this.adoptConversation(payload);
+              break;
+            case 'request':
+              // The exact payload sent to the provider, kept for the browser-side log.
+              msg.requests.push(payload);
+              break;
+            case 'response-meta':
+              // HTTP status and headers of the provider's answer.
+              msg.responseMeta = payload;
+              break;
+            case 'response-raw':
+              // The provider's raw SSE stream of this round.
+              msg.rawResponses.push(payload);
               break;
             case 'thinking':
               msg.thinking += payload.text || '';
@@ -895,7 +972,8 @@
               break;
             case 'error':
               msg.done = true;
-              msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + (payload.message || 'unknown error');
+              msg.error = payload.message || 'unknown error';
+              msg.content += (msg.content ? '\n\n' : '') + '**Error:** ' + msg.error;
               break;
           }
           this.scrollToBottom();

@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LLM communication log · Local AI Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="/llm-log-db.js?v=2"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    .md { line-height: 1.5; }
+    .md > :first-child { margin-top: 0; }
+    .md > :last-child { margin-bottom: 0; }
+    .md p { margin: 0.5rem 0; }
+    .md h1, .md h2, .md h3, .md h4 { font-weight: 600; margin: 0.75rem 0 0.4rem; }
+    .md ul { list-style: disc; padding-left: 1.25rem; margin: 0.5rem 0; }
+    .md ol { list-style: decimal; padding-left: 1.25rem; margin: 0.5rem 0; }
+    .md code {
+      background: rgba(0, 0, 0, 0.08); padding: 0.1rem 0.3rem; border-radius: 0.25rem;
+      font-size: 0.875em; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .md pre {
+      background: #111827; color: #f9fafb; padding: 0.75rem; border-radius: 0.5rem;
+      overflow-x: auto; margin: 0.5rem 0;
+    }
+    .md pre code { background: transparent; padding: 0; color: inherit; }
+    .md table { border-collapse: collapse; margin: 0.5rem 0; display: block; max-width: 100%; overflow-x: auto; }
+    .md th, .md td { border: 1px solid #d1d5db; padding: 0.3rem 0.6rem; text-align: left; }
+    .md th { background: #f3f4f6; font-weight: 600; }
+    .md blockquote { border-left: 3px solid #d1d5db; padding-left: 0.75rem; color: #4b5563; margin: 0.5rem 0; }
+    .md a { color: #1d4ed8; text-decoration: underline; }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen" x-data="llmLogApp()" x-init="init()">
+  <div class="max-w-6xl mx-auto p-4 pb-16">
+
+    <div class="flex items-start justify-between mb-4">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">LLM communication log</h1>
+        <p class="text-sm text-gray-600 mt-1">
+          Requests and responses stored in this browser (IndexedDB, capped at 50 MB).
+        </p>
+      </div>
+      <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Back to chat</a>
+    </div>
+
+    <!-- usage / actions -->
+    <div class="bg-white rounded-lg shadow p-3 mb-4 flex flex-wrap items-center gap-3 text-sm">
+      <div class="flex-1 min-w-[14rem]">
+        <div class="flex items-center justify-between text-xs text-gray-600 mb-1">
+          <span x-text="usageLabel()"></span>
+          <span x-text="entries.length + ' loaded'"></span>
+        </div>
+        <div class="h-2 bg-gray-200 rounded overflow-hidden">
+          <div class="h-full bg-blue-500" :style="'width:' + usagePercent() + '%'"></div>
+        </div>
+      </div>
+      <input x-model="filter" class="border rounded px-2 py-1.5 flex-1 min-w-[12rem]"
+             placeholder="Filter by text, model or conversation…"/>
+      <button @click="reload()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">↻ Reload</button>
+      <button @click="loadMore()" :disabled="!hasMore"
+              class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Load more</button>
+      <button @click="clearAll()" class="bg-red-600 text-white hover:bg-red-700 px-3 py-1.5 rounded">Clear log</button>
+    </div>
+
+    <div x-show="error" class="mb-4 text-sm rounded p-3 bg-red-50 text-red-800 border border-red-200"
+         x-text="error"></div>
+
+    <!-- entries -->
+    <div class="space-y-2">
+      <template x-for="entry in filtered()" :key="entry.id">
+        <div class="bg-white rounded-lg shadow overflow-hidden">
+          <button type="button" @click="toggle(entry)"
+                  class="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-gray-50">
+            <span x-text="entry.status === 'ok' ? '✅' : (entry.status === 'aborted' ? '⏹' : '⚠️')"></span>
+            <span class="text-xs text-gray-500 whitespace-nowrap" x-text="formatTime(entry.ts)"></span>
+            <span class="text-xs text-gray-400 whitespace-nowrap" x-text="entry.durationMs != null ? entry.durationMs + ' ms' : ''"></span>
+            <span class="text-xs font-mono text-gray-600 whitespace-nowrap" x-text="entry.model || ''"></span>
+            <span class="flex-1 min-w-0 truncate text-sm text-gray-800" x-text="entry.request && entry.request.message"></span>
+            <span class="text-xs text-gray-400 whitespace-nowrap" x-text="entry.response && entry.response.content ? entry.response.content.length + ' chars' : ''"></span>
+            <span class="text-gray-400" x-text="entry.open ? '▾' : '▸'"></span>
+          </button>
+
+          <!-- The answer is shown collapsed-but-visible so it is obvious that responses are logged. -->
+          <div x-show="!entry.open && entry.response && entry.response.content"
+               class="px-3 pb-2 -mt-1">
+            <div class="text-xs text-gray-500 line-clamp-2 whitespace-pre-wrap break-words"
+                 x-text="(entry.response.content || '').slice(0, 300)"></div>
+          </div>
+
+          <div x-show="entry.open" x-cloak class="border-t px-3 py-3 text-sm space-y-3">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Request</div>
+                <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto"
+                     x-text="pretty(requestSummary(entry.request))"></pre>
+              </div>
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Usage</div>
+                <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto"
+                     x-text="pretty(entry.response && entry.response.usage)"></pre>
+              </div>
+            </div>
+
+            <div x-show="entry.response && entry.response.headers">
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">
+                Response headers
+                <span class="ml-1 normal-case font-normal text-gray-400"
+                      x-text="entry.response && entry.response.status ? 'HTTP ' + entry.response.status : ''"></span>
+              </div>
+              <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto"
+                   x-text="pretty(entry.response && entry.response.headers)"></pre>
+            </div>
+
+            <div x-show="entry.request && entry.request.rounds && entry.request.rounds.length">
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Provider requests</div>
+              <div class="space-y-1">
+                <template x-for="(round, i) in (entry.request.rounds || [])" :key="i">
+                  <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                    <button type="button" @click="round.open = !round.open"
+                            class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                      <span class="font-semibold" x-text="'round ' + (round.round || (i + 1))"></span>
+                      <span class="text-gray-500" x-text="round.method || 'POST'"></span>
+                      <span class="flex-1 truncate text-gray-500" x-text="round.url"></span>
+                      <span class="text-gray-400" x-text="round.open ? '▾' : '▸'"></span>
+                    </button>
+                    <div x-show="round.open" class="px-2 pb-2 space-y-2">
+                      <div>
+                        <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">Headers</div>
+                        <pre class="bg-white border rounded p-2 whitespace-pre-wrap break-words text-gray-600 max-h-40 overflow-auto"
+                             x-text="pretty(round.headers)"></pre>
+                      </div>
+                      <div x-show="inputItems(round).length">
+                        <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">
+                          Input sent to the model
+                          <span class="normal-case font-normal">(what the model sees, in order)</span>
+                        </div>
+                        <div class="bg-white border rounded divide-y">
+                          <template x-for="(item, j) in inputItems(round)" :key="j">
+                            <div class="px-2 py-1">
+                              <div class="flex items-center gap-2">
+                                <span class="font-semibold"
+                                      :class="item.kind === 'function_call_output' ? 'text-emerald-700'
+                                              : (item.kind === 'function_call' ? 'text-blue-700' : 'text-gray-700')"
+                                      x-text="item.label"></span>
+                                <span class="text-gray-400" x-text="item.chars + ' chars'"></span>
+                              </div>
+                              <pre class="mt-0.5 whitespace-pre-wrap break-words text-gray-600 max-h-40 overflow-auto"
+                                   x-text="item.preview"></pre>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                      <div>
+                        <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">Body</div>
+                        <pre class="bg-white border rounded p-2 whitespace-pre-wrap break-words text-gray-600 max-h-96 overflow-auto"
+                             x-text="pretty(round.body)"></pre>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div x-show="entry.response && entry.response.thinking">
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Thinking</div>
+              <pre class="bg-purple-50 border border-purple-200 rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto"
+                   x-text="entry.response && entry.response.thinking"></pre>
+            </div>
+
+            <div x-show="entry.response && entry.response.raw && entry.response.raw.length">
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">
+                Provider responses (raw SSE)
+              </div>
+              <div class="space-y-1">
+                <template x-for="(raw, i) in (entry.response.raw || [])" :key="i">
+                  <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                    <button type="button" @click="raw.open = !raw.open"
+                            class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                      <span class="font-semibold" x-text="'round ' + (raw.round || (i + 1))"></span>
+                      <span class="flex-1 truncate text-gray-500"
+                            x-text="(raw.text || '').length + ' chars' + (raw.truncated ? ' (truncated)' : '')"></span>
+                      <span class="text-gray-400" x-text="raw.open ? '▾' : '▸'"></span>
+                    </button>
+                    <pre x-show="raw.open"
+                         class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-96 overflow-auto"
+                         x-text="raw.text"></pre>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div x-show="entry.response && entry.response.tools && entry.response.tools.length">
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">
+                Tool calls
+                <span class="ml-1 normal-case font-normal text-gray-400">
+                  (each result is sent back to the model as a function_call_output in the next request)
+                </span>
+              </div>
+              <div class="space-y-1">
+                <template x-for="(tool, i) in (entry.response.tools || [])" :key="i">
+                  <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                    <button type="button" @click="tool.open = !tool.open"
+                            class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                      <span x-text="tool.ok === false ? '⚠️' : '✅'"></span>
+                      <code class="font-semibold" x-text="tool.name"></code>
+                      <span class="flex-1 truncate text-gray-500" x-text="tool.arguments"></span>
+                      <span class="text-gray-400" x-text="tool.durationMs != null ? tool.durationMs + ' ms' : ''"></span>
+                      <span class="text-gray-400" x-text="tool.open ? '▾' : '▸'"></span>
+                    </button>
+                    <pre x-show="tool.open"
+                         class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-64 overflow-auto"
+                         x-text="tool.result"></pre>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div>
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Response</div>
+              <div x-show="entry.response && entry.response.error"
+                   class="text-red-700 bg-red-50 border border-red-200 rounded p-2 text-xs mb-2"
+                   x-text="entry.response && entry.response.error"></div>
+              <div class="md border rounded p-2 max-h-96 overflow-auto"
+                   x-html="renderMarkdown(entry.response && entry.response.content)"></div>
+            </div>
+
+            <div class="flex justify-end">
+              <button @click="removeEntry(entry)" class="text-xs text-red-600 hover:underline">Delete entry</button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <div x-show="filtered().length === 0" class="bg-white rounded-lg shadow p-4 text-sm text-gray-500">
+        No log entries yet. Chat with the assistant and the requests/responses will appear here.
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function llmLogApp() {
+      return {
+        entries: [],
+        filter: '',
+        error: '',
+        usage: { bytes: 0, count: 0, maxBytes: 50 * 1024 * 1024 },
+        pageSize: 100,
+        hasMore: false,
+
+        async init() {
+          await this.reload();
+        },
+
+        async reload() {
+          this.error = '';
+          try {
+            this.entries = (await window.LlmLog.list({ limit: this.pageSize }))
+              .map(e => Object.assign(e, { open: false }));
+            this.hasMore = this.entries.length >= this.pageSize;
+            this.usage = await window.LlmLog.usage();
+          } catch (e) {
+            this.error = 'Could not read the log: ' + e.message;
+          }
+        },
+
+        async loadMore() {
+          if (this.entries.length === 0) return;
+          const oldest = this.entries[this.entries.length - 1].ts;
+          try {
+            const more = (await window.LlmLog.list({ limit: this.pageSize, beforeTs: oldest }))
+              .map(e => Object.assign(e, { open: false }));
+            this.entries = this.entries.concat(more);
+            this.hasMore = more.length >= this.pageSize;
+          } catch (e) {
+            this.error = 'Could not load more: ' + e.message;
+          }
+        },
+
+        async clearAll() {
+          if (!confirm('Delete all stored LLM communication from this browser?')) return;
+          try {
+            await window.LlmLog.clear();
+            await this.reload();
+          } catch (e) {
+            this.error = 'Could not clear the log: ' + e.message;
+          }
+        },
+
+        async removeEntry(entry) {
+          try {
+            await window.LlmLog.remove(entry.id);
+            this.entries = this.entries.filter(e => e.id !== entry.id);
+            this.usage = await window.LlmLog.usage();
+          } catch (e) {
+            this.error = 'Could not delete the entry: ' + e.message;
+          }
+        },
+
+        toggle(entry) {
+          entry.open = !entry.open;
+        },
+
+        filtered() {
+          const needle = (this.filter || '').trim().toLowerCase();
+          if (!needle) return this.entries;
+          return this.entries.filter(e => {
+            const haystack = [
+              e.model, e.conversationId,
+              e.request && e.request.message,
+              e.response && e.response.content,
+              e.response && e.response.thinking
+            ].filter(Boolean).join('\n').toLowerCase();
+            return haystack.includes(needle);
+          });
+        },
+
+        usageLabel() {
+          const used = this.formatBytes(this.usage.bytes);
+          const max = this.formatBytes(this.usage.maxBytes);
+          return `${used} of ${max} used · ${this.usage.count} entries`;
+        },
+
+        usagePercent() {
+          if (!this.usage.maxBytes) return 0;
+          return Math.min(100, Math.round((this.usage.bytes / this.usage.maxBytes) * 100));
+        },
+
+        formatBytes(bytes) {
+          const n = Number(bytes) || 0;
+          if (n < 1024) return n + ' B';
+          if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+          return (n / (1024 * 1024)).toFixed(2) + ' MB';
+        },
+
+        formatTime(ts) {
+          if (!ts) return '';
+          const d = new Date(ts);
+          return d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+        },
+
+        pretty(value) {
+          if (value === null || value === undefined) return '';
+          try {
+            return JSON.stringify(value, null, 2);
+          } catch (e) {
+            return String(value);
+          }
+        },
+
+        /** The request without the (large) provider payloads, which have their own panel. */
+        requestSummary(request) {
+          if (!request) return '';
+          const copy = Object.assign({}, request);
+          delete copy.rounds;
+          return copy;
+        },
+
+        /**
+         * The {@code input[]} items of one provider request, flattened for display. This is
+         * where a tool result becomes visible: the tool output is sent back to the model as
+         * a {@code function_call_output} item in the next round.
+         */
+        inputItems(round) {
+          const input = round && round.body && round.body.input;
+          if (!Array.isArray(input)) return [];
+          return input.map(item => {
+            const kind = item.type || 'message';
+            let label;
+            let text;
+            if (kind === 'function_call') {
+              label = 'function_call · ' + (item.name || '?');
+              text = item.arguments || '';
+            } else if (kind === 'function_call_output') {
+              label = 'function_call_output · ' + (item.call_id || '?');
+              text = item.output || '';
+            } else {
+              label = (item.role || 'message');
+              text = typeof item.content === 'string' ? item.content : JSON.stringify(item.content);
+            }
+            const chars = (text || '').length;
+            const preview = chars > 1500 ? text.slice(0, 1500) + '\n… (' + chars + ' chars)' : text;
+            return { kind, label, chars, preview };
+          });
+        },
+
+        renderMarkdown(text) {
+          if (!text) return '';
+          if (!window.marked) {
+            return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>');
+          }
+          const html = window.marked.parse(text, { gfm: true, breaks: true });
+          return window.DOMPurify ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }) : html;
+        }
+      };
+    }
+  </script>
+</body>
+</html>

@@ -7,6 +7,12 @@ import java.util.Map;
  *
  * <p>Event types currently emitted by {@link AiClientService#streamChat}:</p>
  * <ul>
+ *   <li>{@code request}  – the exact request sent to the provider ({@code round}, {@code method},
+ *       {@code url}, {@code headers} with the API key masked, {@code body})</li>
+ *   <li>{@code response-meta} – HTTP status and selected headers of the provider's answer
+ *       ({@code round}, {@code status}, {@code headers})</li>
+ *   <li>{@code response-raw} – the provider's raw SSE text of one round
+ *       ({@code round}, {@code text}, {@code truncated})</li>
  *   <li>{@code thinking} – a reasoning/thinking text delta ({@code text})</li>
  *   <li>{@code delta}    – an answer text delta ({@code text})</li>
  *   <li>{@code tool-call}    – the model asked for a tool ({@code id}, {@code name}, {@code arguments})</li>

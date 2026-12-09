@@ -93,9 +93,12 @@ public class ChatController {
 
     /**
      * Streaming variant of {@link #chat}. Emits these Server-Sent Events:
-     * {@code meta} (conversation id/title/model), {@code thinking} (reasoning delta),
-     * {@code delta} (answer text), {@code tool-call}, {@code tool-result},
-     * {@code done} (the same payload {@code /api/chat} returns) and {@code error}.
+     * {@code meta} (conversation id/title/model), {@code request} (URL, masked headers and
+     * body of each provider call, for the browser-side communication log),
+     * {@code response-meta} (HTTP status and headers of the provider's answer),
+     * {@code thinking} (reasoning delta), {@code delta} (answer text), {@code tool-call},
+     * {@code tool-result}, {@code done} (the same payload {@code /api/chat} returns) and
+     * {@code error}.
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chatStream(@RequestBody(required = false) ChatRequest body) {
