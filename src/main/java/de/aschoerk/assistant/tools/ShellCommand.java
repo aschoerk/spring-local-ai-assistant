@@ -6,19 +6,32 @@ import java.util.List;
 /**
  * Parsing helpers for the shell allowlist.
  *
- * <p>An allowlist entry is a <em>single command prefix</em>: a command name plus
- * optional parameters, for example {@code git status} or {@code mvn test}. It must
- * not contain shell syntax that chains commands or substitutes text ({@code ;},
- * {@code &&}, {@code |}, {@code $(...)}, backticks, redirections), because such a
- * line is not one command and cannot be matched safely by a prefix.</p>
+ * <p>A command line is split into <em>segments</em> at the shell operators {@code |},
+ * {@code ||}, {@code &&} and {@code ;}. Each segment is one command part; the operator
+ * that follows it is kept with it. An allowlist entry describes exactly one segment: a
+ * command name plus optional parameters, optionally followed by the operator, for
+ * example {@code git status}, {@code mvn test} or {@code cat foo |}. A pipeline is
+ * therefore approved part by part, and the prefix of a part ends with its operator so
+ * that it cannot accidentally cover the next part.</p>
+ *
+ * <p>Entries must not contain command substitutions or redirections ({@code $(...)},
+ * backticks, {@code <}, {@code >}), because such a part cannot be matched safely by a
+ * prefix.</p>
  *
  * <p>Matching is token based: the entry's tokens must be the first tokens of the
- * command, so {@code git status} matches {@code git status --short} but not
- * {@code git statusx}.</p>
+ * segment, so {@code git status} matches {@code git status --short} but not
+ * {@code git statusx}. The trailing operator must match exactly.</p>
  */
 public final class ShellCommand {
 
     private ShellCommand() {
+    }
+
+    /**
+     * One command part of a pipeline or chain, together with the operator that follows
+     * it ({@code |}, {@code ||}, {@code &&}, {@code ;} or {@code ""} for the last part).
+     */
+    public record Segment(String text, String separator) {
     }
 
     /**
@@ -149,9 +162,101 @@ public final class ShellCommand {
     }
 
     /**
+     * Splits a command line into its parts at the unquoted operators {@code |},
+     * {@code ||}, {@code &&} and {@code ;}. Each part keeps the operator that follows
+     * it; the last part has an empty separator. Returns {@code null} when the line
+     * contains syntax that cannot be approved part by part: command substitutions
+     * ({@code $(...)}, backticks), redirections ({@code <}, {@code >}), a background
+     * {@code &}, parentheses, newlines, unbalanced quotes or an empty part.
+     */
+    public static List<Segment> segments(String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        List<Segment> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inSingle = false;
+        boolean inDouble = false;
+        boolean escaped = false;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (escaped) {
+                current.append(c);
+                escaped = false;
+                continue;
+            }
+            if (c == '\\' && !inSingle) {
+                current.append(c);
+                escaped = true;
+                continue;
+            }
+            if (inSingle) {
+                current.append(c);
+                if (c == '\'') {
+                    inSingle = false;
+                }
+                continue;
+            }
+            if (inDouble) {
+                current.append(c);
+                if (c == '"') {
+                    inDouble = false;
+                } else if (c == '$' || c == '`') {
+                    return null;
+                }
+                continue;
+            }
+            if (c == '\'') {
+                inSingle = true;
+                current.append(c);
+                continue;
+            }
+            if (c == '"') {
+                inDouble = true;
+                current.append(c);
+                continue;
+            }
+            if (c == '|' || c == '&' || c == ';') {
+                String separator;
+                if (c == ';') {
+                    separator = ";";
+                } else if (i + 1 < command.length() && command.charAt(i + 1) == c) {
+                    separator = c == '|' ? "||" : "&&";
+                    i++;
+                } else if (c == '|') {
+                    separator = "|";
+                } else {
+                    return null; // a lone '&' backgrounds the command
+                }
+                String text = current.toString().trim();
+                if (text.isEmpty()) {
+                    return null; // leading or doubled operator
+                }
+                segments.add(new Segment(text, separator));
+                current.setLength(0);
+                continue;
+            }
+            if (c == '`' || c == '$' || c == '(' || c == ')' || c == '<' || c == '>'
+                || c == '\n' || c == '\r') {
+                return null;
+            }
+            current.append(c);
+        }
+        if (escaped || inSingle || inDouble) {
+            return null;
+        }
+        String text = current.toString().trim();
+        if (!text.isEmpty()) {
+            segments.add(new Segment(text, ""));
+        }
+        return segments.isEmpty() ? null : segments;
+    }
+
+    /**
      * Normalises an allowlist entry: trims, collapses whitespace and re-quotes tokens
-     * that need it. Returns {@code null} when the entry is empty, too long or not a
-     * single command.
+     * that need it. The entry must describe exactly one command part, optionally
+     * followed by its operator ({@code |}, {@code ||}, {@code &&} or {@code ;}).
+     * Returns {@code null} when the entry is empty, too long or not one part.
      */
     public static String normalizePrefix(String raw) {
         if (raw == null) {
@@ -161,26 +266,51 @@ public final class ShellCommand {
         if (trimmed.isEmpty() || trimmed.length() > 200) {
             return null;
         }
-        if (!isSingleCommand(trimmed)) {
+        List<Segment> segments = segments(trimmed);
+        if (segments == null || segments.size() != 1) {
             return null;
         }
-        List<String> tokens = tokens(trimmed);
+        Segment segment = segments.get(0);
+        List<String> tokens = tokens(segment.text());
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
-        return join(tokens);
+        return join(tokens) + separatorSuffix(segment.separator());
     }
 
-    /** True when {@code command} starts with the allowlist entry {@code prefix}. */
+    /** True when any part of {@code command} starts with the allowlist entry {@code prefix}. */
     public static boolean matches(String command, String prefix) {
-        if (command == null || prefix == null) {
+        List<Segment> segments = segments(command);
+        if (segments == null) {
             return false;
         }
-        if (!isSingleCommand(command) || !isSingleCommand(prefix)) {
+        for (Segment segment : segments) {
+            if (matchesSegment(segment, prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when {@code segment} starts with the allowlist entry {@code prefix}. The
+     * trailing operator must match exactly, so {@code git status} does not cover the
+     * first part of {@code git status && rm -rf /}.
+     */
+    public static boolean matchesSegment(Segment segment, String prefix) {
+        if (segment == null || prefix == null) {
             return false;
         }
-        List<String> commandTokens = tokens(command);
-        List<String> prefixTokens = tokens(prefix);
+        List<Segment> prefixSegments = segments(prefix);
+        if (prefixSegments == null || prefixSegments.size() != 1) {
+            return false;
+        }
+        Segment prefixSegment = prefixSegments.get(0);
+        if (!prefixSegment.separator().equals(segment.separator())) {
+            return false;
+        }
+        List<String> commandTokens = tokens(segment.text());
+        List<String> prefixTokens = tokens(prefixSegment.text());
         if (commandTokens == null || prefixTokens == null || prefixTokens.isEmpty()
             || prefixTokens.size() > commandTokens.size()) {
             return false;
@@ -193,16 +323,81 @@ public final class ShellCommand {
         return true;
     }
 
+    /** How many prefixes the approval dialog offers at most. */
+    public static final int MAX_PREFIX_CANDIDATES = 10;
+
     /**
-     * The prefix suggested in the approval dialog: the command name plus its leading
-     * non-option arguments, stopping before the first option. Returns {@code null}
-     * when the command is not a single command.
+     * The prefixes the approval dialog offers for a whole command line: every token
+     * prefix of every part, each ending with that part's operator, at most
+     * {@link #MAX_PREFIX_CANDIDATES} entries. Returns an empty list when the line
+     * cannot be approved part by part.
+     */
+    public static List<String> prefixCandidates(String command) {
+        List<Segment> segments = segments(command);
+        if (segments == null) {
+            return List.of();
+        }
+        List<String> candidates = new ArrayList<>();
+        for (Segment segment : segments) {
+            for (String candidate : prefixCandidatesForSegment(segment)) {
+                if (candidates.size() >= MAX_PREFIX_CANDIDATES) {
+                    return candidates;
+                }
+                if (!candidates.contains(candidate)) {
+                    candidates.add(candidate);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * The prefixes the approval dialog offers for one command part: every token prefix
+     * of the part, each ending with the part's operator.
+     */
+    public static List<String> prefixCandidatesForSegment(Segment segment) {
+        if (segment == null) {
+            return List.of();
+        }
+        List<String> tokens = tokens(segment.text());
+        if (tokens == null || tokens.isEmpty()) {
+            return List.of();
+        }
+        List<String> candidates = new ArrayList<>();
+        int max = Math.min(tokens.size(), MAX_PREFIX_CANDIDATES);
+        for (int end = 1; end <= max; end++) {
+            String candidate = join(tokens.subList(0, end)) + separatorSuffix(segment.separator());
+            if (!candidates.contains(candidate)) {
+                candidates.add(candidate);
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * The prefix suggested in the approval dialog for the first part of the command:
+     * the command name plus its leading non-option arguments, stopping before the first
+     * option, followed by the part's operator. Returns {@code null} when the command
+     * cannot be approved part by part.
      */
     public static String suggestPrefix(String command) {
-        if (command == null || !isSingleCommand(command)) {
+        List<Segment> segments = segments(command);
+        if (segments == null || segments.isEmpty()) {
             return null;
         }
-        List<String> tokens = tokens(command);
+        return suggestPrefixForSegment(segments.get(0));
+    }
+
+    /**
+     * The prefix suggested in the approval dialog for one command part: the command name
+     * plus its leading non-option arguments, stopping before the first option, followed
+     * by the part's operator.
+     */
+    public static String suggestPrefixForSegment(Segment segment) {
+        if (segment == null) {
+            return null;
+        }
+        List<String> tokens = tokens(segment.text());
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
@@ -210,7 +405,11 @@ public final class ShellCommand {
         while (end < tokens.size() && !tokens.get(end).startsWith("-")) {
             end++;
         }
-        return join(tokens.subList(0, end));
+        return join(tokens.subList(0, end)) + separatorSuffix(segment.separator());
+    }
+
+    private static String separatorSuffix(String separator) {
+        return separator == null || separator.isEmpty() ? "" : " " + separator;
     }
 
     private static String join(List<String> tokens) {

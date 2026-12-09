@@ -207,6 +207,34 @@ class ChatControllerMockMvcTest {
             1200, 34, 1024, null, new java.math.BigDecimal("0.00143"));
     }
 
+    /**
+     * The shell tool only asks the user for approval when the listener reports
+     * {@code interactive() == true}. Passing a method reference ({@code stream::send})
+     * instead of the {@code SseStream} silently skipped every approval, so the command
+     * ran without the dialog. Guard against that regression.
+     */
+    @Test
+    void streamEndpointPassesAnInteractiveListenerToTheModel() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("run it");
+        when(history.createConversation("run it")).thenReturn("new-id");
+        doAnswer(invocation -> {
+            ChatEventListener listener = invocation.getArgument(2);
+            assertThat(listener.interactive())
+                .as("the chat stream must let the shell tool ask for approval")
+                .isTrue();
+            return new ChatAnswer("ok", "mock-model", 1, 1, null);
+        }).when(ai).streamChat(anyList(), eq("run it"), any(ChatEventListener.class));
+
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"run it\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        result.getAsyncResult(5_000);
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+    }
+
     @Test
     void streamEndpointReportsModelErrors() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello");

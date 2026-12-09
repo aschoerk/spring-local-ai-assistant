@@ -296,11 +296,13 @@
       <div class="mt-4 pt-3 border-t text-sm">
         <div class="flex items-center justify-between mb-1">
           <h3 class="font-medium text-gray-800">Commands without timeout</h3>
-          <span class="text-xs text-gray-500">prefixes, not full command lines</span>
+          <span class="text-xs text-gray-500">one command part each, optionally ending with |, ||, && or ;</span>
         </div>
         <p class="text-xs text-gray-500 mb-2">
-          The shell tool asks before running a command without the timeout. Prefixes listed here
-          are allowed right away; the session list is forgotten when the app restarts.
+          The shell tool asks before running a command without the timeout. A pipeline or chain
+          is approved part by part, so each entry describes one part (e.g. <code>cat foo |</code>
+          or <code>mvn test &&</code>). Prefixes listed here are allowed right away; the session
+          list is forgotten when the app restarts.
         </p>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">

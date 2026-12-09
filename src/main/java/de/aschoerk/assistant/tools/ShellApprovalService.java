@@ -30,7 +30,9 @@ import java.util.concurrent.TimeoutException;
  * so an unattended assistant never blocks forever.</p>
  *
  * <p>Allowlist entries are single command prefixes (command name plus optional
- * parameters), never complete command lines; see {@link ShellCommand}.</p>
+ * parameters, optionally followed by the operator that ends the part), never complete
+ * command lines; see {@link ShellCommand}. A pipeline or chain is approved part by
+ * part: every part that is not allowlisted is asked about separately.</p>
  */
 @Service
 public class ShellApprovalService {
@@ -52,10 +54,19 @@ public class ShellApprovalService {
     }
 
     /** One question waiting for an answer. */
-    public record PendingApproval(String id, String command, String prefix, long requestedAt) {
+    public record PendingApproval(String id, String command, String prefix,
+                                  List<String> prefixes, long requestedAt) {
     }
 
-    private record Pending(PendingApproval approval, CompletableFuture<Decision> answer) {
+    /** The user's answer: the decision plus the prefix it applies to. */
+    private record Answer(Decision decision, String prefix) {
+    }
+
+    private record Pending(PendingApproval approval, CompletableFuture<Answer> answer) {
+    }
+
+    /** The outcome for a whole command line: the decision and the parts it covers. */
+    public record Approval(Decision decision, List<String> prefixes) {
     }
 
     private final AppProperties props;
@@ -73,6 +84,11 @@ public class ShellApprovalService {
      * Decides how {@code command} may run. Returns immediately when an allowlist already
      * matches; otherwise asks the user through {@code listener} and waits for the answer.
      *
+     * <p>A pipeline or chain is approved part by part: every part that is not already
+     * allowlisted is asked about separately. The command may run unbounded only when
+     * every part is allowed; a single {@code DENY} refuses the whole command, and a
+     * timeout falls back to the normal timeout.</p>
+     *
      * <p>Without an interactive listener (a blocking API call, a direct tool invocation)
      * nobody can answer, so the command runs with the normal timeout right away.</p>
      *
@@ -80,42 +96,96 @@ public class ShellApprovalService {
      * @return the decision, never {@code null}
      */
     public Decision requestApproval(String command, ChatEventListener listener) {
-        String prefix = ShellCommand.suggestPrefix(command);
-        if (prefix == null) {
-            // Not a single command: a prefix cannot describe it, so never allowlist it.
-            return Decision.TIMEOUT;
+        return requestApprovalDetailed(command, listener).decision();
+    }
+
+    /**
+     * Like {@link #requestApproval(String, ChatEventListener)} but also returns the
+     * prefixes the decision covers.
+     */
+    public Approval requestApprovalDetailed(String command, ChatEventListener listener) {
+        List<ShellCommand.Segment> segments = ShellCommand.segments(command);
+        if (segments == null) {
+            // Not a command line that can be approved part by part.
+            return new Approval(Decision.TIMEOUT, List.of());
         }
-        if (matchesAny(sessionAllowlist(), command)) {
-            return Decision.ALLOW_SESSION;
+        List<String> allowed = new ArrayList<>();
+        Decision strongest = null;
+        for (ShellCommand.Segment segment : segments) {
+            String prefix = ShellCommand.suggestPrefixForSegment(segment);
+            if (prefix == null) {
+                return new Approval(Decision.TIMEOUT, List.of());
+            }
+            if (matchesAny(sessionAllowlist(), segment)) {
+                allowed.add(prefix);
+                strongest = strongest(strongest, Decision.ALLOW_SESSION);
+                continue;
+            }
+            if (matchesAny(props.getShellAllowlist(), segment)) {
+                allowed.add(prefix);
+                strongest = strongest(strongest, Decision.ALLOW_FOREVER);
+                continue;
+            }
+            if (listener == null || !listener.interactive()) {
+                return new Approval(Decision.TIMEOUT, List.of());
+            }
+            Decision decision = ask(command, segment, listener);
+            if (decision == Decision.DENY) {
+                return new Approval(Decision.DENY, List.of());
+            }
+            if (decision == Decision.TIMEOUT) {
+                return new Approval(Decision.TIMEOUT, List.of());
+            }
+            allowed.add(prefix);
+            strongest = strongest(strongest, decision);
         }
-        if (matchesAny(props.getShellAllowlist(), command)) {
+        return new Approval(strongest == null ? Decision.ALLOW_ONCE : strongest, allowed);
+    }
+
+    /** The stronger of two allow decisions; {@code ALLOW_FOREVER} beats the others. */
+    private static Decision strongest(Decision current, Decision candidate) {
+        if (current == null) {
+            return candidate;
+        }
+        if (current == Decision.ALLOW_FOREVER || candidate == Decision.ALLOW_FOREVER) {
             return Decision.ALLOW_FOREVER;
         }
-        if (listener == null || !listener.interactive()) {
-            return Decision.TIMEOUT;
+        if (current == Decision.ALLOW_SESSION || candidate == Decision.ALLOW_SESSION) {
+            return Decision.ALLOW_SESSION;
         }
+        return Decision.ALLOW_ONCE;
+    }
 
+    /** Asks the user about one command part and applies the answer. */
+    private Decision ask(String command, ShellCommand.Segment segment, ChatEventListener listener) {
+        String prefix = ShellCommand.suggestPrefixForSegment(segment);
+        List<String> prefixes = ShellCommand.prefixCandidatesForSegment(segment);
+        if (prefixes.isEmpty()) {
+            prefixes = List.of(prefix);
+        }
         String id = UUID.randomUUID().toString();
-        CompletableFuture<Decision> answer = new CompletableFuture<>();
-        PendingApproval approval = new PendingApproval(id, command, prefix, System.currentTimeMillis());
+        CompletableFuture<Answer> answer = new CompletableFuture<>();
+        PendingApproval approval = new PendingApproval(id, segment.text(), prefix, prefixes,
+            System.currentTimeMillis());
         pending.put(id, new Pending(approval, answer));
 
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("id", id);
         event.put("command", command);
+        event.put("segment", segment.text());
+        event.put("separator", segment.separator());
         event.put("prefix", prefix);
+        event.put("prefixes", prefixes);
         event.put("timeoutSeconds", props.getShellApprovalTimeoutSeconds());
-        if (listener != null) {
-            listener.onEvent("shell-approval", event);
-        }
-        LOG.info("Shell approval requested ({}): {} -> prefix '{}'", id, command, prefix);
+        listener.onEvent("shell-approval", event);
+        LOG.info("Shell approval requested ({}): {} -> prefix '{}'", id, segment.text(), prefix);
 
         try {
-            Decision decision = answer.get(Math.max(1, props.getShellApprovalTimeoutSeconds()),
+            Answer result = answer.get(Math.max(1, props.getShellApprovalTimeoutSeconds()),
                 TimeUnit.SECONDS);
-            apply(decision, prefix);
-            LOG.info("Shell approval {} answered: {}", id, decision);
-            return decision;
+            apply(result.decision(), result.prefix());
+            LOG.info("Shell approval {} answered: {} ({})", id, result.decision(), result.prefix());
+            return result.decision();
         } catch (TimeoutException e) {
             LOG.info("Shell approval {} timed out, running with the normal timeout", id);
             return Decision.TIMEOUT;
@@ -135,6 +205,15 @@ public class ShellApprovalService {
      * answered or timed out).
      */
     public boolean answer(String id, String decision) {
+        return answer(id, decision, null);
+    }
+
+    /**
+     * Answers a pending question, choosing which of the offered prefixes the decision
+     * applies to. A {@code null} or unknown prefix falls back to the suggested prefix.
+     * Returns {@code false} when the id is unknown (already answered or timed out).
+     */
+    public boolean answer(String id, String decision, String prefix) {
         if (id == null || decision == null) {
             return false;
         }
@@ -148,7 +227,17 @@ public class ShellApprovalService {
             return false; // not an answer the user can give
         }
         Pending entry = pending.get(id);
-        return entry != null && entry.answer().complete(parsed);
+        if (entry == null) {
+            return false;
+        }
+        String chosen = entry.approval().prefix();
+        if (prefix != null && !prefix.isBlank()) {
+            String normalized = ShellCommand.normalizePrefix(prefix);
+            if (normalized != null && entry.approval().prefixes().contains(normalized)) {
+                chosen = normalized;
+            }
+        }
+        return entry.answer().complete(new Answer(parsed, chosen));
     }
 
     /** The questions currently waiting for an answer, oldest first. */
@@ -219,12 +308,12 @@ public class ShellApprovalService {
         }
     }
 
-    private static boolean matchesAny(List<String> prefixes, String command) {
+    private static boolean matchesAny(List<String> prefixes, ShellCommand.Segment segment) {
         if (prefixes == null) {
             return false;
         }
         for (String prefix : prefixes) {
-            if (ShellCommand.matches(command, prefix)) {
+            if (ShellCommand.matchesSegment(segment, prefix)) {
                 return true;
             }
         }

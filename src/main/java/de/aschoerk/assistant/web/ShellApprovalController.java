@@ -16,7 +16,8 @@ import java.util.Map;
  * <ul>
  *   <li>{@code GET  /api/shell/approvals}          – questions waiting for an answer</li>
  *   <li>{@code POST /api/shell/approvals/{id}}     – answer one ({@code decision}: ALLOW_ONCE,
- *       ALLOW_SESSION, ALLOW_FOREVER or DENY)</li>
+ *       ALLOW_SESSION, ALLOW_FOREVER or DENY; optional {@code prefix} picks one of the
+ *       offered prefixes)</li>
  *   <li>{@code GET  /api/shell/allowlist}          – session and persistent prefixes</li>
  *   <li>{@code POST /api/shell/allowlist}          – add a prefix ({@code scope}: session|forever)</li>
  *   <li>{@code DELETE /api/shell/allowlist}        – remove a prefix ({@code scope}: session|forever)</li>
@@ -44,10 +45,11 @@ public class ShellApprovalController {
     public ResponseEntity<?> answer(@PathVariable String id,
                                     @RequestBody(required = false) Map<String, String> body) {
         String decision = body == null ? null : body.get("decision");
+        String prefix = body == null ? null : body.get("prefix");
         if (decision == null || decision.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "decision is required."));
         }
-        if (!approvals.answer(id, decision)) {
+        if (!approvals.answer(id, decision, prefix)) {
             return ResponseEntity.status(404).body(Map.of(
                 "error", "Unknown or already answered approval: " + id));
         }
@@ -70,16 +72,16 @@ public class ShellApprovalController {
             String normalized = toolSettings.addPersistentAllowlist(prefix);
             if (normalized == null) {
                 return ResponseEntity.badRequest().body(Map.of("error",
-                    "A prefix must be a single command (name plus optional parameters), "
-                        + "without ;, &&, |, $(...) or redirections."));
+                    "A prefix must be one command part (name plus optional parameters), "
+                        + "optionally ending with |, ||, && or ; — no $(...), backticks or redirections."));
             }
             return ResponseEntity.ok(allowlist());
         }
         String normalized = approvals.allowForSession(prefix);
         if (normalized == null) {
             return ResponseEntity.badRequest().body(Map.of("error",
-                "A prefix must be a single command (name plus optional parameters), "
-                    + "without ;, &&, |, $(...) or redirections."));
+                "A prefix must be one command part (name plus optional parameters), "
+                    + "optionally ending with |, ||, && or ; — no $(...), backticks or redirections."));
         }
         return ResponseEntity.ok(allowlist());
     }

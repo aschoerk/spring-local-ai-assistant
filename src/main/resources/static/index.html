@@ -319,11 +319,23 @@
       <div class="p-4 text-sm space-y-3">
         <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto"
              x-text="approval.command"></pre>
-        <p class="text-xs text-gray-600">
-          Allowlist prefix:
-          <code class="bg-gray-100 px-1 rounded" x-text="approval.prefix"></code>
-          — commands starting with it run unbounded from now on.
+        <p class="text-xs text-gray-600" x-show="approval.segment && approval.segment !== approval.command">
+          Approving this part:
+          <code class="bg-gray-100 px-1 rounded" x-text="approval.segment"></code>
+          <span x-show="approval.separator" x-text="' ' + approval.separator"></span>
         </p>
+        <div class="text-xs text-gray-600">
+          <p class="mb-1">Allowlist prefix — commands starting with it run unbounded from now on:</p>
+          <div class="space-y-1 max-h-40 overflow-auto">
+            <template x-for="p in approval.prefixes" :key="p">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="approval-prefix" :value="p"
+                       x-model="approval.selectedPrefix" class="accent-blue-600">
+                <code class="bg-gray-100 px-1 rounded" x-text="p"></code>
+              </label>
+            </template>
+          </div>
+        </div>
         <p class="text-xs text-amber-700" x-show="approval.remaining > 0">
           Without an answer the command runs with the normal timeout in
           <span x-text="approval.remaining"></span> s.
@@ -411,7 +423,8 @@
         loadingModels: false,
         streaming: false,
         abortController: null,
-        approval: { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null },
+        approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
+                    prefixes: [], selectedPrefix: '', remaining: 0, timer: null },
         editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         _scrollTimer: null,
         _lastScrollAt: 0,
@@ -1034,11 +1047,18 @@
         /** The shell tool asks whether a command may run without the timeout. */
         showApproval(payload) {
           if (this.approval.timer) clearInterval(this.approval.timer);
+          const prefixes = (payload.prefixes && payload.prefixes.length)
+            ? payload.prefixes
+            : (payload.prefix ? [payload.prefix] : []);
           this.approval = {
             open: true,
             id: payload.id,
             command: payload.command || '',
+            segment: payload.segment || payload.command || '',
+            separator: payload.separator || '',
             prefix: payload.prefix || '',
+            prefixes: prefixes,
+            selectedPrefix: payload.prefix || prefixes[0] || '',
             remaining: payload.timeoutSeconds || 0,
             timer: null
           };
@@ -1056,14 +1076,16 @@
 
         async answerApproval(decision) {
           const id = this.approval.id;
+          const prefix = this.approval.selectedPrefix || this.approval.prefix || null;
           if (this.approval.timer) clearInterval(this.approval.timer);
-          this.approval = { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null };
+          this.approval = { open: false, id: null, command: '', segment: '', separator: '',
+                            prefix: '', prefixes: [], selectedPrefix: '', remaining: 0, timer: null };
           if (!id) return;
           try {
             await fetch('/api/shell/approvals/' + encodeURIComponent(id), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ decision })
+              body: JSON.stringify({ decision, prefix })
             });
           } catch (e) {
             this.setStatus('Could not send the approval: ' + e.message, false);

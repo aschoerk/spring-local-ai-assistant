@@ -185,8 +185,9 @@ public class ToolSettingsService {
         if (s.shellAllowlist() != null) {
             for (String entry : s.shellAllowlist()) {
                 if (ShellCommand.normalizePrefix(entry) == null) {
-                    return "Allowlist entry '" + entry + "' is not a single command prefix "
-                        + "(no ;, &&, |, $(...) or redirections).";
+                    return "Allowlist entry '" + entry + "' is not a single command part "
+                        + "(one command, optionally ending with |, ||, && or ; — no $(...), "
+                        + "backticks or redirections).";
                 }
             }
         }

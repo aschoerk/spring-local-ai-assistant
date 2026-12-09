@@ -94,6 +94,63 @@ class ShellApprovalServiceTest {
     }
 
     @Test
+    void offersUpToTenPrefixesAndHonoursTheChosenOne() {
+        ShellApprovalService service = new ShellApprovalService(props(), null);
+        List<Map<String, Object>> events = new ArrayList<>();
+        ChatEventListener listener = new ChatEventListener() {
+            @Override
+            public void onEvent(String type, Map<String, Object> data) {
+                events.add(data);
+                if ("shell-approval".equals(type)) {
+                    // Pick the second offered prefix instead of the suggested one.
+                    @SuppressWarnings("unchecked")
+                    List<String> prefixes = (List<String>) data.get("prefixes");
+                    CompletableFuture.runAsync(() ->
+                        service.answer((String) data.get("id"), "ALLOW_SESSION", prefixes.get(1)));
+                }
+            }
+
+            @Override
+            public boolean interactive() {
+                return true;
+            }
+        };
+
+        assertThat(service.requestApproval("git status --short", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0)).containsEntry("prefix", "git status");
+        assertThat(events.get(0).get("prefixes"))
+            .isEqualTo(List.of("git", "git status", "git status --short"));
+        // The chosen prefix ("git status") is remembered, not the suggested one.
+        assertThat(service.sessionAllowlist()).containsExactly("git status");
+    }
+
+    @Test
+    void ignoresAPrefixThatWasNotOffered() {
+        ShellApprovalService service = new ShellApprovalService(props(), null);
+        ChatEventListener listener = new ChatEventListener() {
+            @Override
+            public void onEvent(String type, Map<String, Object> data) {
+                if ("shell-approval".equals(type)) {
+                    CompletableFuture.runAsync(() ->
+                        service.answer((String) data.get("id"), "ALLOW_SESSION", "rm -rf /"));
+                }
+            }
+
+            @Override
+            public boolean interactive() {
+                return true;
+            }
+        };
+
+        assertThat(service.requestApproval("git status --short", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
+        // Falls back to the suggested prefix.
+        assertThat(service.sessionAllowlist()).containsExactly("git status");
+    }
+
+    @Test
     void deniesWhenTheUserSaysNo() {
         ShellApprovalService service = new ShellApprovalService(props(), null);
         AnsweringListener listener = new AnsweringListener(service, "DENY");
@@ -114,11 +171,58 @@ class ShellApprovalServiceTest {
     }
 
     @Test
-    void neverAllowlistsChainedCommands() {
+    void asksAboutEveryPartOfAPipeline() {
         ShellApprovalService service = new ShellApprovalService(props(), null);
         AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
 
+        assertThat(service.requestApproval("cat foo | grep bar", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
+        // One question per part, each with its own operator-terminated prefix.
+        assertThat(listener.events).hasSize(2);
+        assertThat(listener.events.get(0)).containsEntry("segment", "cat foo")
+            .containsEntry("separator", "|")
+            .containsEntry("prefix", "cat foo |");
+        assertThat(listener.events.get(1)).containsEntry("segment", "grep bar")
+            .containsEntry("separator", "")
+            .containsEntry("prefix", "grep bar");
+        assertThat(service.sessionAllowlist()).containsExactly("cat foo |", "grep bar");
+        // Both parts are now allowlisted, so the same pipeline runs without asking.
+        assertThat(service.requestApproval("cat foo | grep bar", null))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
+    }
+
+    @Test
+    void aDeniedPartRefusesTheWholeCommand() {
+        ShellApprovalService service = new ShellApprovalService(props(), null);
+        AnsweringListener listener = new AnsweringListener(service, "DENY");
+
         assertThat(service.requestApproval("mvn test; rm -rf /", listener))
+            .isEqualTo(ShellApprovalService.Decision.DENY);
+        // The first part was asked and denied; the second was never asked.
+        assertThat(listener.events).hasSize(1);
+        assertThat(service.sessionAllowlist()).isEmpty();
+    }
+
+    @Test
+    void anAllowlistedPartIsNotAskedAgain() {
+        AppProperties props = props();
+        props.setShellAllowlist(List.of("mvn test &&"));
+        ShellApprovalService service = new ShellApprovalService(props, null);
+        AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
+
+        assertThat(service.requestApproval("mvn test && echo ok", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_FOREVER);
+        // Only the second part was asked about.
+        assertThat(listener.events).hasSize(1);
+        assertThat(listener.events.get(0)).containsEntry("segment", "echo ok");
+    }
+
+    @Test
+    void neverAllowlistsCommandSubstitutions() {
+        ShellApprovalService service = new ShellApprovalService(props(), null);
+        AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
+
+        assertThat(service.requestApproval("echo $(id)", listener))
             .isEqualTo(ShellApprovalService.Decision.TIMEOUT);
         assertThat(listener.events).isEmpty();
         assertThat(service.sessionAllowlist()).isEmpty();

@@ -130,7 +130,11 @@ public class ChatController {
 
         streamExecutor.execute(() -> {
             try {
-                ChatAnswer answer = ai.streamChat(prepared.turns(), message, stream::send);
+                // Pass the SseStream itself, not stream::send: only SseStream overrides
+                // interactive() to true, which is what makes the shell approval question
+                // reach the browser. A method reference would fall back to the default
+                // (non-interactive) and silently skip every approval.
+                ChatAnswer answer = ai.streamChat(prepared.turns(), message, stream);
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());

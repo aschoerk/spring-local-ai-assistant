@@ -104,6 +104,11 @@ public class ShellTestController {
         plan.put("command", command);
         plan.put("singleCommand", ShellCommand.isSingleCommand(command));
         plan.put("suggestedPrefix", ShellCommand.suggestPrefix(command));
+        plan.put("prefixCandidates", ShellCommand.prefixCandidates(command));
+        List<ShellCommand.Segment> segments = ShellCommand.segments(command);
+        plan.put("segments", segments == null ? List.of() : segments.stream()
+            .map(s -> Map.of("text", s.text(), "separator", s.separator()))
+            .toList());
         plan.put("allowlisted", isAllowlisted(command));
         send(emitter, "plan", plan);
 
@@ -139,14 +144,28 @@ public class ShellTestController {
         return emitter;
     }
 
+    /** True when every part of the command is covered by an allowlist entry. */
     private boolean isAllowlisted(String command) {
+        List<ShellCommand.Segment> segments = ShellCommand.segments(command);
+        if (segments == null) {
+            return false;
+        }
+        for (ShellCommand.Segment segment : segments) {
+            if (!isAllowlisted(segment)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isAllowlisted(ShellCommand.Segment segment) {
         for (String prefix : approvals.sessionAllowlist()) {
-            if (ShellCommand.matches(command, prefix)) {
+            if (ShellCommand.matchesSegment(segment, prefix)) {
                 return true;
             }
         }
         for (String prefix : approvals.persistentAllowlist()) {
-            if (ShellCommand.matches(command, prefix)) {
+            if (ShellCommand.matchesSegment(segment, prefix)) {
                 return true;
             }
         }

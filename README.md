@@ -103,23 +103,29 @@ Configure it under `app.fetch` (`FETCH_ENABLED`, `FETCH_TIMEOUT_SECONDS`,
 
 A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
 for a build or a test run, so the shell tool asks before it runs a command unbounded:
-the chat UI shows the command and the allowlist prefix it would add, and offers
+the chat UI shows the command and up to ten allowlist prefixes it could add for the part
+being approved (from the bare command name up to the whole part, each ending with the
+part's operator; the suggested one preselected), and offers
 
 - **Allow once** – this command runs without a timeout, nothing is remembered,
-- **Allow for this session** – the prefix is remembered until the app restarts,
-- **Always allow** – the prefix is written to `tool-settings.json` and can be edited on
-  the settings page,
+- **Allow for this session** – the selected prefix is remembered until the app restarts,
+- **Always allow** – the selected prefix is written to `tool-settings.json` and can be
+  edited on the settings page,
 - **Deny** – the command is not run at all.
 
 If nobody answers within `SHELL_APPROVAL_TIMEOUT_SECONDS` (default 120), the command runs
 with the normal timeout, so an unattended assistant never blocks forever. A blocking
 `POST /api/chat` call has no UI to ask, so it always uses the normal timeout.
 
-Allowlist entries are **single command prefixes** — a command name plus optional
-parameters such as `mvn test` or `git status` — never complete command lines. Matching is
-token based, so `git status` allows `git status --short` but not `git statusx`. Entries
-containing `;`, `&&`, `|`, `$(...)`, backticks or redirections are rejected, because such
-a line is several commands and a prefix cannot describe it safely.
+Allowlist entries are **single command parts** — a command name plus optional
+parameters such as `mvn test` or `git status`, optionally followed by the operator that
+ends the part (`|`, `||`, `&&` or `;`). A pipeline or chain is approved **part by part**:
+every part that is not allowlisted is asked about separately, and the command runs
+unbounded only when all parts are allowed. Matching is token based, so `git status`
+allows `git status --short` but not `git statusx`; the trailing operator must match
+exactly, so `git status` does not cover the first part of `git status && rm -rf /`
+(that needs `git status &&`). Entries containing `$(...)`, backticks or redirections
+are rejected, because such a part cannot be matched safely by a prefix.
 
 | Variable                          | Default | Meaning                                                        |
 |-----------------------------------|---------|----------------------------------------------------------------|
@@ -129,7 +135,8 @@ a line is several commands and a prefix cannot describe it safely.
 The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
 `POST /api/shell/allowlist` (`{"prefix":"mvn test","scope":"session|forever"}`),
 `DELETE /api/shell/allowlist?prefix=…&scope=…`, and pending questions are answered with
-`POST /api/shell/approvals/{id}` (`{"decision":"ALLOW_ONCE|ALLOW_SESSION|ALLOW_FOREVER|DENY"}`).
+`POST /api/shell/approvals/{id}` (`{"decision":"ALLOW_ONCE|ALLOW_SESSION|ALLOW_FOREVER|DENY",
+"prefix":"…"}`; the optional `prefix` picks one of the prefixes offered in the question).
 
 ## Run
 

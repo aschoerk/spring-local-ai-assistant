@@ -18,9 +18,10 @@ import java.util.Map;
  *   <li>{@code tool-call}    – the model asked for a tool ({@code id}, {@code name}, {@code arguments})</li>
  *   <li>{@code tool-result}  – the tool finished ({@code id}, {@code name}, {@code ok},
  *       {@code durationMs}, {@code chars}, {@code result} preview, {@code truncated})</li>
- *   <li>{@code shell-approval} – the shell tool asks whether a command may run without the
- *       timeout ({@code id}, {@code command}, {@code prefix}, {@code timeoutSeconds}); answer
- *       it with {@code POST /api/shell/approvals/{id}}</li>
+ *   <li>{@code shell-approval} – the shell tool asks whether one part of a command may run
+ *       without the timeout ({@code id}, {@code command}, {@code segment},
+ *       {@code separator}, {@code prefix}, {@code prefixes}, {@code timeoutSeconds});
+ *       answer it with {@code POST /api/shell/approvals/{id}}</li>
  * </ul>
  */
 @FunctionalInterface
