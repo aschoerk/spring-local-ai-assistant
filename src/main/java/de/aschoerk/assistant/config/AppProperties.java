@@ -23,6 +23,21 @@ public class AppProperties {
     private int shellMaxOutputChars = 20_000;
 
     /**
+     * Command prefixes that may run <em>without</em> the timeout, e.g. {@code mvn test}.
+     * Entries are single command prefixes (command name plus optional parameters), never
+     * complete command lines. They are edited on the settings page and persisted to
+     * {@code tool-settings.json}; the session-only allowlist lives in
+     * {@code ShellApprovalService} and is not persisted.
+     */
+    private List<String> shellAllowlist = new ArrayList<>();
+
+    /**
+     * How long a shell command waits for the user to answer the "run without timeout?"
+     * question. Without an answer the command runs with the normal timeout.
+     */
+    private int shellApprovalTimeoutSeconds = 120;
+
+    /**
      * Directory that holds the settings files (and usually the chat database and the
      * logs). The file and shell tools can neither read nor write it, so the API key in
      * {@code ai-settings.json} never reaches the model.
@@ -56,6 +71,14 @@ public class AppProperties {
     public void setShellTimeoutSeconds(int shellTimeoutSeconds) { this.shellTimeoutSeconds = shellTimeoutSeconds; }
     public int getShellMaxOutputChars() { return shellMaxOutputChars; }
     public void setShellMaxOutputChars(int shellMaxOutputChars) { this.shellMaxOutputChars = shellMaxOutputChars; }
+    public List<String> getShellAllowlist() { return shellAllowlist; }
+    public void setShellAllowlist(List<String> shellAllowlist) {
+        this.shellAllowlist = shellAllowlist == null ? new ArrayList<>() : new ArrayList<>(shellAllowlist);
+    }
+    public int getShellApprovalTimeoutSeconds() { return shellApprovalTimeoutSeconds; }
+    public void setShellApprovalTimeoutSeconds(int shellApprovalTimeoutSeconds) {
+        this.shellApprovalTimeoutSeconds = shellApprovalTimeoutSeconds;
+    }
     public String getConfigDir() { return configDir; }
     public void setConfigDir(String configDir) { this.configDir = configDir; }
     public boolean isShellSandbox() { return shellSandbox; }

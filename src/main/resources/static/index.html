@@ -307,6 +307,42 @@
     </div>
   </div>
 
+  <!-- Shell approval: the model wants to run a command without the timeout -->
+  <div x-show="approval.open" x-cloak
+       class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl flex flex-col">
+      <div class="px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Run this command without a timeout?</h2>
+      </div>
+      <div class="p-4 text-sm space-y-3">
+        <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto"
+             x-text="approval.command"></pre>
+        <p class="text-xs text-gray-600">
+          Allowlist prefix:
+          <code class="bg-gray-100 px-1 rounded" x-text="approval.prefix"></code>
+          — commands starting with it run unbounded from now on.
+        </p>
+        <p class="text-xs text-amber-700" x-show="approval.remaining > 0">
+          Without an answer the command runs with the normal timeout in
+          <span x-text="approval.remaining"></span> s.
+        </p>
+        <p class="text-xs text-gray-500" x-show="approval.remaining <= 0">
+          No answer in time — the command runs with the normal timeout.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <button @click="answerApproval('ALLOW_ONCE')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow once</button>
+          <button @click="answerApproval('ALLOW_SESSION')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
+          <button @click="answerApproval('ALLOW_FOREVER')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+          <button @click="answerApproval('DENY')"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Markdown editor, opened by double-clicking an answer -->
   <div x-show="editor.open" x-cloak @keydown.escape.window="closeEditor()"
        @keydown.ctrl.enter.prevent="saveEditor()" @keydown.meta.enter.prevent="saveEditor()"
@@ -373,6 +409,7 @@
         loadingModels: false,
         streaming: false,
         abortController: null,
+        approval: { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null },
         editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         _scrollTimer: null,
         _lastScrollAt: 0,
@@ -935,6 +972,9 @@
                 state: 'running', ok: true, result: '', durationMs: null, open: false
               });
               break;
+            case 'shell-approval':
+              this.showApproval(payload);
+              break;
             case 'tool-result': {
               const tool = msg.tools.find(t => t.id && t.id === payload.id)
                 || msg.tools.find(t => t.state === 'running')
@@ -985,6 +1025,47 @@
             localStorage.setItem('activeConversationId', payload.conversationId);
           }
           if (payload.title) this.activeTitle = payload.title;
+        },
+
+        // ------------------------------------------------------- shell approval
+
+        /** The shell tool asks whether a command may run without the timeout. */
+        showApproval(payload) {
+          if (this.approval.timer) clearInterval(this.approval.timer);
+          this.approval = {
+            open: true,
+            id: payload.id,
+            command: payload.command || '',
+            prefix: payload.prefix || '',
+            remaining: payload.timeoutSeconds || 0,
+            timer: null
+          };
+          if (this.approval.remaining > 0) {
+            this.approval.timer = setInterval(() => {
+              this.approval.remaining = Math.max(0, this.approval.remaining - 1);
+              if (this.approval.remaining === 0) {
+                clearInterval(this.approval.timer);
+                this.approval.timer = null;
+                this.approval.open = false;
+              }
+            }, 1000);
+          }
+        },
+
+        async answerApproval(decision) {
+          const id = this.approval.id;
+          if (this.approval.timer) clearInterval(this.approval.timer);
+          this.approval = { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null };
+          if (!id) return;
+          try {
+            await fetch('/api/shell/approvals/' + encodeURIComponent(id), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ decision })
+            });
+          } catch (e) {
+            this.setStatus('Could not send the approval: ' + e.message, false);
+          }
         },
 
         // ------------------------------------------------------------- Markdown editor

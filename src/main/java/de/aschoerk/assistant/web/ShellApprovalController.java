@@ -1,0 +1,100 @@
+package de.aschoerk.assistant.web;
+
+import de.aschoerk.assistant.service.ToolSettingsService;
+import de.aschoerk.assistant.tools.ShellApprovalService;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Answers the shell tool's "may this run without a timeout?" questions and manages the
+ * allowlists.
+ *
+ * <ul>
+ *   <li>{@code GET  /api/shell/approvals}          – questions waiting for an answer</li>
+ *   <li>{@code POST /api/shell/approvals/{id}}     – answer one ({@code decision}: ALLOW_ONCE,
+ *       ALLOW_SESSION, ALLOW_FOREVER or DENY)</li>
+ *   <li>{@code GET  /api/shell/allowlist}          – session and persistent prefixes</li>
+ *   <li>{@code POST /api/shell/allowlist}          – add a prefix ({@code scope}: session|forever)</li>
+ *   <li>{@code DELETE /api/shell/allowlist}        – remove a prefix ({@code scope}: session|forever)</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/api/shell")
+public class ShellApprovalController {
+
+    private final ShellApprovalService approvals;
+    private final ToolSettingsService toolSettings;
+
+    public ShellApprovalController(ShellApprovalService approvals,
+                                   ToolSettingsService toolSettings) {
+        this.approvals = approvals;
+        this.toolSettings = toolSettings;
+    }
+
+    @GetMapping("/approvals")
+    public List<ShellApprovalService.PendingApproval> pending() {
+        return approvals.pending();
+    }
+
+    @PostMapping("/approvals/{id}")
+    public ResponseEntity<?> answer(@PathVariable String id,
+                                    @RequestBody(required = false) Map<String, String> body) {
+        String decision = body == null ? null : body.get("decision");
+        if (decision == null || decision.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "decision is required."));
+        }
+        if (!approvals.answer(id, decision)) {
+            return ResponseEntity.status(404).body(Map.of(
+                "error", "Unknown or already answered approval: " + id));
+        }
+        return ResponseEntity.ok(Map.of("ok", true, "decision", decision.toUpperCase()));
+    }
+
+    @GetMapping("/allowlist")
+    public Map<String, Object> allowlist() {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("session", approvals.sessionAllowlist());
+        view.put("forever", approvals.persistentAllowlist());
+        return view;
+    }
+
+    @PostMapping("/allowlist")
+    public ResponseEntity<?> add(@RequestBody(required = false) Map<String, String> body) {
+        String prefix = body == null ? null : body.get("prefix");
+        String scope = body == null || body.get("scope") == null ? "session" : body.get("scope");
+        if ("forever".equalsIgnoreCase(scope)) {
+            String normalized = toolSettings.addPersistentAllowlist(prefix);
+            if (normalized == null) {
+                return ResponseEntity.badRequest().body(Map.of("error",
+                    "A prefix must be a single command (name plus optional parameters), "
+                        + "without ;, &&, |, $(...) or redirections."));
+            }
+            return ResponseEntity.ok(allowlist());
+        }
+        String normalized = approvals.allowForSession(prefix);
+        if (normalized == null) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                "A prefix must be a single command (name plus optional parameters), "
+                    + "without ;, &&, |, $(...) or redirections."));
+        }
+        return ResponseEntity.ok(allowlist());
+    }
+
+    @DeleteMapping("/allowlist")
+    public ResponseEntity<?> remove(@RequestParam(required = false) String prefix,
+                                    @RequestParam(required = false, defaultValue = "session") String scope) {
+        if (prefix == null || prefix.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "prefix is required."));
+        }
+        if ("forever".equalsIgnoreCase(scope)) {
+            toolSettings.removePersistentAllowlist(prefix);
+        } else {
+            approvals.revokeSession(prefix);
+        }
+        return ResponseEntity.ok(allowlist());
+    }
+}

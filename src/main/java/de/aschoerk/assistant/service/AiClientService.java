@@ -10,6 +10,7 @@ import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.ToolInvocationContext;
 import de.aschoerk.assistant.tools.WebFetchTools;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
@@ -1070,7 +1071,10 @@ public class AiClientService {
                 fetchCalls[0]++;
             }
             try {
-                result = executeTool(draft.name, arguments);
+                // Tools that need to talk to the UI (the shell approval question) read the
+                // listener from here; Spring AI cannot pass it as a tool argument.
+                result = ToolInvocationContext.withListener(listener,
+                    () -> executeTool(draft.name, arguments));
             } catch (RuntimeException | Error e) {
                 ok = false;
                 result = "Tool '" + draft.name + "' failed: " + rootMessage(e);

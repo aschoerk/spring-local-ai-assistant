@@ -285,6 +285,12 @@ public class ChatController {
             send(event, data);
         }
 
+        /** The browser can answer the shell tool's approval question. */
+        @Override
+        public boolean interactive() {
+            return true;
+        }
+
         private synchronized void send(String event, Map<String, Object> data) {
             if (closed) {
                 return;

@@ -99,6 +99,38 @@ An optional allow/deny list of host suffixes narrows the reachable hosts further
 Configure it under `app.fetch` (`FETCH_ENABLED`, `FETCH_TIMEOUT_SECONDS`,
 `FETCH_MAX_CHARS`, `FETCH_ALLOWLIST`, `FETCH_DENYLIST`) or on the settings page.
 
+### Running shell commands without a timeout
+
+A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
+for a build or a test run, so the shell tool asks before it runs a command unbounded:
+the chat UI shows the command and the allowlist prefix it would add, and offers
+
+- **Allow once** – this command runs without a timeout, nothing is remembered,
+- **Allow for this session** – the prefix is remembered until the app restarts,
+- **Always allow** – the prefix is written to `tool-settings.json` and can be edited on
+  the settings page,
+- **Deny** – the command is not run at all.
+
+If nobody answers within `SHELL_APPROVAL_TIMEOUT_SECONDS` (default 120), the command runs
+with the normal timeout, so an unattended assistant never blocks forever. A blocking
+`POST /api/chat` call has no UI to ask, so it always uses the normal timeout.
+
+Allowlist entries are **single command prefixes** — a command name plus optional
+parameters such as `mvn test` or `git status` — never complete command lines. Matching is
+token based, so `git status` allows `git status --short` but not `git statusx`. Entries
+containing `;`, `&&`, `|`, `$(...)`, backticks or redirections are rejected, because such
+a line is several commands and a prefix cannot describe it safely.
+
+| Variable                          | Default | Meaning                                                        |
+|-----------------------------------|---------|----------------------------------------------------------------|
+| `SHELL_ALLOWLIST`                 | *(empty)* | Comma separated prefixes that may run without the timeout.   |
+| `SHELL_APPROVAL_TIMEOUT_SECONDS`  | `120`   | How long the approval question waits for an answer.            |
+
+The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
+`POST /api/shell/allowlist` (`{"prefix":"mvn test","scope":"session|forever"}`),
+`DELETE /api/shell/allowlist?prefix=…&scope=…`, and pending questions are answered with
+`POST /api/shell/approvals/{id}` (`{"decision":"ALLOW_ONCE|ALLOW_SESSION|ALLOW_FOREVER|DENY"}`).
+
 ## Run
 
 ```bash
@@ -120,7 +152,9 @@ It changes and persists the following without restarting the application:
   limit, plus a *Test search* box. An empty base URL disables web search.
 - **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.
 - **Shell and file tools** – allowed base path, whether the shell tool is enabled, its timeout
-  and output limit. The page also shows which settings files are protected from the tools.
+  and output limit, and the allowlist of command prefixes that run without the timeout
+  (forever and session-only). The page also shows which settings files are protected from
+  the tools.
 
 Values are written to `ai-settings.json` / `tool-settings.json` (configurable via
 `AI_SETTINGS_FILE` / `TOOLS_SETTINGS_FILE`). The environment variables above only provide

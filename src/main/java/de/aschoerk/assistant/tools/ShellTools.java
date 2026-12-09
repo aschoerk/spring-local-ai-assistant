@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.tools;
 
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.service.ChatEventListener;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
@@ -50,17 +51,28 @@ public class ShellTools {
         List.of("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL");
 
     private final AppProperties props;
+    private final ShellApprovalService approvals;
     private final String shellExecutable;
     /** {@code setpriv} path when available, so commands run with no-new-privs. */
     private final String setprivExecutable;
     /** {@code bwrap} path when available; used to mask the configuration directory. */
     private final String bwrapExecutable;
 
-    public ShellTools(AppProperties props) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public ShellTools(AppProperties props, ShellApprovalService approvals) {
         this.props = props;
+        this.approvals = approvals;
         this.shellExecutable = detectShell();
         this.setprivExecutable = detectSetpriv();
         this.bwrapExecutable = detectBwrap();
+    }
+
+    /**
+     * Shell tools without an approval prompt: commands always run with the configured
+     * timeout. Used by tests and by direct (non-chat) invocations.
+     */
+    public ShellTools(AppProperties props) {
+        this(props, new ShellApprovalService(props, null));
     }
 
     private static String detectShell() {
@@ -103,7 +115,8 @@ public class ShellTools {
         Commands run non-interactively, so avoid programs that wait for input; \
         add flags such as -y, --no-pager or redirect stdin where needed. \
         The command has a limited runtime, so long-running processes should be started detached \
-        (e.g. with nohup ... &) or avoided. \
+        (e.g. with nohup ... &) or avoided. The user is asked whether the command may run \
+        without that timeout; allowlisted command prefixes run unbounded right away. \
         The configuration directory (settings files, API key) is not readable or writable from \
         the shell, and only a small set of environment variables is passed through.""")
     public String runShellCommand(String command, String workingDirectory) {
@@ -135,6 +148,15 @@ public class ShellTools {
                 "to accept that risk.";
         }
 
+        ShellApprovalService.Decision decision = approvals.requestApproval(
+            command, ToolInvocationContext.listener());
+        if (decision == ShellApprovalService.Decision.DENY) {
+            return "Refused: the user did not allow this command to run.";
+        }
+        // ALLOW_ONCE / ALLOW_SESSION / ALLOW_FOREVER run without a timeout; TIMEOUT (nobody
+        // answered) falls back to the configured limit so an unattended run cannot hang.
+        boolean unbounded = decision != ShellApprovalService.Decision.TIMEOUT;
+
         Process proc = null;
         try {
             int timeoutSeconds = props.getShellTimeoutSeconds();
@@ -164,7 +186,9 @@ public class ShellTools {
             Thread outReader = Thread.ofVirtual().start(() -> drain(process.getInputStream(), stdout));
             Thread errReader = Thread.ofVirtual().start(() -> drain(process.getErrorStream(), stderr));
 
-            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            boolean finished = unbounded
+                ? waitUnbounded(process)
+                : process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroy();
                 if (!process.waitFor(3, TimeUnit.SECONDS)) {
@@ -187,6 +211,8 @@ public class ShellTools {
             sb.append("exitCode: ").append(finished ? process.exitValue() : "timeout");
             if (!finished) {
                 sb.append(" (killed after ").append(timeoutSeconds).append("s)");
+            } else if (unbounded) {
+                sb.append(" (no timeout)");
             }
             sb.append("\nworkingDirectory: ").append(cwd);
             sb.append("\nstdout:\n").append(truncate(stdout.toString(StandardCharsets.UTF_8)));
@@ -203,6 +229,17 @@ public class ShellTools {
                 proc.destroyForcibly();
             }
             return "Error: " + e.getMessage();
+        }
+    }
+
+    /** Waits for the process without a timeout; returns false only when interrupted. */
+    private static boolean waitUnbounded(Process process) {
+        try {
+            process.waitFor();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

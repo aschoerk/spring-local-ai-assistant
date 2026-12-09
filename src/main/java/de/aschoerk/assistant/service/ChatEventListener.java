@@ -18,6 +18,9 @@ import java.util.Map;
  *   <li>{@code tool-call}    – the model asked for a tool ({@code id}, {@code name}, {@code arguments})</li>
  *   <li>{@code tool-result}  – the tool finished ({@code id}, {@code name}, {@code ok},
  *       {@code durationMs}, {@code chars}, {@code result} preview, {@code truncated})</li>
+ *   <li>{@code shell-approval} – the shell tool asks whether a command may run without the
+ *       timeout ({@code id}, {@code command}, {@code prefix}, {@code timeoutSeconds}); answer
+ *       it with {@code POST /api/shell/approvals/{id}}</li>
  * </ul>
  */
 @FunctionalInterface
@@ -28,4 +31,13 @@ public interface ChatEventListener {
     };
 
     void onEvent(String type, Map<String, Object> data);
+
+    /**
+     * Whether the user can answer a question through this listener (the chat UI can, a
+     * blocking API call cannot). Tools that need a decision fall back to a safe default
+     * instead of waiting when this is {@code false}.
+     */
+    default boolean interactive() {
+        return false;
+    }
 }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.config.ToolSettings;
+import de.aschoerk.assistant.tools.ShellCommand;
 import de.aschoerk.assistant.web.ToolSettingsRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,7 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -72,6 +75,41 @@ public class ToolSettingsService {
         return merged.toView();
     }
 
+    /**
+     * Adds a command prefix to the persisted allowlist and writes the settings file.
+     * Returns the normalised prefix, or {@code null} when it is not a single command.
+     */
+    public synchronized String addPersistentAllowlist(String prefix) {
+        String normalized = ShellCommand.normalizePrefix(prefix);
+        if (normalized == null) {
+            return null;
+        }
+        List<String> updated = new ArrayList<>(props.getShellAllowlist());
+        if (!updated.contains(normalized)) {
+            updated.add(normalized);
+            props.setShellAllowlist(updated);
+            persist(current());
+            LOG.info("Shell allowlist (forever) += '{}'", normalized);
+        }
+        return normalized;
+    }
+
+    /** Removes a command prefix from the persisted allowlist and writes the settings file. */
+    public synchronized boolean removePersistentAllowlist(String prefix) {
+        String normalized = ShellCommand.normalizePrefix(prefix);
+        if (normalized == null) {
+            return false;
+        }
+        List<String> updated = new ArrayList<>(props.getShellAllowlist());
+        if (!updated.remove(normalized)) {
+            return false;
+        }
+        props.setShellAllowlist(updated);
+        persist(current());
+        LOG.info("Shell allowlist (forever) -= '{}'", normalized);
+        return true;
+    }
+
     /** Candidate settings for a test run — merged from the request but not applied. */
     public AppProperties.Search candidateSearch(ToolSettingsRequest request) {
         ToolSettings s = request == null ? current() : merge(current(), request);
@@ -95,6 +133,7 @@ public class ToolSettingsService {
             req.shellEnabled() != null ? req.shellEnabled() : base.shellEnabled(),
             req.shellTimeoutSeconds() != null ? req.shellTimeoutSeconds() : base.shellTimeoutSeconds(),
             req.shellMaxOutputChars() != null ? req.shellMaxOutputChars() : base.shellMaxOutputChars(),
+            req.shellAllowlist() != null ? normalizeAllowlist(req.shellAllowlist()) : base.shellAllowlist(),
             req.searchBaseUrl() != null ? req.searchBaseUrl().trim() : base.searchBaseUrl(),
             req.searchMaxResults() != null ? req.searchMaxResults() : base.searchMaxResults(),
             hasText(req.searchLanguage()) ? req.searchLanguage().trim() : base.searchLanguage(),
@@ -115,6 +154,7 @@ public class ToolSettingsService {
         props.setShellEnabled(s.shellEnabled());
         props.setShellTimeoutSeconds(s.shellTimeoutSeconds());
         props.setShellMaxOutputChars(s.shellMaxOutputChars());
+        props.setShellAllowlist(s.shellAllowlist());
 
         AppProperties.Search search = props.getSearch();
         search.setBaseUrl(s.searchBaseUrl());
@@ -141,6 +181,14 @@ public class ToolSettingsService {
         }
         if (s.shellMaxOutputChars() < 100 || s.shellMaxOutputChars() > 200_000) {
             return "Shell max output must be between 100 and 200000 characters.";
+        }
+        if (s.shellAllowlist() != null) {
+            for (String entry : s.shellAllowlist()) {
+                if (ShellCommand.normalizePrefix(entry) == null) {
+                    return "Allowlist entry '" + entry + "' is not a single command prefix "
+                        + "(no ;, &&, |, $(...) or redirections).";
+                }
+            }
         }
         if (s.searchEnabled()) {
             String url = s.searchBaseUrl().toLowerCase(Locale.ROOT);
@@ -177,6 +225,7 @@ public class ToolSettingsService {
                 root.path("shellEnabled").asBoolean(defaults.shellEnabled()),
                 root.path("shellTimeoutSeconds").asInt(defaults.shellTimeoutSeconds()),
                 root.path("shellMaxOutputChars").asInt(defaults.shellMaxOutputChars()),
+                readAllowlist(root.path("shellAllowlist"), defaults.shellAllowlist()),
                 root.path("searchBaseUrl").asText(defaults.searchBaseUrl()),
                 root.path("searchMaxResults").asInt(defaults.searchMaxResults()),
                 firstNonBlank(root.path("searchLanguage").asText(""), defaults.searchLanguage()),
@@ -206,6 +255,7 @@ public class ToolSettingsService {
             data.put("shellEnabled", s.shellEnabled());
             data.put("shellTimeoutSeconds", s.shellTimeoutSeconds());
             data.put("shellMaxOutputChars", s.shellMaxOutputChars());
+            data.put("shellAllowlist", s.shellAllowlist() == null ? List.of() : s.shellAllowlist());
             data.put("searchBaseUrl", s.searchBaseUrl());
             data.put("searchMaxResults", s.searchMaxResults());
             data.put("searchLanguage", s.searchLanguage());
@@ -237,6 +287,30 @@ public class ToolSettingsService {
 
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    /** Normalises allowlist entries, dropping blanks and duplicates. */
+    private static List<String> normalizeAllowlist(List<String> entries) {
+        List<String> normalized = new ArrayList<>();
+        for (String entry : entries) {
+            String prefix = ShellCommand.normalizePrefix(entry);
+            if (prefix != null && !normalized.contains(prefix)) {
+                normalized.add(prefix);
+            }
+        }
+        return normalized;
+    }
+
+    /** Reads the persisted allowlist array, falling back to the defaults when absent. */
+    private static List<String> readAllowlist(JsonNode node, List<String> defaults) {
+        if (node == null || !node.isArray()) {
+            return defaults;
+        }
+        List<String> entries = new ArrayList<>();
+        for (JsonNode entry : node) {
+            entries.add(entry.asText(""));
+        }
+        return normalizeAllowlist(entries);
     }
 
     private static String firstNonBlank(String... values) {

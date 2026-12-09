@@ -3,6 +3,7 @@ package de.aschoerk.assistant.config;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -17,6 +18,7 @@ public record ToolSettings(
         boolean shellEnabled,
         int shellTimeoutSeconds,
         int shellMaxOutputChars,
+        List<String> shellAllowlist,
         String searchBaseUrl,
         int searchMaxResults,
         String searchLanguage,
@@ -37,6 +39,7 @@ public record ToolSettings(
             props.isShellEnabled(),
             props.getShellTimeoutSeconds(),
             props.getShellMaxOutputChars(),
+            List.copyOf(props.getShellAllowlist()),
             search.getBaseUrl(),
             search.getMaxResults(),
             search.getLanguage(),
@@ -62,6 +65,7 @@ public record ToolSettings(
         view.put("shellEnabled", shellEnabled);
         view.put("shellTimeoutSeconds", shellTimeoutSeconds);
         view.put("shellMaxOutputChars", shellMaxOutputChars);
+        view.put("shellAllowlist", shellAllowlist == null ? List.of() : shellAllowlist);
         view.put("searchBaseUrl", searchBaseUrl);
         view.put("searchEnabled", searchEnabled());
         view.put("searchMaxResults", searchMaxResults);

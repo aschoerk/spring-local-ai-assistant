@@ -31,6 +31,13 @@ app:
   shell-enabled: ${SHELL_ENABLED:true}
   shell-timeout-seconds: ${SHELL_TIMEOUT_SECONDS:60}
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
+  # Command prefixes that may run without the timeout (e.g. "mvn test"). The shell tool
+  # asks the user in the chat UI before running a command unbounded; the answer can be
+  # remembered for the session or forever (persisted in tool-settings.json).
+  shell-allowlist: ${SHELL_ALLOWLIST:}
+  # How long the approval question waits for an answer before the command runs with the
+  # normal timeout (so an unattended assistant never blocks forever).
+  shell-approval-timeout-seconds: ${SHELL_APPROVAL_TIMEOUT_SECONDS:120}
   # The settings files hold the API key, so the file and shell tools refuse them.
   # Empty protects only the settings files themselves; set it to the run directory
   # (`just run-as`, Docker) to hide the whole directory. `off` disables the protection.

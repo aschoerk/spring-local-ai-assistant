@@ -292,6 +292,61 @@
         </div>
       </div>
 
+      <!-- Allowlist: command prefixes that run without the timeout -->
+      <div class="mt-4 pt-3 border-t text-sm">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="font-medium text-gray-800">Commands without timeout</h3>
+          <span class="text-xs text-gray-500">prefixes, not full command lines</span>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">
+          The shell tool asks before running a command without the timeout. Prefixes listed here
+          are allowed right away; the session list is forgotten when the app restarts.
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <div class="text-xs font-medium text-gray-600 mb-1">Forever (saved in tool-settings.json)</div>
+            <ul class="space-y-1">
+              <template x-for="p in tools.shellAllowlist || []" :key="'f-' + p">
+                <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+                  <code class="flex-1 text-xs truncate" x-text="p"></code>
+                  <button @click="removeAllowlist(p, 'forever')" title="Remove"
+                          class="text-gray-400 hover:text-red-600">×</button>
+                </li>
+              </template>
+              <li x-show="!(tools.shellAllowlist || []).length" class="text-xs text-gray-400">none</li>
+            </ul>
+          </div>
+          <div>
+            <div class="text-xs font-medium text-gray-600 mb-1">This session only</div>
+            <ul class="space-y-1">
+              <template x-for="p in sessionAllowlist" :key="'s-' + p">
+                <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+                  <code class="flex-1 text-xs truncate" x-text="p"></code>
+                  <button @click="removeAllowlist(p, 'session')" title="Remove"
+                          class="text-gray-400 hover:text-red-600">×</button>
+                </li>
+              </template>
+              <li x-show="!sessionAllowlist.length" class="text-xs text-gray-400">none</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="flex gap-2 mt-2">
+          <input x-model="newAllowlistPrefix" @keyup.enter="addAllowlist('forever')"
+                 class="flex-1 border rounded px-2 py-1.5 text-sm"
+                 placeholder="e.g. mvn test (command name plus optional parameters)"/>
+          <button @click="addAllowlist('forever')" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-50">
+            Allow forever
+          </button>
+          <button @click="addAllowlist('session')" :disabled="busy"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-50">
+            Allow this session
+          </button>
+        </div>
+      </div>
+
       <div class="mt-3 pt-3 border-t text-xs text-gray-600 space-y-1">
         <p x-show="!tools.configProtectionDisabled">
           <span class="font-medium">Protected settings files:</span>
@@ -353,6 +408,8 @@
         searchPreview: '',
         searchPreviewOk: true,
         searching: false,
+        sessionAllowlist: [],
+        newAllowlistPrefix: '',
 
         async init() {
           try {
@@ -364,6 +421,7 @@
             this.providers = presets;
             this.applyLlm(llm);
             this.applyTools(toolSettings);
+            await this.loadAllowlist();
             await this.loadModels(false);
           } catch (e) {
             this.setStatus('Could not load settings: ' + e.message, false);
@@ -604,6 +662,64 @@
             shellTimeoutSeconds: this.toolsForm.shellTimeoutSeconds,
             shellMaxOutputChars: this.toolsForm.shellMaxOutputChars
           }, 'Saved tool settings');
+        },
+
+        // ------------------------------------------------------- shell allowlist
+
+        async loadAllowlist() {
+          try {
+            const data = await fetch('/api/shell/allowlist').then(r => r.json());
+            this.sessionAllowlist = data.session || [];
+            this.tools.shellAllowlist = data.forever || [];
+          } catch (e) {
+            this.setStatus('Could not load the shell allowlist: ' + e.message, false);
+          }
+        },
+
+        async addAllowlist(scope) {
+          const prefix = (this.newAllowlistPrefix || '').trim();
+          if (!prefix) return;
+          this.busy = true;
+          try {
+            const res = await fetch('/api/shell/allowlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prefix, scope })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              this.setStatus('Could not add the prefix: ' + (data.error || res.status), false);
+              return;
+            }
+            this.sessionAllowlist = data.session || [];
+            this.tools.shellAllowlist = data.forever || [];
+            this.newAllowlistPrefix = '';
+            this.setStatus(`Allowed '${prefix}' ${scope === 'forever' ? 'forever' : 'for this session'}`, true);
+          } catch (e) {
+            this.setStatus('Could not add the prefix: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
+        },
+
+        async removeAllowlist(prefix, scope) {
+          this.busy = true;
+          try {
+            const res = await fetch('/api/shell/allowlist?scope=' + encodeURIComponent(scope)
+              + '&prefix=' + encodeURIComponent(prefix), { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) {
+              this.setStatus('Could not remove the prefix: ' + (data.error || res.status), false);
+              return;
+            }
+            this.sessionAllowlist = data.session || [];
+            this.tools.shellAllowlist = data.forever || [];
+            this.setStatus(`Removed '${prefix}'`, true);
+          } catch (e) {
+            this.setStatus('Could not remove the prefix: ' + e.message, false);
+          } finally {
+            this.busy = false;
+          }
         },
 
         saveFetch() {
