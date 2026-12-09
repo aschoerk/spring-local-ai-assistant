@@ -9,17 +9,26 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Runs shell commands on the local machine as the current (non-privileged) user.
  * Privilege-escalation commands are rejected; everything else is allowed.
+ *
+ * <p>Commands run inside a <a href="https://github.com/containers/bubblewrap">bubblewrap</a>
+ * sandbox when it is available: the configuration directory (which holds
+ * {@code ai-settings.json} with the API key) is replaced by an empty, read-only tmpfs,
+ * and the environment is scrubbed down to a small allowlist so secrets passed to the
+ * JVM as environment variables do not leak through {@code env}.</p>
  */
 @Component
 public class ShellTools {
@@ -33,15 +42,25 @@ public class ShellTools {
         Set.of("env", "nohup", "exec", "command", "builtin", "time", "nice",
                "ionice", "stdbuf", "timeout", "xargs", "watch", "setsid");
 
+    /**
+     * Environment variables passed into the sandbox. Everything else — notably
+     * {@code AI_API_KEY} / {@code OPENROUTER_API_KEY} — is dropped.
+     */
+    private static final List<String> PASSTHROUGH_ENV =
+        List.of("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL");
+
     private final AppProperties props;
     private final String shellExecutable;
     /** {@code setpriv} path when available, so commands run with no-new-privs. */
     private final String setprivExecutable;
+    /** {@code bwrap} path when available; used to mask the configuration directory. */
+    private final String bwrapExecutable;
 
     public ShellTools(AppProperties props) {
         this.props = props;
         this.shellExecutable = detectShell();
         this.setprivExecutable = detectSetpriv();
+        this.bwrapExecutable = detectBwrap();
     }
 
     private static String detectShell() {
@@ -67,6 +86,15 @@ public class ShellTools {
         return null;
     }
 
+    private static String detectBwrap() {
+        for (String candidate : List.of("/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap")) {
+            if (new File(candidate).canExecute()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     @Tool(description = """
         Execute a shell command on the local machine as the current non-privileged user and return \
         its exit code, stdout and stderr. Use this for anything the other tools cannot do: \
@@ -75,7 +103,9 @@ public class ShellTools {
         Commands run non-interactively, so avoid programs that wait for input; \
         add flags such as -y, --no-pager or redirect stdin where needed. \
         The command has a limited runtime, so long-running processes should be started detached \
-        (e.g. with nohup ... &) or avoided.""")
+        (e.g. with nohup ... &) or avoided. \
+        The configuration directory (settings files, API key) is not readable or writable from \
+        the shell, and only a small set of environment variables is passed through.""")
     public String runShellCommand(String command, String workingDirectory) {
         if (!props.isShellEnabled()) {
             return "Shell tool is disabled. Enable it on the settings page.";
@@ -96,6 +126,15 @@ public class ShellTools {
             return "Error: " + e.getMessage();
         }
 
+        List<Path> maskedDirs = maskedDirectories();
+        List<Path> maskedFileList = maskedFiles(maskedDirs);
+        if (props.isShellSandbox() && bwrapExecutable == null
+                && !(maskedDirs.isEmpty() && maskedFileList.isEmpty())) {
+            return "Error: the shell sandbox is unavailable (bubblewrap is not installed), so the " +
+                "settings files could be read. Install 'bwrap' or set SHELL_SANDBOX=false " +
+                "to accept that risk.";
+        }
+
         Process proc = null;
         try {
             int timeoutSeconds = props.getShellTimeoutSeconds();
@@ -104,6 +143,9 @@ public class ShellTools {
                 // Kernel backstop: no setuid binary may gain privileges from here on.
                 argv.add(setprivExecutable);
                 argv.add("--no-new-privs");
+            }
+            if (props.isShellSandbox() && bwrapExecutable != null) {
+                argv.addAll(sandboxArguments(cwd, maskedDirs, maskedFileList));
             }
             argv.add(shellExecutable);
             argv.add("-c");
@@ -135,6 +177,12 @@ public class ShellTools {
                 errReader.join(5000);
             }
 
+            String err = stderr.toString(StandardCharsets.UTF_8);
+            if (finished && process.exitValue() != 0 && err.startsWith("bwrap:")) {
+                return "Error: the shell sandbox could not be started: " + err.trim()
+                    + "\nInstall bubblewrap or set SHELL_SANDBOX=false to run commands unsandboxed.";
+            }
+
             StringBuilder sb = new StringBuilder();
             sb.append("exitCode: ").append(finished ? process.exitValue() : "timeout");
             if (!finished) {
@@ -142,7 +190,7 @@ public class ShellTools {
             }
             sb.append("\nworkingDirectory: ").append(cwd);
             sb.append("\nstdout:\n").append(truncate(stdout.toString(StandardCharsets.UTF_8)));
-            sb.append("\nstderr:\n").append(truncate(stderr.toString(StandardCharsets.UTF_8)));
+            sb.append("\nstderr:\n").append(truncate(err));
             return sb.toString();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -158,6 +206,124 @@ public class ShellTools {
         }
     }
 
+    /**
+     * The directories replaced by an empty tmpfs inside the sandbox. The allowed base path
+     * is excluded: it is bound back afterwards, so a sandbox directory nested in the
+     * configuration directory stays usable.
+     */
+    private List<Path> maskedDirectories() {
+        List<Path> masked = new ArrayList<>();
+        Path base = props.allowedBaseDirectory();
+        for (Path dir : props.protectedDirectories()) {
+            if (dir.getParent() == null) {
+                continue; // never mask "/" — that would wipe /dev, /proc and the base bind
+            }
+            if (base != null && dir.equals(base)) {
+                continue; // the user explicitly shared the configuration directory
+            }
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            masked.add(dir);
+        }
+        return masked;
+    }
+
+    /**
+     * The settings files replaced by {@code /dev/null} inside the sandbox. Files inside a
+     * masked directory are skipped — the directory mask already hides them.
+     */
+    private List<Path> maskedFiles(List<Path> maskedDirs) {
+        List<Path> masked = new ArrayList<>();
+        for (Path file : props.protectedFiles()) {
+            if (!Files.isRegularFile(file)) {
+                continue;
+            }
+            boolean insideMaskedDir = false;
+            for (Path dir : maskedDirs) {
+                if (file.startsWith(dir)) {
+                    insideMaskedDir = true;
+                    break;
+                }
+            }
+            if (!insideMaskedDir) {
+                masked.add(file);
+            }
+        }
+        return masked;
+    }
+
+    /**
+     * bubblewrap arguments that bind the host read-write, mask the configuration
+     * directories and settings files, re-bind the allowed base path and scrub the
+     * environment.
+     */
+    private List<String> sandboxArguments(Path cwd, List<Path> maskedDirs, List<Path> maskedFiles) {
+        List<String> args = new ArrayList<>();
+        args.add(bwrapExecutable);
+        args.add("--bind");
+        args.add("/");
+        args.add("/");
+        args.add("--dev");
+        args.add("/dev");
+        args.add("--proc");
+        args.add("/proc");
+        args.add("--unshare-ipc");
+        args.add("--unshare-uts");
+        args.add("--unshare-cgroup-try");
+        args.add("--die-with-parent");
+        args.add("--new-session");
+
+        // Environment: only a small allowlist, so AI_API_KEY and friends never show up in `env`.
+        args.add("--clearenv");
+        Map<String, String> env = new LinkedHashMap<>();
+        for (String name : PASSTHROUGH_ENV) {
+            String value = System.getenv(name);
+            if (value != null && !value.isBlank()) {
+                env.put(name, value);
+            }
+        }
+        env.putIfAbsent("PATH", "/usr/local/bin:/usr/bin:/bin");
+        env.put("TMPDIR", "/tmp");
+        for (Map.Entry<String, String> entry : env.entrySet()) {
+            args.add("--setenv");
+            args.add(entry.getKey());
+            args.add(entry.getValue());
+        }
+
+        for (Path dir : maskedDirs) {
+            args.add("--tmpfs");
+            args.add(dir.toString());
+        }
+
+        Path base = props.allowedBaseDirectory();
+        if (base != null && Files.isDirectory(base)) {
+            args.add("--bind");
+            args.add(base.toString());
+            args.add(base.toString());
+        }
+
+        // Read-only only after the base path was bound back: bwrap cannot create a mount
+        // point inside a read-only tmpfs, and a bind mount stays writable when its parent
+        // is remounted read-only.
+        for (Path dir : maskedDirs) {
+            args.add("--remount-ro");
+            args.add(dir.toString());
+        }
+
+        // Individual settings files: an empty, read-only /dev/null in their place.
+        for (Path file : maskedFiles) {
+            args.add("--ro-bind");
+            args.add("/dev/null");
+            args.add(file.toString());
+        }
+
+        args.add("--chdir");
+        args.add(cwd.toString());
+        args.add("--");
+        return args;
+    }
+
     private Path resolveWorkingDirectory(String workingDirectory) throws IOException {
         Path basePath = Paths.get(props.getAllowedBasePath()).toAbsolutePath().normalize();
         if (workingDirectory == null || workingDirectory.isBlank() || ".".equals(workingDirectory)) {
@@ -170,6 +336,9 @@ public class ShellTools {
         resolved = resolved.toAbsolutePath().normalize();
         if (!resolved.toFile().isDirectory()) {
             throw new IOException("working directory does not exist: " + resolved);
+        }
+        if (props.isProtected(resolved)) {
+            throw new IOException("working directory is in the protected configuration directory: " + resolved);
         }
         return resolved;
     }

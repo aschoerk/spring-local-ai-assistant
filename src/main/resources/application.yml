@@ -31,6 +31,13 @@ app:
   shell-enabled: ${SHELL_ENABLED:true}
   shell-timeout-seconds: ${SHELL_TIMEOUT_SECONDS:60}
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
+  # The settings files hold the API key, so the file and shell tools refuse them.
+  # Empty protects only the settings files themselves; set it to the run directory
+  # (`just run-as`, Docker) to hide the whole directory. `off` disables the protection.
+  config-dir: ${CONFIG_DIR:}
+  # Run shell commands in a bubblewrap sandbox that masks the protected paths and
+  # passes only a small set of environment variables through. Needs `bwrap` installed.
+  shell-sandbox: ${SHELL_SANDBOX:true}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
   # Keep-alive frames on /api/chat/stream while a tool call keeps the answer silent

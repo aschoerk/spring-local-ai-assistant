@@ -92,4 +92,59 @@ class FileToolsTest {
 
         assertThat(tools(base).readFile("big.txt")).isEqualTo("File too large");
     }
+
+    // ------------------------------------------------- config directory protection
+
+    @Test
+    void refusesTheSettingsFiles(@TempDir Path base) throws Exception {
+        Path settings = base.resolve("ai-settings.json");
+        Files.writeString(settings, "{\"apiKey\":\"sk-secret\"}");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.getAi().setSettingsFile(settings.toString());
+        props.setToolsSettingsFile(base.resolve("tool-settings.json").toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.readFile("ai-settings.json"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): ai-settings.json");
+        assertThat(tools.writeFile("ai-settings.json", "{}"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): ai-settings.json");
+        // Other files in the same directory stay usable.
+        assertThat(tools.writeFile("notes.txt", "ok")).isEqualTo("Wrote notes.txt (2 chars)");
+    }
+
+    @Test
+    void refusesEverythingInsideTheConfiguredConfigDirectory(@TempDir Path base) throws Exception {
+        Path config = Files.createDirectories(base.resolve("config"));
+        Files.writeString(config.resolve("ai-settings.json"), "{\"apiKey\":\"sk-secret\"}");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.setConfigDir(config.toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.readFile("config/ai-settings.json"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): config/ai-settings.json");
+        assertThat(tools.listFiles("config"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): config");
+    }
+
+    @Test
+    void keepsTheBasePathUsableWhenItIsNestedInTheConfigDirectory(@TempDir Path root) throws Exception {
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Files.writeString(root.resolve("ai-settings.json"), "{\"apiKey\":\"sk-secret\"}");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.setConfigDir(root.toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.writeFile("notes.txt", "ok")).isEqualTo("Wrote notes.txt (2 chars)");
+        assertThat(tools.readFile("notes.txt")).isEqualTo("ok");
+    }
 }

@@ -42,6 +42,33 @@ export SEARXNG_BASE_URL=http://localhost:8888   # optional, this is the default
 
 Or put them in `application.yml` / a local profile (do not commit secrets).
 
+### Keeping the settings files away from the tools
+
+The settings files contain the API key, and the model controls the file and shell tools.
+Both therefore refuse the settings files:
+
+- `readFile` / `writeFile` / `listFiles` reject `ai-settings.json` and `tool-settings.json`
+  (and everything inside `CONFIG_DIR`, when set) with
+  `Path is in the protected configuration directory`.
+- Shell commands run inside a [bubblewrap](https://github.com/containers/bubblewrap)
+  sandbox: the settings files are replaced by an empty `/dev/null`, `CONFIG_DIR` by an
+  empty read-only tmpfs, and only a small set of environment variables (`PATH`, `HOME`,
+  `LANG`, …) is passed through — so `env` does not reveal `AI_API_KEY` either.
+
+| Variable        | Default | Meaning                                                                    |
+|-----------------|---------|----------------------------------------------------------------------------|
+| `CONFIG_DIR`    | *(empty)* | Empty protects only the settings files. Set it to the run directory (`just run-as`, Docker) to hide the whole directory. `off` disables the protection. |
+| `SHELL_SANDBOX` | `true`  | Run shell commands in the bubblewrap sandbox. Without `bwrap` installed the shell tool refuses to run while the settings files are protected. |
+
+The allowed base path always wins: a `shared/` directory nested inside `CONFIG_DIR`
+(the `just run-as` layout) stays readable and writable, while the settings files next to
+it stay hidden.
+
+> The sandbox is a strong obstacle, not a proof: it relies on bubblewrap being installed
+> and on the kernel refusing `/proc/<pid>/root` access across the sandbox boundary. Keep
+> the app running as an unprivileged user (see `PrivilegeGuard`) and do not share the
+> configuration directory with the tools.
+
 ### Enabling the SearXNG JSON API
 
 SearXNG only serves `format=json` when it is listed in `search.formats`. Add it to
@@ -93,7 +120,7 @@ It changes and persists the following without restarting the application:
   limit, plus a *Test search* box. An empty base URL disables web search.
 - **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.
 - **Shell and file tools** – allowed base path, whether the shell tool is enabled, its timeout
-  and output limit.
+  and output limit. The page also shows which settings files are protected from the tools.
 
 Values are written to `ai-settings.json` / `tool-settings.json` (configurable via
 `AI_SETTINGS_FILE` / `TOOLS_SETTINGS_FILE`). The environment variables above only provide
@@ -268,13 +295,15 @@ just run-as llmuser /home/llmuser-sub ""      # no debug agent
 The target user normally cannot read the checkout (home directories are `0700`),
 so the recipe installs the jar into the run directory. `ai-settings.json`,
 `tool-settings.json`, the `chat-history.mv.db` database and the `shared/` sandbox
-are created there too, and the process runs with `ALLOWED_BASE_PATH=<dir>/shared`.
+are created there too, and the process runs with `ALLOWED_BASE_PATH=<dir>/shared` and
+`CONFIG_DIR=<dir>`, so the tools cannot read the settings files next to the sandbox.
 `sudo` may prompt for your password, so run the recipe from your own terminal.
 
 The `app` container is built from the multi-stage `Dockerfile` (Maven build →
-`eclipse-temurin:21-jre`, running as the non-privileged `llmuser`). It is pointed at
-both mocks via environment variables, so the chat, model picker, *Test provider*,
-*Test model* and web-search buttons all work without a real API key.
+`eclipse-temurin:21-jre` with `bubblewrap` installed, running as the non-privileged
+`llmuser`). It is pointed at both mocks via environment variables, so the chat, model
+picker, *Test provider*, *Test model* and web-search buttons all work without a real API
+key.
 
 Persisted settings and the file/shell sandbox live in the `app-data` volume
 (`/data`), together with the H2 chat history (`CHAT_DB_FILE=/data/chat-history`).

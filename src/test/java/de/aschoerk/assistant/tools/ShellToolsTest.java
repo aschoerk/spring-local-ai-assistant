@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Unit tests for {@link ShellTools}: command execution, output capture, the
@@ -21,6 +22,9 @@ class ShellToolsTest {
     private static AppProperties props(Path base) {
         AppProperties props = new AppProperties();
         props.setAllowedBasePath(base.toString());
+        // These tests cover command execution, not the sandbox: run them unsandboxed so
+        // they do not depend on bubblewrap being installed.
+        props.setShellSandbox(false);
         return props;
     }
 
@@ -129,5 +133,99 @@ class ShellToolsTest {
     void rejectsAnEmptyCommand(@TempDir Path base) {
         assertThat(tools(base).runShellCommand("   ", null))
             .isEqualTo("Error: command must not be empty.");
+    }
+
+    // ------------------------------------------------- config directory protection
+
+    @Test
+    void refusesAWorkingDirectoryInTheProtectedConfigDirectory(@TempDir Path root) throws Exception {
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Path config = Files.createDirectories(root.resolve("config"));
+        AppProperties props = props(base);
+        props.setConfigDir(config.toString());
+
+        String out = new ShellTools(props).runShellCommand("pwd", "../config");
+
+        assertThat(out).startsWith("Error: working directory is in the protected configuration directory");
+    }
+
+    @Test
+    void masksTheConfigDirectoryInsideTheSandbox(@TempDir Path root) throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/bwrap")), "bubblewrap is not installed");
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Path config = Files.createDirectories(root.resolve("config"));
+        Path settings = config.resolve("ai-settings.json");
+        Files.writeString(settings, "{\"apiKey\":\"sk-super-secret\"}");
+
+        AppProperties props = props(base);
+        props.setConfigDir(config.toString());
+        props.setShellSandbox(true);
+
+        String out = new ShellTools(props).runShellCommand(
+            "cat " + settings + " 2>&1; echo x > " + config.resolve("new.json") + " 2>&1; echo done", null);
+
+        assertThat(out)
+            .doesNotContain("sk-super-secret")
+            .contains("done");
+        // The base path stays writable even though it is nested in the masked directory.
+        assertThat(new ShellTools(props).runShellCommand("echo hi > inside.txt && cat inside.txt", null))
+            .contains("stdout:\nhi");
+    }
+
+    @Test
+    void masksTheSettingsFilesInsideTheSandbox(@TempDir Path root) throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/bwrap")), "bubblewrap is not installed");
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Path settings = root.resolve("ai-settings.json");
+        Files.writeString(settings, "{\"apiKey\":\"sk-super-secret\"}");
+
+        AppProperties props = props(base);
+        props.getAi().setSettingsFile(settings.toString());
+        props.setToolsSettingsFile(root.resolve("tool-settings.json").toString());
+        props.setShellSandbox(true);
+
+        String out = new ShellTools(props).runShellCommand(
+            "cat " + settings + " 2>&1; echo x > " + settings + " 2>&1; echo done", null);
+
+        assertThat(out)
+            .doesNotContain("sk-super-secret")
+            .contains("done");
+        // The rest of the directory stays usable.
+        assertThat(new ShellTools(props).runShellCommand("ls " + root + " | wc -l", null))
+            .contains("exitCode: 0");
+    }
+
+    @Test
+    void doesNotLeakEnvironmentSecretsIntoTheSandbox(@TempDir Path root) throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/bwrap")), "bubblewrap is not installed");
+        Path base = Files.createDirectories(root.resolve("shared"));
+        AppProperties props = props(base);
+        props.setShellSandbox(true);
+
+        // The test JVM's environment is what the sandbox scrubs; assert the allowlist only.
+        String out = new ShellTools(props).runShellCommand("env | cut -d= -f1 | sort", null);
+
+        assertThat(out)
+            .doesNotContain("AI_API_KEY")
+            .doesNotContain("OPENROUTER_API_KEY")
+            .contains("PATH");
+    }
+
+    @Test
+    void refusesToRunWhenTheSandboxIsRequiredButMissing(@TempDir Path root) throws Exception {
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Path config = Files.createDirectories(root.resolve("config"));
+        AppProperties props = props(base);
+        props.setConfigDir(config.toString());
+        props.setShellSandbox(true);
+
+        ShellTools tools = new ShellTools(props);
+        // Only meaningful on machines without bubblewrap; with bwrap the command runs sandboxed.
+        String out = tools.runShellCommand("echo hi", null);
+        if (Files.isExecutable(Path.of("/usr/bin/bwrap"))) {
+            assertThat(out).contains("stdout:\nhi");
+        } else {
+            assertThat(out).startsWith("Error: the shell sandbox is unavailable");
+        }
     }
 }

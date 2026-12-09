@@ -39,6 +39,8 @@ services:
       SEARXNG_BASE_URL: http://searxng:8080
       # Persisted settings and the sandbox for file / shell tools.
       ALLOWED_BASE_PATH: /data/shared
+      # Masked from the file and shell tools (holds the API key).
+      CONFIG_DIR: /data
       AI_SETTINGS_FILE: /data/ai-settings.json
       TOOLS_SETTINGS_FILE: /data/tool-settings.json
       # File-based H2 database with the chat history (volume app-data).

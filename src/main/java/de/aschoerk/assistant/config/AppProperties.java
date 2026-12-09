@@ -3,6 +3,13 @@ package de.aschoerk.assistant.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 @Component
 @ConfigurationProperties(prefix = "app")
 public class AppProperties {
@@ -14,6 +21,24 @@ public class AppProperties {
     private int shellTimeoutSeconds = 60;
     /** Maximum characters of stdout/stderr returned to the LLM. */
     private int shellMaxOutputChars = 20_000;
+
+    /**
+     * Directory that holds the settings files (and usually the chat database and the
+     * logs). The file and shell tools can neither read nor write it, so the API key in
+     * {@code ai-settings.json} never reaches the model.
+     *
+     * <p>Empty protects only the settings files themselves, which is enough for a
+     * checkout where they sit next to the sources. Set it to the run directory
+     * ({@code just run-as}, Docker) to hide the whole directory. The literal value
+     * {@code off} disables the protection.</p>
+     */
+    private String configDir = "";
+
+    /**
+     * Run shell commands inside a bubblewrap sandbox that masks the protected paths.
+     * Only effective when {@code bwrap} is installed and usable.
+     */
+    private boolean shellSandbox = true;
 
     /** File the settings page writes the tool/search settings to. */
     private String toolsSettingsFile = "tool-settings.json";
@@ -31,8 +56,104 @@ public class AppProperties {
     public void setShellTimeoutSeconds(int shellTimeoutSeconds) { this.shellTimeoutSeconds = shellTimeoutSeconds; }
     public int getShellMaxOutputChars() { return shellMaxOutputChars; }
     public void setShellMaxOutputChars(int shellMaxOutputChars) { this.shellMaxOutputChars = shellMaxOutputChars; }
+    public String getConfigDir() { return configDir; }
+    public void setConfigDir(String configDir) { this.configDir = configDir; }
+    public boolean isShellSandbox() { return shellSandbox; }
+    public void setShellSandbox(boolean shellSandbox) { this.shellSandbox = shellSandbox; }
     public String getToolsSettingsFile() { return toolsSettingsFile; }
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
+
+    /**
+     * The explicitly configured configuration directory, or {@code null} when only the
+     * settings files themselves are protected (the default) or the protection is off.
+     */
+    public Path configDirectory() {
+        if (configDir == null || configDir.isBlank() || "off".equalsIgnoreCase(configDir.trim())) {
+            return null;
+        }
+        return Paths.get(configDir.trim()).toAbsolutePath().normalize();
+    }
+
+    /** True when the protection is switched off entirely ({@code CONFIG_DIR=off}). */
+    public boolean isConfigProtectionDisabled() {
+        return configDir != null && "off".equalsIgnoreCase(configDir.trim());
+    }
+
+    /**
+     * The files that must stay hidden from the tools: the settings files, which contain
+     * the API key. They are masked individually, so a checkout that keeps them next to
+     * the sources does not lose access to the rest of the directory.
+     */
+    public List<Path> protectedFiles() {
+        if (isConfigProtectionDisabled()) {
+            return List.of();
+        }
+        Set<Path> files = new LinkedHashSet<>();
+        for (String file : List.of(toolsSettingsFile, ai.getSettingsFile())) {
+            if (file == null || file.isBlank()) {
+                continue;
+            }
+            files.add(Paths.get(file.trim()).toAbsolutePath().normalize());
+        }
+        return new ArrayList<>(files);
+    }
+
+    /**
+     * The directories that must stay hidden from the tools: only the explicitly
+     * configured {@link #configDir}. Empty by default, so the rest of the working
+     * directory stays usable.
+     *
+     * <p>The allowed base path is <em>not</em> removed here — {@link #isProtected(Path)}
+     * does that, because the base path may legitimately live inside the config directory
+     * (the {@code just run-as} layout puts {@code shared/} next to the settings files).</p>
+     */
+    public List<Path> protectedDirectories() {
+        Path config = configDirectory();
+        return config == null ? List.of() : List.of(config);
+    }
+
+    /**
+     * True when {@code path} is a protected settings file or lies inside a protected
+     * directory.
+     *
+     * <p>The allowed base path wins only when it is <em>nested inside</em> the protected
+     * directory (the {@code just run-as} layout puts {@code shared/} next to the settings
+     * files): then the shared subtree stays usable while the settings files beside it stay
+     * hidden. A configuration directory that itself lies inside the base path is still
+     * protected.</p>
+     */
+    public boolean isProtected(Path path) {
+        if (path == null || isConfigProtectionDisabled()) {
+            return false;
+        }
+        Path normalized = path.toAbsolutePath().normalize();
+        Path base = allowedBaseDirectory();
+        for (Path file : protectedFiles()) {
+            if (normalized.equals(file)) {
+                return true;
+            }
+        }
+        for (Path dir : protectedDirectories()) {
+            if (!normalized.startsWith(dir)) {
+                continue;
+            }
+            boolean baseNestedInDir = base != null && base.startsWith(dir);
+            if (baseNestedInDir && normalized.startsWith(base)) {
+                continue; // the explicitly shared subtree
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** Absolute, normalized allowed base path, or {@code null} when it is not configured. */
+    public Path allowedBaseDirectory() {
+        if (allowedBasePath == null || allowedBasePath.isBlank()) {
+            return null;
+        }
+        return Paths.get(allowedBasePath.trim()).toAbsolutePath().normalize();
+    }
+
     public Ai getAi() { return ai; }
     public Search getSearch() { return search; }
     public Fetch getFetch() { return fetch; }

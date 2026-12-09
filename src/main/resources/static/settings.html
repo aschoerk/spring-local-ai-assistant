@@ -291,13 +291,36 @@
           </button>
         </div>
       </div>
+
+      <div class="mt-3 pt-3 border-t text-xs text-gray-600 space-y-1">
+        <p x-show="!tools.configProtectionDisabled">
+          <span class="font-medium">Protected settings files:</span>
+          <template x-for="f in tools.protectedFiles" :key="f">
+            <code class="bg-gray-100 px-1 rounded mr-1" x-text="f"></code>
+          </template>
+          — the file and shell tools can neither read nor write them, so the API key in
+          <code>ai-settings.json</code> never reaches the model.
+          <span x-show="tools.configDir">
+            The whole directory <code class="bg-gray-100 px-1 rounded" x-text="tools.configDir"></code>
+            is hidden as well.
+          </span>
+        </p>
+        <p x-show="tools.configProtectionDisabled" class="text-amber-600">
+          The settings file protection is disabled (CONFIG_DIR=off): the tools can read the
+          settings files, including the API key.
+        </p>
+        <p x-show="!tools.configProtectionDisabled && !tools.shellSandbox" class="text-amber-600">
+          The shell sandbox is disabled (SHELL_SANDBOX=false): shell commands can read the
+          settings files even though the file tool refuses them.
+        </p>
+      </div>
     </section>
 
     <p class="text-xs text-gray-500">
       Changes are persisted next to the application (ai-settings.json / tool-settings.json).
       Environment variables configure the defaults for a fresh installation:
       AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
-      ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED.
+      ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED, CONFIG_DIR, SHELL_SANDBOX.
     </p>
   </div>
 

@@ -107,6 +107,7 @@ run-as user=app_user directory=run_dir port=debug_port: build
         HOME="$directory" \
         PATH="/usr/local/bin:/usr/bin:/bin" \
         ALLOWED_BASE_PATH="$directory/shared" \
+        CONFIG_DIR="$directory" \
         AI_SETTINGS_FILE="$directory/ai-settings.json" \
         TOOLS_SETTINGS_FILE="$directory/tool-settings.json" \
         CHAT_DB_FILE="$directory/chat-history" \

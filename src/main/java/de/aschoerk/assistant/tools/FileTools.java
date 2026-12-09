@@ -28,6 +28,10 @@ public class FileTools {
         if (!resolved.startsWith(basePath)) {
             throw new IOException("Path traversal attempt blocked: " + relative);
         }
+        if (props.isProtected(resolved)) {
+            throw new IOException("Path is protected (settings files and the configuration " +
+                "directory are off limits): " + relative);
+        }
         return resolved;
     }
 

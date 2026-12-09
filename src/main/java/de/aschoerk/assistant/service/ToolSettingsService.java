@@ -48,7 +48,14 @@ public class ToolSettingsService {
     }
 
     public Map<String, Object> currentView() {
-        return current().toView();
+        Map<String, Object> view = current().toView();
+        // Read-only information: the tools cannot touch these paths.
+        Path configDir = props.configDirectory();
+        view.put("configDir", configDir == null ? "" : configDir.toString());
+        view.put("configProtectionDisabled", props.isConfigProtectionDisabled());
+        view.put("protectedFiles", props.protectedFiles().stream().map(Path::toString).toList());
+        view.put("shellSandbox", props.isShellSandbox());
+        return view;
     }
 
     // ------------------------------------------------------------------ writing
