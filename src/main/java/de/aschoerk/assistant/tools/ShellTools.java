@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -34,10 +35,13 @@ public class ShellTools {
 
     private final AppProperties props;
     private final String shellExecutable;
+    /** {@code setpriv} path when available, so commands run with no-new-privs. */
+    private final String setprivExecutable;
 
     public ShellTools(AppProperties props) {
         this.props = props;
         this.shellExecutable = detectShell();
+        this.setprivExecutable = detectSetpriv();
     }
 
     private static String detectShell() {
@@ -47,6 +51,20 @@ public class ShellTools {
             }
         }
         return "sh";
+    }
+
+    /**
+     * {@code setpriv --no-new-privs} makes setuid binaries (sudo, su, pkexec) unable to gain
+     * privileges for the command and everything it starts. This is the kernel-level backstop
+     * behind the command filter: even a bypass cannot escalate.
+     */
+    private static String detectSetpriv() {
+        for (String candidate : List.of("/usr/bin/setpriv", "/bin/setpriv")) {
+            if (new File(candidate).canExecute()) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     @Tool(description = """
@@ -81,7 +99,16 @@ public class ShellTools {
         Process proc = null;
         try {
             int timeoutSeconds = props.getShellTimeoutSeconds();
-            ProcessBuilder pb = new ProcessBuilder(shellExecutable, "-c", command);
+            List<String> argv = new ArrayList<>();
+            if (setprivExecutable != null) {
+                // Kernel backstop: no setuid binary may gain privileges from here on.
+                argv.add(setprivExecutable);
+                argv.add("--no-new-privs");
+            }
+            argv.add(shellExecutable);
+            argv.add("-c");
+            argv.add(command);
+            ProcessBuilder pb = new ProcessBuilder(argv);
             pb.directory(cwd.toFile());
             pb.redirectErrorStream(false);
             proc = pb.start();
