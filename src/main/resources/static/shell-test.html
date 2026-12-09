@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shell tool test · Local AI Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-gray-100 min-h-screen" x-data="shellTestApp()" x-init="init()">
+  <div class="max-w-5xl mx-auto p-4 pb-16">
+
+    <!-- Header -->
+    <div class="flex items-start justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">Shell tool test</h1>
+        <p class="text-sm text-gray-600 mt-1">
+          Runs a command through the real <code>ShellTools</code> — approval dialog,
+          allowlists, timeout and directory restrictions included.
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Chat</a>
+        <a href="/settings.html" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      </div>
+    </div>
+
+    <!-- Effective configuration -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">Effective configuration</h2>
+        <button @click="loadInfo()" class="text-sm text-blue-600">↻ Reload</button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 text-sm">
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Shell tool</span>
+          <span :class="info.shellEnabled ? 'text-green-700' : 'text-red-700'"
+                x-text="info.shellEnabled ? 'enabled' : 'disabled'"></span>
+        </div>
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Timeout</span>
+          <span x-text="info.shellTimeoutSeconds + ' s'"></span>
+        </div>
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Approval wait</span>
+          <span x-text="info.approvalTimeoutSeconds + ' s'"></span>
+        </div>
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Max output</span>
+          <span x-text="info.shellMaxOutputChars + ' chars'"></span>
+        </div>
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Sandbox</span>
+          <span :class="sandboxOk() ? 'text-green-700' : 'text-amber-700'" x-text="sandboxLabel()"></span>
+        </div>
+        <div class="flex justify-between border-b py-1">
+          <span class="text-gray-600">Config protection</span>
+          <span :class="info.configProtectionDisabled ? 'text-amber-700' : 'text-green-700'"
+                x-text="info.configProtectionDisabled ? 'disabled (CONFIG_DIR=off)' : 'active'"></span>
+        </div>
+        <div class="flex justify-between border-b py-1 md:col-span-2">
+          <span class="text-gray-600">Allowed base path</span>
+          <span class="font-mono text-xs" :class="info.allowedBasePathExists ? '' : 'text-amber-700'"
+                x-text="info.allowedBasePath + (info.allowedBasePathExists ? '' : ' (does not exist)')"></span>
+        </div>
+        <div class="flex justify-between border-b py-1 md:col-span-2" x-show="info.configDir">
+          <span class="text-gray-600">Hidden config directory</span>
+          <span class="font-mono text-xs" x-text="info.configDir"></span>
+        </div>
+        <div class="md:col-span-2 py-1" x-show="(info.protectedFiles || []).length">
+          <span class="text-gray-600">Hidden settings files:</span>
+          <template x-for="f in info.protectedFiles" :key="f">
+            <code class="bg-gray-100 px-1 rounded text-xs mr-1" x-text="f"></code>
+          </template>
+        </div>
+      </div>
+
+      <div class="mt-3 pt-3 border-t text-xs text-gray-600 grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <div class="font-medium text-gray-700 mb-1">Allowlist — forever</div>
+          <template x-for="p in info.persistentAllowlist || []" :key="'f-' + p">
+            <code class="block bg-gray-50 border rounded px-2 py-0.5 mb-1" x-text="p"></code>
+          </template>
+          <div x-show="!(info.persistentAllowlist || []).length" class="text-gray-400">none</div>
+        </div>
+        <div>
+          <div class="font-medium text-gray-700 mb-1">Allowlist — this session</div>
+          <template x-for="p in info.sessionAllowlist || []" :key="'s-' + p">
+            <code class="block bg-gray-50 border rounded px-2 py-0.5 mb-1" x-text="p"></code>
+          </template>
+          <div x-show="!(info.sessionAllowlist || []).length" class="text-gray-400">none</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Run a command -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <h2 class="font-semibold text-gray-800 mb-3">Run a command</h2>
+
+      <div class="space-y-3 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Command</span>
+          <textarea x-model="command" rows="3" spellcheck="false"
+                    @keydown.ctrl.enter.prevent="run()" @keydown.meta.enter.prevent="run()"
+                    class="border rounded px-2 py-1.5 font-mono text-sm"
+                    placeholder="e.g. ls -la   ·   cat ../ai-settings.json   ·   mvn -o test"></textarea>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">
+            Working directory
+            <span class="text-xs text-gray-400">(relative to the allowed base path, empty = base path)</span>
+          </span>
+          <input x-model="workingDirectory" class="border rounded px-2 py-1.5 font-mono text-sm"
+                 placeholder=". or a subdirectory"/>
+        </label>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button @click="run()" :disabled="running"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-4 py-1.5 rounded disabled:opacity-50"
+                  x-text="running ? 'Running…' : 'Run'"></button>
+          <button @click="stop()" x-show="running"
+                  class="bg-red-600 text-white hover:bg-red-700 px-4 py-1.5 rounded">Stop</button>
+          <span class="text-xs text-gray-500">Ctrl/⌘+Enter runs</span>
+        </div>
+
+        <!-- What the tool will do with this command -->
+        <div x-show="plan" class="text-xs bg-gray-50 border rounded p-2 space-y-0.5">
+          <div>
+            Single command:
+            <span :class="plan && plan.singleCommand ? 'text-green-700' : 'text-amber-700'"
+                  x-text="plan && plan.singleCommand ? 'yes' : 'no — cannot be allowlisted, always uses the timeout'"></span>
+          </div>
+          <div x-show="plan && plan.suggestedPrefix">
+            Suggested allowlist prefix:
+            <code class="bg-white border px-1 rounded" x-text="plan && plan.suggestedPrefix"></code>
+          </div>
+          <div>
+            Already allowlisted:
+            <span :class="plan && plan.allowlisted ? 'text-green-700' : 'text-gray-600'"
+                  x-text="plan && plan.allowlisted ? 'yes — runs without a timeout, no question' : 'no — the approval dialog will appear'"></span>
+          </div>
+        </div>
+
+        <!-- Quick examples -->
+        <div class="text-xs text-gray-600">
+          <span class="mr-1">Try:</span>
+          <template x-for="example in examples" :key="example">
+            <button @click="command = example"
+                    class="bg-gray-100 hover:bg-gray-200 border rounded px-2 py-0.5 mr-1 mb-1 font-mono"
+                    x-text="example"></button>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- Result -->
+    <section class="bg-white rounded-lg shadow p-4" x-show="result || error || running">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="font-semibold text-gray-800">Result</h2>
+        <span class="text-xs text-gray-500" x-show="durationMs != null" x-text="durationMs + ' ms'"></span>
+      </div>
+      <div x-show="error" class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2"
+           x-text="error"></div>
+      <pre x-show="result"
+           class="bg-gray-900 text-gray-100 rounded p-3 text-xs whitespace-pre-wrap break-words max-h-[32rem] overflow-auto"
+           x-text="result"></pre>
+      <div x-show="running && !result" class="text-xs text-gray-500 flex items-center gap-1">
+        <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+        <span>waiting for the command…</span>
+      </div>
+    </section>
+  </div>
+
+  <!-- Approval dialog: identical to the one in the chat -->
+  <div x-show="approval.open" x-cloak
+       class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl flex flex-col">
+      <div class="px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Run this command without a timeout?</h2>
+      </div>
+      <div class="p-4 text-sm space-y-3">
+        <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto"
+             x-text="approval.command"></pre>
+        <p class="text-xs text-gray-600">
+          Allowlist prefix:
+          <code class="bg-gray-100 px-1 rounded" x-text="approval.prefix"></code>
+          — commands starting with it run unbounded from now on.
+        </p>
+        <p class="text-xs text-amber-700" x-show="approval.remaining > 0">
+          Without an answer the command runs with the normal timeout in
+          <span x-text="approval.remaining"></span> s.
+        </p>
+        <p class="text-xs text-gray-500" x-show="approval.remaining <= 0">
+          No answer in time — the command runs with the normal timeout.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <button @click="answerApproval('ALLOW_ONCE')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow once</button>
+          <button @click="answerApproval('ALLOW_SESSION')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
+          <button @click="answerApproval('ALLOW_FOREVER')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+          <button @click="answerApproval('DENY')"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function shellTestApp() {
+      return {
+        info: {},
+        command: 'ls -la',
+        workingDirectory: '',
+        running: false,
+        abortController: null,
+        plan: null,
+        result: '',
+        error: '',
+        durationMs: null,
+        approval: { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null },
+        examples: [
+          'ls -la',
+          'pwd',
+          'cat ../ai-settings.json',
+          'cat tool-settings.json',
+          'echo hi > ../config-probe.txt',
+          'mvn -o test',
+          'sleep 90',
+          'sudo id',
+          'echo hi; echo there'
+        ],
+
+        async init() {
+          await this.loadInfo();
+        },
+
+        async loadInfo() {
+          try {
+            this.info = await fetch('/api/shell-test/info').then(r => r.json());
+          } catch (e) {
+            this.error = 'Could not load the configuration: ' + e.message;
+          }
+        },
+
+        sandboxOk() {
+          return !this.info.shellSandbox || this.info.sandboxAvailable;
+        },
+
+        sandboxLabel() {
+          if (!this.info.shellSandbox) return 'disabled (SHELL_SANDBOX=false)';
+          return this.info.sandboxAvailable ? 'enabled (bubblewrap)' : 'required but bwrap is missing';
+        },
+
+        /** Runs the command and consumes the SSE stream of /api/shell-test/run. */
+        async run() {
+          const text = (this.command || '').trim();
+          if (!text || this.running) return;
+
+          this.running = true;
+          this.plan = null;
+          this.result = '';
+          this.error = '';
+          this.durationMs = null;
+          this.abortController = new AbortController();
+
+          try {
+            const res = await fetch('/api/shell-test/run', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+              body: JSON.stringify({
+                command: text,
+                workingDirectory: (this.workingDirectory || '').trim()
+              }),
+              signal: this.abortController.signal
+            });
+            if (!res.ok) {
+              const detail = await res.text().catch(() => '');
+              throw new Error('HTTP ' + res.status + (detail ? ': ' + detail.slice(0, 300) : ''));
+            }
+            if (!res.body) {
+              throw new Error('this browser cannot read the response stream');
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let cut;
+              while ((cut = buffer.indexOf('\n\n')) >= 0) {
+                this.applyEvent(buffer.slice(0, cut));
+                buffer = buffer.slice(cut + 2);
+              }
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) this.applyEvent(buffer);
+          } catch (e) {
+            if (e.name === 'AbortError') {
+              this.error = 'Stopped. The command may still be running on the server.';
+            } else {
+              this.error = 'Connection lost: ' + e.message;
+            }
+          } finally {
+            this.running = false;
+            this.abortController = null;
+            await this.loadInfo();
+          }
+        },
+
+        stop() {
+          if (this.abortController) {
+            this.abortController.abort();
+          }
+        },
+
+        /** Applies one Server-Sent-Event frame of /api/shell-test/run. */
+        applyEvent(frame) {
+          let name = 'message';
+          const dataLines = [];
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) name = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+          }
+          if (dataLines.length === 0) return;
+
+          let payload;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch (e) {
+            return;
+          }
+
+          switch (name) {
+            case 'plan':
+              this.plan = payload;
+              break;
+            case 'shell-approval':
+              this.showApproval(payload);
+              break;
+            case 'result':
+              this.result = payload.result || '';
+              this.durationMs = payload.durationMs;
+              break;
+            case 'error':
+              this.error = payload.message || 'unknown error';
+              break;
+          }
+        },
+
+        // ------------------------------------------------------- shell approval
+
+        showApproval(payload) {
+          if (this.approval.timer) clearInterval(this.approval.timer);
+          this.approval = {
+            open: true,
+            id: payload.id,
+            command: payload.command || '',
+            prefix: payload.prefix || '',
+            remaining: payload.timeoutSeconds || 0,
+            timer: null
+          };
+          if (this.approval.remaining > 0) {
+            this.approval.timer = setInterval(() => {
+              this.approval.remaining = Math.max(0, this.approval.remaining - 1);
+              if (this.approval.remaining === 0) {
+                clearInterval(this.approval.timer);
+                this.approval.timer = null;
+                this.approval.open = false;
+              }
+            }, 1000);
+          }
+        },
+
+        async answerApproval(decision) {
+          const id = this.approval.id;
+          if (this.approval.timer) clearInterval(this.approval.timer);
+          this.approval = { open: false, id: null, command: '', prefix: '', remaining: 0, timer: null };
+          if (!id) return;
+          try {
+            await fetch('/api/shell/approvals/' + encodeURIComponent(id), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ decision })
+            });
+          } catch (e) {
+            this.error = 'Could not send the approval: ' + e.message;
+          }
+        }
+      }
+    }
+  </script>
+</body>
+</html>

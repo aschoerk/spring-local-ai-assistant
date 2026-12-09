@@ -7,7 +7,7 @@ spring:
   #   CHAT_DB_FILE=/data/chat-history
   # Leaving it empty uses an in-memory database (history is lost on restart).
   datasource:
-    url: jdbc:h2:${CHAT_DB_FILE:./chat-history};DB_CLOSE_DELAY=-1;AUTO_SERVER=TRUE
+    url: jdbc:h2:${CHAT_DB_FILE:./chat-history};DB_CLOSE_DELAY=-1
     driver-class-name: org.h2.Driver
     username: ${CHAT_DB_USER:sa}
     password: ${CHAT_DB_PASSWORD:}

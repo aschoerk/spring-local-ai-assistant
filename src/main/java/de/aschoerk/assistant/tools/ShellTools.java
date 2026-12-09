@@ -75,6 +75,11 @@ public class ShellTools {
         this(props, new ShellApprovalService(props, null));
     }
 
+    /** True when bubblewrap is installed, so commands can run inside the sandbox. */
+    public boolean isSandboxAvailable() {
+        return bwrapExecutable != null;
+    }
+
     private static String detectShell() {
         for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
             if (new File(candidate).canExecute()) {
