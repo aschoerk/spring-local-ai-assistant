@@ -303,7 +303,7 @@ The `Justfile` wraps the common tasks (run `just` to list them):
 | `just docker-up` | Builds and starts the stack in the background **including the JDWP debug port** |
 | `just docker-logs [service]` | Follows the stack logs (optionally for one service)                |
 | `just docker-down` / `just docker-clean` | Stops the stack, keeping / deleting the data volume  |
-| `just run-as [user] [dir] [port]` | Builds the jar and starts it as `llmuser` in `/home/llmuser-sub` |
+| `just run-as [user] [dir] [port]` | Builds the jar and starts it as `llmuser` in `$HOME/slai` (default) |
 | `just stop-as [user]` | Stops the process started by `run-as`                                   |
 | `just build` / `just test` / `just compile` | Maven build, tests, compile-only                    |
 
@@ -320,10 +320,10 @@ just docker-up                 # debug listener on localhost:5005
 #### Starting as `llmuser`
 
 ```bash
-just run-as                                   # llmuser in /home/llmuser-sub, debug on 5005
+just run-as                                   # llmuser in $HOME/slai, debug on 5005
 just run-as llmuser /tmp/llmuser-run          # other working directory
-just run-as llmuser /home/llmuser-sub 5006    # other debug port
-just run-as llmuser /home/llmuser-sub ""      # no debug agent
+just run-as llmuser "" 5006                   # $HOME/slai, other debug port
+just run-as llmuser "" ""                     # $HOME/slai, no debug agent
 ```
 
 The target user normally cannot read the checkout (home directories are `0700`),

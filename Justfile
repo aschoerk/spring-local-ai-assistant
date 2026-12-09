@@ -2,7 +2,7 @@
 #
 #   just                 # list the recipes
 #   just docker-up       # start app + SearXNG + WireMock (debug port included)
-#   just run-as          # start the jar as llmuser from /home/llmuser-sub
+#   just run-as          # start the jar as llmuser from $HOME/slai
 #
 set shell := ["bash", "-uc"]
 
@@ -12,7 +12,8 @@ jar := "target/spring-local-ai-assistant-0.1.0-SNAPSHOT.jar"
 # Defaults for `just run-as`; override per call:
 #   just run-as llmuser /tmp/llmuser-run
 app_user := "llmuser"
-run_dir := "/home/llmuser-sub"
+# Empty = $HOME/slai of the target user (e.g. /home/llmuser-sub/slai).
+run_dir := ""
 debug_port := "5005"
 
 # Show the available recipes.
@@ -58,10 +59,10 @@ docker-clean:
 run-as user=app_user directory=run_dir port=debug_port: build
     #!/usr/bin/env bash
     # Examples:
-    #   just run-as                                   # llmuser in /home/llmuser-sub
+    #   just run-as                                   # llmuser in $HOME/slai
     #   just run-as llmuser /tmp/llmuser-run          # other working directory
-    #   just run-as llmuser /home/llmuser-sub 5006    # other debug port
-    #   just run-as llmuser /home/llmuser-sub ""      # no debug agent
+    #   just run-as llmuser "" 5006                   # $HOME/slai, other debug port
+    #   just run-as llmuser "" ""                     # $HOME/slai, no debug agent
     #
     # The target user normally cannot read the checkout (home directories are
     # 0700), so the jar is installed into the run directory first. Settings files
@@ -81,6 +82,11 @@ run-as user=app_user directory=run_dir port=debug_port: build
     if ! id -u "$user" >/dev/null 2>&1; then
         echo "error: unknown user '$user'" >&2
         exit 1
+    fi
+
+    # Default run directory: $HOME/slai of the target user.
+    if [[ -z "$directory" ]]; then
+        directory="$(getent passwd "$user" | cut -d: -f6)/slai"
     fi
 
     # The settings file and the file/shell sandbox default to the run directory.
