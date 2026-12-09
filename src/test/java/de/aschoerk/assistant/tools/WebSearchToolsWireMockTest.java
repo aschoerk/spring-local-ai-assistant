@@ -46,7 +46,7 @@ class WebSearchToolsWireMockTest {
             }
             """)));
 
-        String out = tools(wm.getHttpBaseUrl()).webSearch("spring");
+        String out = tools(wm.getHttpBaseUrl()).webSearch("spring", null);
 
         assertThat(out).contains("(2 shown)");
         assertThat(out).contains("Alpha");
@@ -73,7 +73,7 @@ class WebSearchToolsWireMockTest {
             .withHeader("Content-Type", "text/html")
             .withBody("<html>Forbidden</html>")));
 
-        String out = tools(wm.getHttpBaseUrl()).webSearch("anything");
+        String out = tools(wm.getHttpBaseUrl()).webSearch("anything", null);
 
         assertThat(out).contains("HTTP 403");
         assertThat(out).contains("search.formats");
@@ -83,7 +83,7 @@ class WebSearchToolsWireMockTest {
     void reportsRateLimitingOn429(WireMockRuntimeInfo wm) {
         stubFor(get(urlPathEqualTo("/search")).willReturn(aResponse().withStatus(429)));
 
-        String out = tools(wm.getHttpBaseUrl()).webSearch("anything");
+        String out = tools(wm.getHttpBaseUrl()).webSearch("anything", null);
 
         assertThat(out).contains("HTTP 429");
         assertThat(out).contains("limiter");
@@ -93,14 +93,67 @@ class WebSearchToolsWireMockTest {
     void reportsNoResults(WireMockRuntimeInfo wm) {
         stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("{\"results\": []}")));
 
-        String out = tools(wm.getHttpBaseUrl()).webSearch("nothing matches");
+        String out = tools(wm.getHttpBaseUrl()).webSearch("nothing matches", null);
 
         assertThat(out).contains("returned no results");
     }
 
     @Test
+    void includesPublishedDateAndEngineWhenPresent(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("""
+            {
+              "results": [
+                {"url": "https://news.example/a", "title": "News", "content": "body",
+                 "publishedDate": "2025-11-02T10:00:00", "engine": "bing"}
+              ]
+            }
+            """)));
+
+        String out = tools(wm.getHttpBaseUrl()).webSearch("news", null);
+
+        assertThat(out).contains("2025-11-02T10:00:00");
+        assertThat(out).contains("[bing]");
+    }
+
+    @Test
+    void joinsTheEnginesArrayFromSearxng(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("""
+            {
+              "results": [
+                {"url": "https://news.example/a", "title": "News", "content": "body",
+                 "engines": ["google", "bing"]}
+              ]
+            }
+            """)));
+
+        String out = tools(wm.getHttpBaseUrl()).webSearch("news", null);
+
+        assertThat(out).contains("[google,bing]");
+    }
+
+    @Test
+    void passesTimeRangeToSearxng(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("{\"results\": []}")));
+
+        tools(wm.getHttpBaseUrl()).webSearch("news", "week");
+
+        verify(getRequestedFor(urlPathEqualTo("/search"))
+            .withQueryParam("time_range", equalTo("week")));
+    }
+
+    @Test
+    void ignoresInvalidTimeRange(WireMockRuntimeInfo wm) {
+        stubFor(get(urlPathEqualTo("/search")).willReturn(okJson("{\"results\": []}")));
+
+        tools(wm.getHttpBaseUrl()).webSearch("news", "decade");
+
+        verify(getRequestedFor(urlPathEqualTo("/search"))
+            .withoutQueryParam("time_range"));
+    }
+
+    @Test
     void searchIsDisabledWhenBaseUrlIsBlank() {
-        String out = tools("").webSearch("anything");
+        String out = tools("").webSearch("anything", null);
 
         assertThat(out).startsWith("Web search is disabled");
     }

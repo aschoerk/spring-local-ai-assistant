@@ -20,6 +20,7 @@ public class AppProperties {
 
     private final Ai ai = new Ai();
     private final Search search = new Search();
+    private final Fetch fetch = new Fetch();
     private final ChatHistory chatHistory = new ChatHistory();
 
     public String getAllowedBasePath() { return allowedBasePath; }
@@ -34,6 +35,7 @@ public class AppProperties {
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
     public Ai getAi() { return ai; }
     public Search getSearch() { return search; }
+    public Fetch getFetch() { return fetch; }
     public ChatHistory getChatHistory() { return chatHistory; }
 
     /**
@@ -76,6 +78,43 @@ public class AppProperties {
         public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
         public int getMaxOutputChars() { return maxOutputChars; }
         public void setMaxOutputChars(int maxOutputChars) { this.maxOutputChars = maxOutputChars; }
+    }
+
+    /**
+     * The {@code fetchUrl} tool: downloads a page and returns its readable text so the
+     * model can verify search snippets instead of guessing from them.
+     *
+     * <p>Because the model chooses the URL, this is an SSRF surface: private, loopback
+     * and link-local addresses are always refused, and the allow/deny lists narrow the
+     * reachable hosts further.</p>
+     */
+    public static class Fetch {
+        private boolean enabled = true;
+        private int timeoutSeconds = 20;
+        /** Characters of extracted text handed to the model. */
+        private int maxChars = 30_000;
+        /** Raw response bytes read before giving up (protects memory and tokens). */
+        private int maxBytes = 2_000_000;
+        /**
+         * Comma separated host suffixes that may be fetched, e.g. {@code wikipedia.org,github.com}.
+         * Empty means "any public host". A leading dot is optional.
+         */
+        private String allowlist = "";
+        /** Comma separated host suffixes that are always refused. */
+        private String denylist = "";
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public int getTimeoutSeconds() { return timeoutSeconds; }
+        public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+        public int getMaxChars() { return maxChars; }
+        public void setMaxChars(int maxChars) { this.maxChars = maxChars; }
+        public int getMaxBytes() { return maxBytes; }
+        public void setMaxBytes(int maxBytes) { this.maxBytes = maxBytes; }
+        public String getAllowlist() { return allowlist; }
+        public void setAllowlist(String allowlist) { this.allowlist = allowlist; }
+        public String getDenylist() { return denylist; }
+        public void setDenylist(String denylist) { this.denylist = denylist; }
     }
 
     /**

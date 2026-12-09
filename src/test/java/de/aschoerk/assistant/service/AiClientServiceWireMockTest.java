@@ -9,6 +9,7 @@ import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.WebFetchTools;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
@@ -91,6 +92,7 @@ class AiClientServiceWireMockTest {
         return new AiClientService(
             props,
             new WebSearchTools(props),
+            new WebFetchTools(props),
             new SystemTools(),
             new FileTools(props),
             new ShellTools(props));
@@ -229,7 +231,7 @@ class AiClientServiceWireMockTest {
         props.getSearch().setBaseUrl("");
 
         AiClientService service = new AiClientService(props, new WebSearchTools(props),
-            new SystemTools(), new FileTools(props), new ShellTools(props));
+            new WebFetchTools(props), new SystemTools(), new FileTools(props), new ShellTools(props));
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");

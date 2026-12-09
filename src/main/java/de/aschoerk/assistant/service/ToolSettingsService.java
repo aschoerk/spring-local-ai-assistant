@@ -93,7 +93,12 @@ public class ToolSettingsService {
             hasText(req.searchLanguage()) ? req.searchLanguage().trim() : base.searchLanguage(),
             hasText(req.searchCategories()) ? req.searchCategories().trim() : base.searchCategories(),
             req.searchTimeoutSeconds() != null ? req.searchTimeoutSeconds() : base.searchTimeoutSeconds(),
-            req.searchMaxOutputChars() != null ? req.searchMaxOutputChars() : base.searchMaxOutputChars());
+            req.searchMaxOutputChars() != null ? req.searchMaxOutputChars() : base.searchMaxOutputChars(),
+            req.fetchEnabled() != null ? req.fetchEnabled() : base.fetchEnabled(),
+            req.fetchTimeoutSeconds() != null ? req.fetchTimeoutSeconds() : base.fetchTimeoutSeconds(),
+            req.fetchMaxChars() != null ? req.fetchMaxChars() : base.fetchMaxChars(),
+            req.fetchAllowlist() != null ? req.fetchAllowlist().trim() : base.fetchAllowlist(),
+            req.fetchDenylist() != null ? req.fetchDenylist().trim() : base.fetchDenylist());
     }
 
     // -------------------------------------------------------------------- internals
@@ -111,6 +116,13 @@ public class ToolSettingsService {
         search.setCategories(s.searchCategories());
         search.setTimeoutSeconds(s.searchTimeoutSeconds());
         search.setMaxOutputChars(s.searchMaxOutputChars());
+
+        AppProperties.Fetch fetch = props.getFetch();
+        fetch.setEnabled(s.fetchEnabled());
+        fetch.setTimeoutSeconds(s.fetchTimeoutSeconds());
+        fetch.setMaxChars(s.fetchMaxChars());
+        fetch.setAllowlist(s.fetchAllowlist());
+        fetch.setDenylist(s.fetchDenylist());
     }
 
     private String validate(ToolSettings s) {
@@ -138,6 +150,12 @@ public class ToolSettingsService {
         if (s.searchMaxOutputChars() < 200 || s.searchMaxOutputChars() > 50_000) {
             return "Search max output must be between 200 and 50000 characters.";
         }
+        if (s.fetchTimeoutSeconds() < 1 || s.fetchTimeoutSeconds() > 120) {
+            return "Fetch timeout must be between 1 and 120 seconds.";
+        }
+        if (s.fetchMaxChars() < 500 || s.fetchMaxChars() > 200_000) {
+            return "Fetch max characters must be between 500 and 200000.";
+        }
         return null;
     }
 
@@ -157,7 +175,12 @@ public class ToolSettingsService {
                 firstNonBlank(root.path("searchLanguage").asText(""), defaults.searchLanguage()),
                 firstNonBlank(root.path("searchCategories").asText(""), defaults.searchCategories()),
                 root.path("searchTimeoutSeconds").asInt(defaults.searchTimeoutSeconds()),
-                root.path("searchMaxOutputChars").asInt(defaults.searchMaxOutputChars()));
+                root.path("searchMaxOutputChars").asInt(defaults.searchMaxOutputChars()),
+                root.path("fetchEnabled").asBoolean(defaults.fetchEnabled()),
+                root.path("fetchTimeoutSeconds").asInt(defaults.fetchTimeoutSeconds()),
+                root.path("fetchMaxChars").asInt(defaults.fetchMaxChars()),
+                root.path("fetchAllowlist").asText(defaults.fetchAllowlist()),
+                root.path("fetchDenylist").asText(defaults.fetchDenylist()));
             apply(loaded);
             LOG.info("Loaded persisted tool settings from {}", settingsFile);
         } catch (Exception e) {
@@ -182,6 +205,11 @@ public class ToolSettingsService {
             data.put("searchCategories", s.searchCategories());
             data.put("searchTimeoutSeconds", s.searchTimeoutSeconds());
             data.put("searchMaxOutputChars", s.searchMaxOutputChars());
+            data.put("fetchEnabled", s.fetchEnabled());
+            data.put("fetchTimeoutSeconds", s.fetchTimeoutSeconds());
+            data.put("fetchMaxChars", s.fetchMaxChars());
+            data.put("fetchAllowlist", s.fetchAllowlist());
+            data.put("fetchDenylist", s.fetchDenylist());
             Files.writeString(settingsFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));
             try {
                 Files.setPosixFilePermissions(settingsFile, PosixFilePermissions.fromString("rw-------"));
@@ -196,7 +224,8 @@ public class ToolSettingsService {
     private static String describe(ToolSettings s) {
         return "basePath=" + s.allowedBasePath()
             + " shell=" + (s.shellEnabled() ? "on" : "off")
-            + " search=" + (s.searchEnabled() ? s.searchBaseUrl() : "disabled");
+            + " search=" + (s.searchEnabled() ? s.searchBaseUrl() : "disabled")
+            + " fetch=" + (s.fetchEnabled() ? "on" : "off");
     }
 
     private static boolean hasText(String value) {

@@ -22,10 +22,16 @@ public record ToolSettings(
         String searchLanguage,
         String searchCategories,
         int searchTimeoutSeconds,
-        int searchMaxOutputChars) {
+        int searchMaxOutputChars,
+        boolean fetchEnabled,
+        int fetchTimeoutSeconds,
+        int fetchMaxChars,
+        String fetchAllowlist,
+        String fetchDenylist) {
 
     public static ToolSettings from(AppProperties props) {
         AppProperties.Search search = props.getSearch();
+        AppProperties.Fetch fetch = props.getFetch();
         return new ToolSettings(
             props.getAllowedBasePath(),
             props.isShellEnabled(),
@@ -36,7 +42,12 @@ public record ToolSettings(
             search.getLanguage(),
             search.getCategories(),
             search.getTimeoutSeconds(),
-            search.getMaxOutputChars());
+            search.getMaxOutputChars(),
+            fetch.isEnabled(),
+            fetch.getTimeoutSeconds(),
+            fetch.getMaxChars(),
+            fetch.getAllowlist(),
+            fetch.getDenylist());
     }
 
     public boolean searchEnabled() {
@@ -58,6 +69,11 @@ public record ToolSettings(
         view.put("searchCategories", searchCategories);
         view.put("searchTimeoutSeconds", searchTimeoutSeconds);
         view.put("searchMaxOutputChars", searchMaxOutputChars);
+        view.put("fetchEnabled", fetchEnabled);
+        view.put("fetchTimeoutSeconds", fetchTimeoutSeconds);
+        view.put("fetchMaxChars", fetchMaxChars);
+        view.put("fetchAllowlist", fetchAllowlist);
+        view.put("fetchDenylist", fetchDenylist);
         return view;
     }
 

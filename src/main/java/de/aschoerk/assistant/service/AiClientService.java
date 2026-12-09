@@ -10,6 +10,7 @@ import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.WebFetchTools;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.slf4j.Logger;
@@ -67,6 +68,11 @@ public class AiClientService {
     private static final String SYSTEM_PROMPT_SEARCH =
         " You can search the web when needed; cite the URLs you used.";
 
+    private static final String SYSTEM_PROMPT_FETCH =
+        " You can fetch a web page and read its full text with the fetchUrl tool. Prefer fetching " +
+        "a page over guessing from a search snippet, and only fetch URLs that came from a search " +
+        "result or from the user.";
+
     private static final String SYSTEM_PROMPT_SHELL =
         " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
         "simple operations and use the shell only when it is the right tool (git, process inspection, " +
@@ -97,6 +103,12 @@ public class AiClientService {
     /** Safety net: at most this many model rounds (tool calls included) per answer. */
     private static final int MAX_STREAM_STEPS = 12;
 
+    /**
+     * At most this many page fetches per answer. Each fetch can add tens of KB of text to
+     * the context, so a per-turn budget is cheaper than any token optimisation.
+     */
+    private static final int MAX_FETCHES_PER_TURN = 3;
+
     /** Tool output shown in the UI; the model always receives the full result. */
     private static final int TOOL_PREVIEW_CHARS = 4000;
 
@@ -111,11 +123,12 @@ public class AiClientService {
 
     public AiClientService(AppProperties props,
                            WebSearchTools webSearchTools,
+                           WebFetchTools webFetchTools,
                            SystemTools systemTools,
                            FileTools fileTools,
                            ShellTools shellTools) {
         ToolCallback[] found = MethodToolCallbackProvider.builder()
-            .toolObjects(webSearchTools, systemTools, fileTools, shellTools)
+            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, shellTools)
             .build()
             .getToolCallbacks();
         this.toolCallbacks = new ToolCallback[found.length];
@@ -631,6 +644,7 @@ public class AiClientService {
         StringBuilder answer = new StringBuilder();
         UsageTotals totals = new UsageTotals();
         boolean toolLimitReached = true;
+        int[] fetchCalls = {0};
 
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
             StreamRound round = new StreamRound();
@@ -655,7 +669,7 @@ public class AiClientService {
             for (ToolCallDraft call : round.toolCalls.values()) {
                 // A function call and its output belong together, in that order.
                 input.add(functionCallItem(call));
-                executeToolCall(call, input, events);
+                executeToolCall(call, input, events, fetchCalls);
             }
         }
 
@@ -1034,7 +1048,7 @@ public class AiClientService {
 
     /** Runs one tool, reports it to the UI and appends its result to the conversation. */
     private void executeToolCall(ToolCallDraft draft, List<Map<String, Object>> input,
-                                 ChatEventListener listener) {
+                                 ChatEventListener listener, int[] fetchCalls) {
         String id = draft.resolvedId();
         String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
 
@@ -1047,11 +1061,20 @@ public class AiClientService {
         long startNanos = System.nanoTime();
         boolean ok = true;
         String result;
-        try {
-            result = executeTool(draft.name, arguments);
-        } catch (RuntimeException | Error e) {
+        if ("fetchUrl".equals(draft.name) && fetchCalls[0] >= MAX_FETCHES_PER_TURN) {
             ok = false;
-            result = "Tool '" + draft.name + "' failed: " + rootMessage(e);
+            result = "Fetch budget for this answer is used up (" + MAX_FETCHES_PER_TURN
+                + " pages). Answer with what you already have, or ask the user for a specific URL.";
+        } else {
+            if ("fetchUrl".equals(draft.name)) {
+                fetchCalls[0]++;
+            }
+            try {
+                result = executeTool(draft.name, arguments);
+            } catch (RuntimeException | Error e) {
+                ok = false;
+                result = "Tool '" + draft.name + "' failed: " + rootMessage(e);
+            }
         }
         String content = result == null ? "" : result;
 
@@ -1117,6 +1140,7 @@ public class AiClientService {
                 String baseUrl = props.getSearch().getBaseUrl();
                 yield baseUrl != null && !baseUrl.isBlank();
             }
+            case "fetchUrl" -> props.getFetch().isEnabled();
             default -> true;
         };
     }
@@ -1129,6 +1153,9 @@ public class AiClientService {
         StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
         if (isToolEnabled("webSearch")) {
             prompt.append(SYSTEM_PROMPT_SEARCH);
+        }
+        if (isToolEnabled("fetchUrl")) {
+            prompt.append(SYSTEM_PROMPT_FETCH);
         }
         if (isToolEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);

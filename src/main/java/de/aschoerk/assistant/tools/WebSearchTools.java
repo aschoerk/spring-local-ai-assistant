@@ -49,20 +49,27 @@ public class WebSearchTools {
         Search the internet for current information through the local SearXNG metasearch \
         server. Use this when the question requires up-to-date facts, news, versions, \
         release notes or other data not in your training. Returns the top results with \
-        title, URL and snippet; cite the URLs you used.""")
-    public String webSearch(String query) {
-        return webSearch(search, query);
+        title, URL, snippet, publication date (when the engine provides one) and engine. \
+        Optional timeRange restricts results to recent pages: \"day\", \"week\", \"month\" \
+        or \"year\" — use it for news and \"current\"/\"latest\" questions. Cite the URLs you used.""")
+    public String webSearch(String query, String timeRange) {
+        return webSearch(search, query, timeRange);
     }
 
     /** Runs a search with explicit settings; used by the settings page test button. */
     public String webSearch(AppProperties.Search settings, String query) {
+        return webSearch(settings, query, null);
+    }
+
+    /** Runs a search with explicit settings and an optional SearXNG {@code time_range}. */
+    public String webSearch(AppProperties.Search settings, String query, String timeRange) {
         if (query == null || query.isBlank()) {
             return "Error: query must not be empty.";
         }
         if (settings.getBaseUrl() == null || settings.getBaseUrl().isBlank()) {
             return "Web search is disabled: no SearXNG base URL is configured on the settings page.";
         }
-        URI uri = Objects.requireNonNull(buildSearchUri(settings, query));
+        URI uri = Objects.requireNonNull(buildSearchUri(settings, query, timeRange));
         try {
             String body = WebClient.builder()
                 .baseUrl(Objects.requireNonNull(stripTrailingSlash(settings.getBaseUrl())))
@@ -87,7 +94,7 @@ public class WebSearchTools {
 
     // ------------------------------------------------------------------ internals
 
-    private URI buildSearchUri(AppProperties.Search settings, String query) {
+    private URI buildSearchUri(AppProperties.Search settings, String query, String timeRange) {
         // Absolute URI: WebClient must not re-encode it, and a relative URI object ignores baseUrl.
         UriComponentsBuilder builder = UriComponentsBuilder
             .fromUriString(stripTrailingSlash(settings.getBaseUrl()) + "/search")
@@ -99,7 +106,23 @@ public class WebSearchTools {
         if (hasText(settings.getCategories())) {
             builder.queryParam("categories", settings.getCategories());
         }
+        String range = normalizeTimeRange(timeRange);
+        if (range != null) {
+            builder.queryParam("time_range", range);
+        }
         return builder.build().encode().toUri();
+    }
+
+    /** Maps the model's time range to a SearXNG value, or {@code null} when unset/invalid. */
+    private static String normalizeTimeRange(String timeRange) {
+        if (!hasText(timeRange)) {
+            return null;
+        }
+        String value = timeRange.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "day", "week", "month", "year" -> value;
+            default -> null;
+        };
     }
 
     private String formatResults(AppProperties.Search settings, String query, JsonNode root) {
@@ -128,7 +151,16 @@ public class WebSearchTools {
             i++;
             sb.append("\n").append(i).append(". ")
                 .append(abbreviate(oneLine(result.path("title").asText("(no title)")), MAX_TITLE_CHARS))
-                .append("\n   ").append(result.path("url").asText("").trim()).append("\n");
+                .append("\n   ").append(result.path("url").asText("").trim());
+            String published = oneLine(result.path("publishedDate").asText(""));
+            String engine = engineOf(result);
+            if (!published.isEmpty()) {
+                sb.append("  (").append(abbreviate(published, 40)).append(")");
+            }
+            if (!engine.isEmpty()) {
+                sb.append("  [").append(abbreviate(engine, 40)).append("]");
+            }
+            sb.append("\n");
             String snippet = oneLine(result.path("content").asText(""));
             if (!snippet.isEmpty()) {
                 sb.append("   ").append(abbreviate(snippet, MAX_SNIPPET_CHARS)).append("\n");
@@ -186,6 +218,27 @@ public class WebSearchTools {
     private static boolean isHttpUrl(String url) {
         String lower = url.toLowerCase(Locale.ROOT);
         return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    /**
+     * SearXNG reports the engines as an {@code engines} array (and sometimes a single
+     * {@code engine} string); join them so the model can see where a hit came from.
+     */
+    private static String engineOf(JsonNode result) {
+        JsonNode engines = result.path("engines");
+        if (engines.isArray() && !engines.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (JsonNode engine : engines) {
+                String name = oneLine(engine.asText(""));
+                if (!name.isEmpty()) {
+                    names.add(name);
+                }
+            }
+            if (!names.isEmpty()) {
+                return String.join(",", names);
+            }
+        }
+        return oneLine(result.path("engine").asText(""));
     }
 
     private static String stripTrailingSlash(String url) {

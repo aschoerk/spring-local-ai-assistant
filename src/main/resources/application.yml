@@ -49,6 +49,16 @@ app:
     categories: ${SEARCH_CATEGORIES:general}
     timeout-seconds: ${SEARCH_TIMEOUT_SECONDS:15}
     max-output-chars: ${SEARCH_MAX_OUTPUT_CHARS:6000}
+  # The fetchUrl tool downloads a page and returns its readable text so the model can
+  # verify search snippets. Private/loopback addresses are always refused (SSRF guard).
+  fetch:
+    enabled: ${FETCH_ENABLED:true}
+    timeout-seconds: ${FETCH_TIMEOUT_SECONDS:20}
+    max-chars: ${FETCH_MAX_CHARS:30000}
+    max-bytes: ${FETCH_MAX_BYTES:2000000}
+    # Comma separated host suffixes; empty allowlist = any public host.
+    allowlist: ${FETCH_ALLOWLIST:}
+    denylist: ${FETCH_DENYLIST:}
   # Initial LLM connection. Can be changed at runtime via PUT /api/settings;
   # such changes are persisted to ai-settings.json and override these defaults.
   ai:

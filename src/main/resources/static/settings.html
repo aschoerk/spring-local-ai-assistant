@@ -192,6 +192,59 @@
       </div>
     </section>
 
+    <!-- ============================== Fetch tool ============================== -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">Fetch tool (read a web page)</h2>
+        <span class="text-xs" :class="tools.fetchEnabled ? 'text-green-700' : 'text-gray-500'"
+              x-text="tools.fetchEnabled ? 'enabled' : 'disabled'"></span>
+      </div>
+
+      <p class="text-xs text-gray-500 mb-3">
+        Lets the model download a page and read its text instead of trusting a search snippet.
+        Private, loopback and link-local addresses are always refused. Leave the allow list empty
+        to permit any public host.
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex items-center gap-2 md:col-span-2">
+          <input x-model="fetchForm.fetchEnabled" type="checkbox" class="h-4 w-4"/>
+          <span class="text-gray-700">Allow the fetch tool</span>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Request timeout (s)</span>
+          <input x-model.number="fetchForm.fetchTimeoutSeconds" type="number" min="1" max="120"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Max characters returned to the model</span>
+          <input x-model.number="fetchForm.fetchMaxChars" type="number" min="500" max="200000"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">Allow list (comma separated host suffixes, empty = any public host)</span>
+          <input x-model="fetchForm.fetchAllowlist" class="border rounded px-2 py-1.5"
+                 placeholder="wikipedia.org, github.com"/>
+        </label>
+
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">Deny list (comma separated host suffixes)</span>
+          <input x-model="fetchForm.fetchDenylist" class="border rounded px-2 py-1.5"
+                 placeholder="example.com"/>
+        </label>
+
+        <div class="flex items-end gap-2 md:col-span-2">
+          <button @click="saveFetch()" :disabled="busy"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+            Save fetch settings
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- =========================== Shell and files ============================ -->
     <section class="bg-white rounded-lg shadow p-4 mb-5">
       <div class="flex items-center justify-between mb-3">
@@ -271,6 +324,8 @@
         toolsForm: { allowedBasePath: '', shellEnabled: true, shellTimeoutSeconds: 60, shellMaxOutputChars: 20000 },
         searchForm: { searchBaseUrl: '', searchLanguage: 'en', searchCategories: 'general',
                       searchMaxResults: 5, searchTimeoutSeconds: 15, searchMaxOutputChars: 6000 },
+        fetchForm: { fetchEnabled: true, fetchTimeoutSeconds: 20, fetchMaxChars: 30000,
+                     fetchAllowlist: '', fetchDenylist: '' },
         searchQuery: '',
         searchPreview: '',
         searchPreviewOk: true,
@@ -476,6 +531,11 @@
           this.searchForm.searchMaxResults = s.searchMaxResults;
           this.searchForm.searchTimeoutSeconds = s.searchTimeoutSeconds;
           this.searchForm.searchMaxOutputChars = s.searchMaxOutputChars;
+          this.fetchForm.fetchEnabled = s.fetchEnabled;
+          this.fetchForm.fetchTimeoutSeconds = s.fetchTimeoutSeconds;
+          this.fetchForm.fetchMaxChars = s.fetchMaxChars;
+          this.fetchForm.fetchAllowlist = s.fetchAllowlist || '';
+          this.fetchForm.fetchDenylist = s.fetchDenylist || '';
         },
 
         async putTools(payload, successMessage) {
@@ -521,6 +581,18 @@
             shellTimeoutSeconds: this.toolsForm.shellTimeoutSeconds,
             shellMaxOutputChars: this.toolsForm.shellMaxOutputChars
           }, 'Saved tool settings');
+        },
+
+        saveFetch() {
+          this.putTools({
+            fetchEnabled: this.fetchForm.fetchEnabled,
+            fetchTimeoutSeconds: this.fetchForm.fetchTimeoutSeconds,
+            fetchMaxChars: this.fetchForm.fetchMaxChars,
+            fetchAllowlist: this.fetchForm.fetchAllowlist,
+            fetchDenylist: this.fetchForm.fetchDenylist
+          }, this.fetchForm.fetchEnabled
+              ? 'Saved fetch settings'
+              : 'Saved — the fetch tool is now disabled');
         },
 
         async testSearch() {

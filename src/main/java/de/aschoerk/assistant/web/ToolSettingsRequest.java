@@ -14,5 +14,10 @@ public record ToolSettingsRequest(
         String searchLanguage,
         String searchCategories,
         Integer searchTimeoutSeconds,
-        Integer searchMaxOutputChars) {
+        Integer searchMaxOutputChars,
+        Boolean fetchEnabled,
+        Integer fetchTimeoutSeconds,
+        Integer fetchMaxChars,
+        String fetchAllowlist,
+        String fetchDenylist) {
 }

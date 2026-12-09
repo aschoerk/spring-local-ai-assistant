@@ -3,6 +3,7 @@
 A Spring Boot example application that provides an AI chat assistant (via OpenAI-compatible providers like OpenRouter) with tool calling support for:
 
 - Internet search via a local [SearXNG](https://docs.searxng.org/) instance (default `http://localhost:8888`)
+- Page fetch: the model can download a URL and read its text (HTML → plain text) to verify search snippets
 - System information (CPU, memory, disks, processes via OSHI)
 - Restricted file operations on directories shared with the running user (e.g. `llmuser`)
 
@@ -57,6 +58,20 @@ If the API is not enabled, the tool reports `HTTP 403` and explains this. Other
 search settings (`max-results`, `language`, `categories`, `timeout-seconds`) can be
 tuned under `app.search` in `application.yml`.
 
+Search results include the publication date and engine when the engine provides them,
+and the model can pass a `timeRange` (`day`, `week`, `month`, `year`) to restrict
+results to recent pages.
+
+### Fetch tool
+
+The `fetchUrl` tool downloads a single page and returns its readable text, so the model
+can verify a snippet instead of guessing from it. Because the model chooses the URL,
+this is an SSRF surface: only `http`/`https` is allowed, every redirect is re-checked,
+and private, loopback, link-local and carrier-grade-NAT addresses are always refused.
+An optional allow/deny list of host suffixes narrows the reachable hosts further.
+Configure it under `app.fetch` (`FETCH_ENABLED`, `FETCH_TIMEOUT_SECONDS`,
+`FETCH_MAX_CHARS`, `FETCH_ALLOWLIST`, `FETCH_DENYLIST`) or on the settings page.
+
 ## Run
 
 ```bash
@@ -76,6 +91,7 @@ It changes and persists the following without restarting the application:
   with *Test provider* and *Test model* buttons.
 - **Web search (SearXNG)** – base URL, language, categories, result count, timeout and output
   limit, plus a *Test search* box. An empty base URL disables web search.
+- **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.
 - **Shell and file tools** – allowed base path, whether the shell tool is enabled, its timeout
   and output limit.
 
