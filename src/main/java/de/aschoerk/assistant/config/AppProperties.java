@@ -64,6 +64,13 @@ public class AppProperties {
      */
     private boolean shellSandbox = true;
 
+    /**
+     * Bearer token that clients must send as {@code Authorization: Bearer <token>} on
+     * every {@code /api/*} request. Empty or blank disables the check, so existing
+     * setups keep working unchanged.
+     */
+    private String apiToken = "";
+
     /** File the settings page writes the tool/search settings to. */
     private String toolsSettingsFile = "tool-settings.json";
 
@@ -106,6 +113,8 @@ public class AppProperties {
     public void setConfigDir(String configDir) { this.configDir = configDir; }
     public boolean isShellSandbox() { return shellSandbox; }
     public void setShellSandbox(boolean shellSandbox) { this.shellSandbox = shellSandbox; }
+    public String getApiToken() { return apiToken; }
+    public void setApiToken(String apiToken) { this.apiToken = apiToken; }
     public String getToolsSettingsFile() { return toolsSettingsFile; }
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
     public String getPersonaFile() { return personaFile; }

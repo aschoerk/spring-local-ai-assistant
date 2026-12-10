@@ -48,6 +48,9 @@ app:
   # Run shell commands in a bubblewrap sandbox that masks the protected paths and
   # passes only a small set of environment variables through. Needs `bwrap` installed.
   shell-sandbox: ${SHELL_SANDBOX:true}
+  # Bearer token required on every /api/* request (Authorization: Bearer <token>).
+  # Empty disables the check, so existing setups keep working unchanged.
+  api-token: ${API_TOKEN:}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
   # Optional Markdown file appended to the system prompt (resolved against config-dir
