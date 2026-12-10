@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.service.ToolSettingsService;
+import de.aschoerk.assistant.tools.CommandHelpService;
 import de.aschoerk.assistant.tools.ShellApprovalService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -19,6 +20,8 @@ import java.util.Map;
  *       ALLOW_SESSION, ALLOW_FOREVER, ALWAYS_ASK or DENY; optional {@code prefix} picks one
  *       of the offered prefixes)</li>
  *   <li>{@code GET  /api/shell/allowlist}          – session, persistent and always-ask prefixes</li>
+ *   <li>{@code GET  /api/shell/help?name=git}      – manual page or {@code --help} output for one
+ *       bare command name, so the dialog can explain a command before it is allowed</li>
  *   <li>{@code POST /api/shell/allowlist}          – add a prefix ({@code scope}:
  *       session|forever|always-ask)</li>
  *   <li>{@code DELETE /api/shell/allowlist}        – remove a prefix ({@code scope}:
@@ -31,11 +34,14 @@ public class ShellApprovalController {
 
     private final ShellApprovalService approvals;
     private final ToolSettingsService toolSettings;
+    private final CommandHelpService commandHelp;
 
     public ShellApprovalController(ShellApprovalService approvals,
-                                   ToolSettingsService toolSettings) {
+                                   ToolSettingsService toolSettings,
+                                   CommandHelpService commandHelp) {
         this.approvals = approvals;
         this.toolSettings = toolSettings;
+        this.commandHelp = commandHelp;
     }
 
     @GetMapping("/approvals")
@@ -56,6 +62,19 @@ public class ShellApprovalController {
                 "error", "Unknown or already answered approval: " + id));
         }
         return ResponseEntity.ok(Map.of("ok", true, "decision", decision.toUpperCase()));
+    }
+
+    /**
+     * Help text for one bare command name, shown in the approval dialog. Never runs the
+     * pending command line and never touches the allowlists.
+     */
+    @GetMapping("/help")
+    public ResponseEntity<?> help(@RequestParam(required = false) String name) {
+        Map<String, Object> result = commandHelp.help(name);
+        if (result.containsKey("error")) {
+            return ResponseEntity.badRequest().body(result);
+        }
+        return ResponseEntity.ok(result);
     }
 
     @GetMapping("/allowlist")

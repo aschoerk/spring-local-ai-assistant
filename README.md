@@ -150,6 +150,14 @@ The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
 `POST /api/shell/approvals/{id}` (`{"decision":"ALLOW_ONCE|ALLOW_SESSION|ALLOW_FOREVER|DENY",
 "prefix":"…"}`; the optional `prefix` picks one of the prefixes offered in the question).
 
+The approval dialog has a **Show help** button that explains the command before you
+decide. It calls `GET /api/shell/help?name=git`, which looks up the help for one bare
+command name only — never the pending command line, never through a shell, and without
+touching the allowlists. The lookup tries `man -P cat <name>`, then `<name> --help`, then
+`<name> -h`, then the bash builtin `help <name>`, and stops at the first attempt that
+prints something (stderr included, 5 s per attempt, 8 KB cap). In a slim container image
+without man pages the `--help` rung is what answers.
+
 ## Run
 
 ```bash

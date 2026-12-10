@@ -346,7 +346,25 @@
         <p class="text-xs text-gray-500" x-show="approval.remaining <= 0">
           No answer in time — the command runs with the normal timeout.
         </p>
+        <div x-show="approval.help.open" class="border rounded bg-gray-50">
+          <div class="flex items-center justify-between px-2 py-1 border-b bg-gray-100">
+            <span class="text-xs text-gray-600">
+              Help for <code class="bg-white px-1 rounded" x-text="approval.help.name"></code>
+              <span class="text-gray-400" x-show="approval.help.via" x-text="' · ' + approval.help.via"></span>
+            </span>
+            <button @click="approval.help.open = false" class="text-xs text-gray-500 hover:text-gray-800">Close</button>
+          </div>
+          <p class="px-2 py-1 text-xs text-gray-500" x-show="approval.help.loading">Loading…</p>
+          <pre class="px-2 py-1 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto"
+               x-show="!approval.help.loading" x-text="approval.help.text"></pre>
+          <p class="px-2 pb-1 text-xs text-amber-700" x-show="approval.remaining > 0">
+            This approval may expire while you read.
+          </p>
+        </div>
         <div class="flex flex-wrap gap-2">
+          <button @click="showHelp()"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm"
+                  title="Show the manual page or --help output for this command">Show help</button>
           <button @click="answerApproval('ALLOW_ONCE')"
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow once</button>
           <button @click="answerApproval('ALLOW_SESSION')"
@@ -430,7 +448,8 @@
         streaming: false,
         abortController: null,
         approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
-                    prefixes: [], selectedPrefix: '', remaining: 0, timer: null },
+                    prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
+                    help: { open: false, loading: false, text: '', via: '', name: '' } },
         editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         _scrollTimer: null,
         _lastScrollAt: 0,
@@ -1066,7 +1085,8 @@
             prefixes: prefixes,
             selectedPrefix: payload.prefix || prefixes[0] || '',
             remaining: payload.timeoutSeconds || 0,
-            timer: null
+            timer: null,
+            help: { open: false, loading: false, text: '', via: '', name: '' }
           };
           if (this.approval.remaining > 0) {
             this.approval.timer = setInterval(() => {
@@ -1080,12 +1100,33 @@
           }
         },
 
+        /**
+         * Shows the manual page or --help output for the command being approved. Only the
+         * first token of the segment is looked up, and the server never runs the pending
+         * command line for this.
+         */
+        async showHelp() {
+          const name = (this.approval.segment || '').trim().split(/\s+/)[0];
+          if (!name) return;
+          this.approval.help = { open: true, loading: true, text: '', via: '', name: name };
+          try {
+            const r = await fetch('/api/shell/help?name=' + encodeURIComponent(name));
+            const j = await r.json();
+            this.approval.help = { open: true, loading: false, name: name,
+                                   text: j.text || j.error || '', via: j.via || '' };
+          } catch (e) {
+            this.approval.help = { open: true, loading: false, name: name,
+                                   text: e.message, via: '' };
+          }
+        },
+
         async answerApproval(decision) {
           const id = this.approval.id;
           const prefix = this.approval.selectedPrefix || this.approval.prefix || null;
           if (this.approval.timer) clearInterval(this.approval.timer);
           this.approval = { open: false, id: null, command: '', segment: '', separator: '',
-                            prefix: '', prefixes: [], selectedPrefix: '', remaining: 0, timer: null };
+                            prefix: '', prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
+                            help: { open: false, loading: false, text: '', via: '', name: '' } };
           if (!id) return;
           try {
             await fetch('/api/shell/approvals/' + encodeURIComponent(id), {
