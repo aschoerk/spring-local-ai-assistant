@@ -13,8 +13,8 @@ import org.springframework.context.annotation.Configuration;
 public class ApiTokenFilterConfig {
 
     @Bean
-    public ApiTokenFilter apiTokenFilter(AppProperties props) {
-        return new ApiTokenFilter(props);
+    public ApiTokenFilter apiTokenFilter(ApiTokenProvider provider) {
+        return new ApiTokenFilter(provider);
     }
 
     @Bean

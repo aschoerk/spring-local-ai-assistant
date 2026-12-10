@@ -51,6 +51,9 @@ app:
   # Bearer token required on every /api/* request (Authorization: Bearer <token>).
   # Empty disables the check, so existing setups keep working unchanged.
   api-token: ${API_TOKEN:}
+  # When api-token is empty, the token is read from this file (resolved against
+  # config-dir when set). A missing file is generated once with mode 0600.
+  api-token-file: ${API_TOKEN_FILE:api-token}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
   # Optional Markdown file appended to the system prompt (resolved against config-dir

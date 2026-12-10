@@ -84,6 +84,14 @@ public class AppProperties {
     /** Character cap for the persona file; longer files are truncated. */
     private int personaMaxChars = 2000;
 
+    /**
+     * File that holds the generated API token. It is resolved against
+     * {@link #configDirectory()} when that is set, otherwise against the working
+     * directory. When {@link #apiToken} is blank and the file does not exist yet, a
+     * random token is generated and written here once.
+     */
+    private String apiTokenFile = "api-token";
+
     private final Ai ai = new Ai();
     private final Search search = new Search();
     private final Fetch fetch = new Fetch();
@@ -121,6 +129,8 @@ public class AppProperties {
     public void setPersonaFile(String personaFile) { this.personaFile = personaFile; }
     public int getPersonaMaxChars() { return personaMaxChars; }
     public void setPersonaMaxChars(int personaMaxChars) { this.personaMaxChars = personaMaxChars; }
+    public String getApiTokenFile() { return apiTokenFile; }
+    public void setApiTokenFile(String apiTokenFile) { this.apiTokenFile = apiTokenFile; }
 
     /**
      * The explicitly configured configuration directory, or {@code null} when only the
@@ -148,7 +158,7 @@ public class AppProperties {
             return List.of();
         }
         Set<Path> files = new LinkedHashSet<>();
-        for (String file : List.of(toolsSettingsFile, ai.getSettingsFile())) {
+        for (String file : List.of(toolsSettingsFile, ai.getSettingsFile(), apiTokenFile)) {
             if (file == null || file.isBlank()) {
                 continue;
             }

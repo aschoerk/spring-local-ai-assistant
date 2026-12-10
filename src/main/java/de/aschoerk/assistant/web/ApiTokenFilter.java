@@ -1,5 +1,6 @@
 package de.aschoerk.assistant.web;
 
+import de.aschoerk.assistant.config.ApiTokenProvider;
 import de.aschoerk.assistant.config.AppProperties;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -12,6 +13,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.function.Supplier;
 
 /**
  * Requires {@code Authorization: Bearer <token>} on every {@code /api/*} request when
@@ -32,10 +34,20 @@ public class ApiTokenFilter extends OncePerRequestFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
 
-    private final AppProperties props;
+    private final Supplier<String> tokenSource;
 
+    /** Uses the token resolved by {@link ApiTokenProvider} (property, file or generated). */
+    public ApiTokenFilter(ApiTokenProvider provider) {
+        this(provider::token);
+    }
+
+    /** Uses the {@code app.api-token} property directly; blank disables the check. */
     public ApiTokenFilter(AppProperties props) {
-        this.props = props;
+        this(props::getApiToken);
+    }
+
+    private ApiTokenFilter(Supplier<String> tokenSource) {
+        this.tokenSource = tokenSource;
     }
 
     @Override
@@ -47,7 +59,7 @@ public class ApiTokenFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        String expected = props.getApiToken();
+        String expected = tokenSource.get();
         if (expected == null || expected.isBlank()) {
             chain.doFilter(request, response);
             return;
