@@ -211,9 +211,14 @@ public class AppProperties {
     public static class ChatHistory {
         /** Number of past request/answer turns sent to the model when continuing a chat. */
         private int maxHistoryMessages = 40;
+        /** Character budget for the replayed history (~4 chars per token). */
+        private int maxHistoryChars = 200_000;
 
         public int getMaxHistoryMessages() { return maxHistoryMessages; }
         public void setMaxHistoryMessages(int maxHistoryMessages) { this.maxHistoryMessages = maxHistoryMessages; }
+
+        public int getMaxHistoryChars() { return maxHistoryChars; }
+        public void setMaxHistoryChars(int maxHistoryChars) { this.maxHistoryChars = maxHistoryChars; }
     }
 
     /**
