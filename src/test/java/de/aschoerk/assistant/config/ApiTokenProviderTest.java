@@ -13,6 +13,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -84,5 +85,44 @@ class ApiTokenProviderTest {
         String second = new ApiTokenProvider(props()).token();
 
         assertNotEquals(first, second);
+    }
+
+    @Test
+    void maskedTokenKeepsOnlyTheEnds() {
+        String masked = ApiTokenProvider.maskSecret("KgMTh4K5HiKDVlpgdpzMc6PQs4tAYTYiFFskseFZ13E=");
+
+        assertEquals("KgMTh4…13E=", masked);
+        assertEquals("***", ApiTokenProvider.maskSecret("short"));
+        assertEquals("", ApiTokenProvider.maskSecret("  "));
+    }
+
+    // ------------------------------------------------- first-browser claim
+
+    @Test
+    void freshlyGeneratedTokenIsClaimedOnce() {
+        ApiTokenProvider provider = new ApiTokenProvider(props());
+
+        assertEquals(provider.token(), provider.claimForFirstBrowser());
+        // The second browser gets nothing; it copies the token from the first one.
+        assertNull(provider.claimForFirstBrowser());
+    }
+
+    @Test
+    void tokenReadFromAnExistingFileIsNeverClaimed() throws IOException {
+        Files.writeString(tokenFile(), "existing-token\n", StandardCharsets.UTF_8);
+        ApiTokenProvider provider = new ApiTokenProvider(props());
+
+        assertEquals("existing-token", provider.token());
+        assertNull(provider.claimForFirstBrowser());
+    }
+
+    @Test
+    void explicitlyConfiguredTokenIsNeverClaimed() {
+        AppProperties props = props();
+        props.setApiToken("from-property");
+        ApiTokenProvider provider = new ApiTokenProvider(props);
+
+        assertEquals("from-property", provider.token());
+        assertNull(provider.claimForFirstBrowser());
     }
 }

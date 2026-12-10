@@ -124,6 +124,38 @@
       </div>
     </section>
 
+    <!-- ============================== API token ============================== -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-gray-800">API token</h2>
+        <span class="text-xs" :class="apiToken ? 'text-green-700' : 'text-amber-600'"
+              x-text="apiToken ? 'stored in this browser' : 'not stored'"></span>
+      </div>
+
+      <p class="text-xs text-gray-500 mb-3">
+        The token is kept in this browser's <code>localStorage</code> and sent as
+        <code>Authorization: Bearer</code> on every <code>/api/…</code> request. The first browser
+        that opened the app received it automatically; to use another browser, copy the value here.
+      </p>
+
+      <div class="grid grid-cols-1 gap-3 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600 flex items-center justify-between">
+            <span>Token</span>
+            <button type="button" x-show="apiToken" @click="showToken = !showToken"
+                    class="text-xs text-blue-600" x-text="showToken ? 'Hide' : 'Show'"></button>
+          </span>
+          <input x-model="apiToken" @change="saveApiToken()" :type="showToken ? 'text' : 'password'"
+                 autocomplete="off" class="border rounded px-2 py-1.5 font-mono text-xs"
+                 placeholder="token from the first browser"/>
+          <span class="text-xs text-amber-600" x-show="!apiToken">
+            No token stored. Copy it from the browser that set the app up, or read it from the
+            token file on the server.
+          </span>
+        </label>
+      </div>
+    </section>
+
     <!-- ============================== Web search ============================== -->
     <section class="bg-white rounded-lg shadow p-4 mb-5">
       <div class="flex items-center justify-between mb-3">
@@ -412,6 +444,10 @@
         status: '',
         statusOk: true,
 
+        // API token (kept in this browser's localStorage)
+        apiToken: '',
+        showToken: false,
+
         // LLM
         providers: [],
         llm: { provider: '', providerLabel: '', baseUrl: '', model: '', temperature: 0.7,
@@ -439,11 +475,12 @@
         newAllowlistPrefix: '',
 
         async init() {
+          this.loadApiToken();
           try {
             const [llm, presets, toolSettings] = await Promise.all([
-              fetch('/api/settings').then(r => r.json()),
-              fetch('/api/settings/providers').then(r => r.json()),
-              fetch('/api/settings/tools').then(r => r.json())
+              this.apiJson('/api/settings'),
+              this.apiJson('/api/settings/providers'),
+              this.apiJson('/api/settings/tools')
             ]);
             this.providers = presets;
             this.applyLlm(llm);
@@ -458,6 +495,57 @@
         setStatus(text, ok) {
           this.status = text;
           this.statusOk = ok;
+        },
+
+        // ------------------------------------------------------------ API token
+
+        /** The token is kept in this browser only; it is never fetched from the server. */
+        loadApiToken() {
+          this.apiToken = localStorage.getItem('apiToken') || '';
+        },
+
+        saveApiToken() {
+          const token = (this.apiToken || '').trim();
+          const previous = localStorage.getItem('apiToken') || '';
+          this.apiToken = token;
+          if (token) {
+            localStorage.setItem('apiToken', token);
+          } else {
+            localStorage.removeItem('apiToken');
+          }
+          // Reload so every section is fetched again with the new token.
+          if (token !== previous) {
+            location.reload();
+          }
+        },
+
+        /** fetch() for /api/… that attaches the bearer token and reports a 401 visibly. */
+        async apiFetch(url, options) {
+          const opts = Object.assign({}, options || {});
+          const headers = new Headers(opts.headers || {});
+          const token = (this.apiToken || '').trim();
+          if (token) {
+            headers.set('Authorization', 'Bearer ' + token);
+          }
+          opts.headers = headers;
+          const res = await fetch(url, opts);
+          if (res.status === 401) {
+            const body = await res.text().catch(() => '');
+            this.setStatus('Unauthorized (401): ' + (body || 'missing or invalid API token') +
+              '\nEnter the API token from the first browser in the API token section.', false);
+          }
+          return res;
+        },
+
+        async apiJson(url, options) {
+          const res = await this.apiFetch(url, options);
+          if (!res.ok) {
+            const body = await res.text().catch(() => '');
+            const err = new Error('HTTP ' + res.status + (body ? ': ' + body.slice(0, 300) : ''));
+            err.auth = res.status === 401;
+            throw err;
+          }
+          return res.json();
         },
 
         // ---------------------------------------------------------------- LLM
@@ -534,11 +622,11 @@
           this.loadingModels = true;
           this.modelError = '';
           try {
-            const data = await fetch('/api/settings/models', {
+            const data = await this.apiJson('/api/settings/models', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.llmPayload())
-            }).then(r => r.json());
+            });
             if (!data.ok) {
               this.modelError = data.error || 'Could not load models.';
               return;
@@ -562,11 +650,11 @@
           this.busy = true;
           this.setStatus('Testing provider…', true);
           try {
-            const data = await fetch('/api/settings/test-provider', {
+            const data = await this.apiJson('/api/settings/test-provider', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.llmPayload())
-            }).then(r => r.json());
+            });
             if (data.ok) {
               this.setStatus(`Provider OK (${data.latencyMs} ms) at ${data.baseUrl} — ` +
                 `${data.modelCount} models available`, true);
@@ -585,11 +673,11 @@
           this.busy = true;
           this.setStatus('Testing model…', true);
           try {
-            const data = await fetch('/api/settings/test-model', {
+            const data = await this.apiJson('/api/settings/test-model', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.llmPayload())
-            }).then(r => r.json());
+            });
             if (data.ok) {
               this.setStatus(`Model OK (${data.latencyMs} ms): ${data.model} replied "${data.reply}"`, true);
             } else {
@@ -606,7 +694,7 @@
           this.busy = true;
           this.setStatus('Saving LLM settings…', true);
           try {
-            const res = await fetch('/api/settings', {
+            const res = await this.apiFetch('/api/settings', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.llmPayload())
@@ -650,7 +738,7 @@
           this.busy = true;
           this.setStatus('Saving…', true);
           try {
-            const res = await fetch('/api/settings/tools', {
+            const res = await this.apiFetch('/api/settings/tools', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
@@ -695,7 +783,7 @@
 
         async loadAllowlist() {
           try {
-            const data = await fetch('/api/shell/allowlist').then(r => r.json());
+            const data = await this.apiJson('/api/shell/allowlist');
             this.sessionAllowlist = data.session || [];
             this.tools.shellAllowlist = data.forever || [];
             this.alwaysAsk = data.alwaysAsk || [];
@@ -709,7 +797,7 @@
           if (!prefix) return;
           this.busy = true;
           try {
-            const res = await fetch('/api/shell/allowlist', {
+            const res = await this.apiFetch('/api/shell/allowlist', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ prefix, scope })
@@ -736,7 +824,7 @@
         async removeAllowlist(prefix, scope) {
           this.busy = true;
           try {
-            const res = await fetch('/api/shell/allowlist?scope=' + encodeURIComponent(scope)
+            const res = await this.apiFetch('/api/shell/allowlist?scope=' + encodeURIComponent(scope)
               + '&prefix=' + encodeURIComponent(prefix), { method: 'DELETE' });
             const data = await res.json();
             if (!res.ok) {
@@ -770,7 +858,7 @@
           this.searching = true;
           this.searchPreview = '';
           try {
-            const data = await fetch('/api/settings/tools/test-search', {
+            const data = await this.apiJson('/api/settings/tools/test-search', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -784,7 +872,7 @@
                   searchMaxOutputChars: this.searchForm.searchMaxOutputChars
                 }
               })
-            }).then(r => r.json());
+            });
             this.searchPreviewOk = !!data.ok;
             this.searchPreview = data.ok
               ? `${data.preview}\n\n(${data.latencyMs} ms)`

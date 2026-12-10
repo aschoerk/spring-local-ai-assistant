@@ -200,16 +200,24 @@
         </label>
 
         <label class="flex flex-col gap-1 md:col-span-2">
-          <span class="text-gray-600">
-            API token
-            <span class="text-xs text-gray-400" x-show="apiToken">— sent as Authorization: Bearer</span>
+          <span class="text-gray-600 flex items-center justify-between">
+            <span>
+              API token
+              <span class="text-xs text-gray-400" x-show="apiToken">— sent as Authorization: Bearer</span>
+            </span>
+            <button type="button" x-show="apiToken" @click="showToken = !showToken"
+                    class="text-xs text-blue-600" x-text="showToken ? 'Hide' : 'Show'"></button>
           </span>
-          <input x-model="apiToken" @change="saveApiToken()" type="password" autocomplete="off"
-                 class="border rounded px-2 py-1.5"
-                 placeholder="token printed in the server log at startup"/>
+          <input x-model="apiToken" @change="saveApiToken()" :type="showToken ? 'text' : 'password'"
+                 autocomplete="off" class="border rounded px-2 py-1.5"
+                 placeholder="token from the first browser's settings"/>
+          <span class="text-xs text-gray-500" x-show="apiToken">
+            Stored in this browser only. To use another browser, copy this value into its
+            API token field.
+          </span>
           <span class="text-xs text-amber-600" x-show="!apiToken">
-            No token stored. If the server requires one, it is printed in the server log at startup
-            ("Generated API token …"). Paste it here; it is kept in this browser only.
+            No token stored. The first browser that opened the app received it automatically.
+            Copy it from that browser's settings, or read it from the token file on the server.
           </span>
         </label>
 
@@ -448,6 +456,7 @@
         chatTotals: '',
         showSettings: false,
         apiToken: '',
+        showToken: false,
         busy: false,
         status: '',
         statusOk: true,
@@ -489,11 +498,16 @@
 
         saveApiToken() {
           const token = (this.apiToken || '').trim();
+          const previous = localStorage.getItem('apiToken') || '';
           this.apiToken = token;
           if (token) {
             localStorage.setItem('apiToken', token);
           } else {
             localStorage.removeItem('apiToken');
+          }
+          // Reload so every panel is fetched again with the new token.
+          if (token !== previous) {
+            location.reload();
           }
         },
 
