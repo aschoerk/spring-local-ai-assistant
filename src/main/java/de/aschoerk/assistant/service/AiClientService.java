@@ -116,6 +116,15 @@ public class AiClientService {
     /** Tool output shown in the UI; the model always receives the full result. */
     private static final int TOOL_PREVIEW_CHARS = 4000;
 
+    /**
+     * Tool outputs from earlier rounds are cut down to this many characters (half from
+     * the start, half from the end) so they do not crowd out the current round's results.
+     */
+    private static final int TOOL_OUTPUT_KEEP_CHARS = 8000;
+
+    /** Marks an output that was already elided, so it is not truncated twice. */
+    private static final String TRUNCATION_MARKER = "[... truncated, ";
+
     /** Raw provider stream kept for the browser log; longer answers are truncated. */
     private static final int RAW_RESPONSE_LIMIT = 200_000;
 
@@ -655,6 +664,13 @@ public class AiClientService {
         int[] fetchCalls = {0};
 
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
+            // Everything in "input" at this point comes from earlier rounds; the current
+            // round's tool results are only appended after the request. Shrink the old
+            // outputs so the model can still act on what it just fetched.
+            int elided = elidePreviousToolOutputs(input);
+            if (elided > 0) {
+                LOG.info("Round {}: elided {} char(s) from earlier tool outputs", step + 1, elided);
+            }
             StreamRound round = new StreamRound();
             long roundStart = System.nanoTime();
             postStreamingRound(endpoint, active, input, tools, round, events, step, persona);
@@ -1054,6 +1070,40 @@ public class AiClientService {
         call.put("name", draft.name);
         call.put("arguments", draft.arguments.isEmpty() ? "{}" : draft.arguments.toString());
         return call;
+    }
+
+    /**
+     * Truncates {@code function_call_output} items to {@link #TOOL_OUTPUT_KEEP_CHARS},
+     * keeping the first and last half and noting how much was dropped in between.
+     * Already truncated outputs are left alone.
+     *
+     * @return the number of characters removed
+     */
+    private static int elidePreviousToolOutputs(List<Map<String, Object>> input) {
+        int elided = 0;
+        for (int i = 0; i < input.size(); i++) {
+            Map<String, Object> item = input.get(i);
+            if (!"function_call_output".equals(item.get("type"))) {
+                continue;
+            }
+            if (!(item.get("output") instanceof String content)
+                    || content.length() <= TOOL_OUTPUT_KEEP_CHARS
+                    || content.contains(TRUNCATION_MARKER)) {
+                continue;
+            }
+            int head = TOOL_OUTPUT_KEEP_CHARS / 2;
+            int tail = TOOL_OUTPUT_KEEP_CHARS - head;
+            int omitted = content.length() - head - tail;
+            String truncated = content.substring(0, head)
+                + "\n" + TRUNCATION_MARKER + omitted
+                + " chars omitted — re-read with offset if needed]"
+                + content.substring(content.length() - tail);
+            Map<String, Object> copy = new LinkedHashMap<>(item);
+            copy.put("output", truncated);
+            input.set(i, copy);
+            elided += omitted;
+        }
+        return elided;
     }
 
     /** Runs one tool, reports it to the UI and appends its result to the conversation. */
