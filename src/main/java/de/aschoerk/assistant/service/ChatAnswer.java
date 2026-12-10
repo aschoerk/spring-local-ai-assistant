@@ -15,6 +15,11 @@ import java.math.BigDecimal;
  * ({@link #COST_PROVIDER}), otherwise an estimate from the published price list
  * ({@link #COST_ESTIMATED}). It is {@code null} when neither is available (e.g. a
  * local Ollama server publishes no pricing).</p>
+ *
+ * <p>The token sums above are per-answer totals. {@code rounds} describes the
+ * individual requests that made up the answer: how many there were and how large
+ * their prompts were. {@code lastPromptTokens} is the prompt size of the final
+ * round — the actual context the model saw.</p>
  */
 public record ChatAnswer(String content,
                          String model,
@@ -23,7 +28,20 @@ public record ChatAnswer(String content,
                          BigDecimal costUsd,
                          Integer cacheReadTokens,
                          Integer cacheWriteTokens,
-                         String costSource) {
+                         String costSource,
+                         RoundStats rounds) {
+
+    /**
+     * Prompt-size statistics over the model rounds of one answer.
+     *
+     * <p>{@code count} is the number of rounds. The other four values describe the
+     * prompt tokens each round reported and are {@code null} when no round reported
+     * usage. {@code lastPromptTokens} is the final round's prompt size.</p>
+     */
+    public record RoundStats(int count, Integer lastPromptTokens,
+                             Integer avgPromptTokens, Integer medianPromptTokens,
+                             Integer maxPromptTokens) {
+    }
 
     /** {@code costUsd} is the exact amount the provider charged. */
     public static final String COST_PROVIDER = "provider";
@@ -34,6 +52,6 @@ public record ChatAnswer(String content,
     /** Answer without cache details, e.g. for error replies. */
     public ChatAnswer(String content, String model, Integer promptTokens,
                       Integer completionTokens, BigDecimal costUsd) {
-        this(content, model, promptTokens, completionTokens, costUsd, null, null, null);
+        this(content, model, promptTokens, completionTokens, costUsd, null, null, null, null);
     }
 }

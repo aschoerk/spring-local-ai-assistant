@@ -245,6 +245,12 @@ public class ChatController {
         out.put("cacheWriteTokens", answer.cacheWriteTokens());
         out.put("costUsd", answer.costUsd());
         out.put("costSource", answer.costSource());
+        ChatAnswer.RoundStats rs = answer.rounds();
+        out.put("requestCount", rs == null ? null : rs.count());
+        out.put("lastPromptTokens", rs == null ? null : rs.lastPromptTokens());
+        out.put("avgPromptTokens", rs == null ? null : rs.avgPromptTokens());
+        out.put("medianPromptTokens", rs == null ? null : rs.medianPromptTokens());
+        out.put("maxPromptTokens", rs == null ? null : rs.maxPromptTokens());
         Map<String, Object> conversation = history.conversation(conversationId);
         if (conversation != null) {
             out.put("chatCostUsd", conversation.get("costUsd"));

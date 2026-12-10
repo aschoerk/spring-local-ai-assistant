@@ -177,7 +177,7 @@ class ChatControllerMockMvcTest {
             listener.onEvent("thinking", Map.of("text", "pondering"));
             listener.onEvent("delta", Map.of("text", "hi!"));
             return new ChatAnswer("hi!", "mock-model", 1200, 34, new java.math.BigDecimal("0.00143"),
-                1024, null, ChatAnswer.COST_ESTIMATED);
+                1024, null, ChatAnswer.COST_ESTIMATED, null);
         }).when(ai).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class));
 
         MvcResult result = mockMvc.perform(post("/api/chat/stream")

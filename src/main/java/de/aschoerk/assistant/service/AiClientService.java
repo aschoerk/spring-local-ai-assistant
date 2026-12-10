@@ -737,7 +737,7 @@ public class AiClientService {
 
         CostEstimate cost = estimateCost(active, totals);
         return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
-            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source());
+            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats());
     }
 
     /**
@@ -1295,9 +1295,13 @@ public class AiClientService {
         BigDecimal providerCost;
         int rounds;
         int roundsWithProviderCost;
+        final java.util.List<Integer> roundPrompts = new java.util.ArrayList<>();
 
         void add(StreamRound round) {
             rounds++;
+            if (round.promptTokens != null) {
+                roundPrompts.add(round.promptTokens);
+            }
             prompt = plus(prompt, round.promptTokens);
             completion = plus(completion, round.completionTokens);
             cacheRead = plus(cacheRead, round.cacheReadTokens);
@@ -1313,6 +1317,25 @@ public class AiClientService {
             return rounds > 0 && roundsWithProviderCost == rounds;
         }
 
+        ChatAnswer.RoundStats roundStats() {
+            if (roundPrompts.isEmpty()) {
+                return new ChatAnswer.RoundStats(rounds, null, null, null, null);
+            }
+            java.util.List<Integer> sorted = new java.util.ArrayList<>(roundPrompts);
+            java.util.Collections.sort(sorted);
+            int n = sorted.size();
+            int median = (n % 2 == 1)
+                ? sorted.get(n / 2)
+                : (int) Math.round((sorted.get(n / 2 - 1) + sorted.get(n / 2)) / 2.0);
+            int sum = 0;
+            for (int v : sorted) {
+                sum += v;
+            }
+            int avg = (int) Math.round((double) sum / n);
+            int last = roundPrompts.get(roundPrompts.size() - 1);
+            int max = sorted.get(n - 1);
+            return new ChatAnswer.RoundStats(rounds, last, avg, median, max);
+        }
         boolean known() {
             return prompt != null || completion != null;
         }
