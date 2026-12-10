@@ -69,4 +69,21 @@ class ToolSettingsServiceTest {
         assertThat(props.getShellAllowlist()).containsExactly("git status", "mvn test");
         assertThat(Files.readString(file)).isEqualTo(before);
     }
+
+    @Test
+    void persistsTheAlwaysAskList(@TempDir Path dir) throws Exception {
+        AppProperties props = props(dir);
+        ToolSettingsService service = new ToolSettingsService(props);
+
+        assertThat(service.addPersistentAlwaysAsk("git push")).isEqualTo("git push");
+        assertThat(props.getShellAlwaysAsk()).containsExactly("git push");
+
+        // A fresh service reads the list back from the file.
+        AppProperties reloaded = props(dir);
+        new ToolSettingsService(reloaded);
+        assertThat(reloaded.getShellAlwaysAsk()).containsExactly("git push");
+
+        assertThat(service.removePersistentAlwaysAsk("git push")).isTrue();
+        assertThat(props.getShellAlwaysAsk()).isEmpty();
+    }
 }

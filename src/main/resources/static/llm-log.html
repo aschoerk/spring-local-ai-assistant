@@ -213,7 +213,7 @@
                     </button>
                     <pre x-show="tool.open"
                          class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-64 overflow-auto"
-                         x-text="tool.result"></pre>
+                         x-text="fullToolResult(entry, tool)"></pre>
                   </div>
                 </template>
               </div>
@@ -385,6 +385,27 @@
             const preview = chars > 1500 ? text.slice(0, 1500) + '\n… (' + chars + ' chars)' : text;
             return { kind, label, chars, preview };
           });
+        },
+
+        /**
+         * The full result of one tool call. The {@code tool-result} event only carries a
+         * preview (the server truncates it), but the complete output is what the model
+         * actually received: it is stored as a {@code function_call_output} item in the
+         * next provider request. Prefer that, and fall back to the preview.
+         */
+        fullToolResult(entry, tool) {
+          const rounds = (entry && entry.request && entry.request.rounds) || [];
+          for (const round of rounds) {
+            const input = round && round.body && round.body.input;
+            if (!Array.isArray(input)) continue;
+            for (const item of input) {
+              if (item && item.type === 'function_call_output'
+                  && tool.id && item.call_id === tool.id) {
+                return item.output || '';
+              }
+            }
+          }
+          return tool.result || '';
         },
 
         renderMarkdown(text) {

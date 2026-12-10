@@ -111,66 +111,49 @@ public final class ShellCommand {
     }
 
     /**
-     * True when {@code command} is one command invocation: no unquoted separators,
-     * pipes, command substitutions or redirections. Quoted text is literal, except
-     * that {@code $} and backticks stay special inside double quotes.
+     * True when {@code command} is one command invocation: the parser yields exactly one
+     * part. Quoted text, command substitutions and redirections stay inside that part;
+     * a pipeline, chain or compound command yields more than one part.
      */
     public static boolean isSingleCommand(String command) {
-        if (command == null || command.isBlank()) {
-            return false;
-        }
-        boolean inSingle = false;
-        boolean inDouble = false;
-        boolean escaped = false;
-        for (int i = 0; i < command.length(); i++) {
-            char c = command.charAt(i);
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (c == '\\' && !inSingle) {
-                escaped = true;
-                continue;
-            }
-            if (inSingle) {
-                if (c == '\'') {
-                    inSingle = false;
-                }
-                continue;
-            }
-            if (inDouble) {
-                if (c == '"') {
-                    inDouble = false;
-                } else if (c == '$' || c == '`') {
-                    return false;
-                }
-                continue;
-            }
-            if (c == '\'') {
-                inSingle = true;
-                continue;
-            }
-            if (c == '"') {
-                inDouble = true;
-                continue;
-            }
-            if (c == ';' || c == '&' || c == '|' || c == '`' || c == '$'
-                || c == '(' || c == ')' || c == '<' || c == '>' || c == '\n' || c == '\r') {
-                return false;
-            }
-        }
-        return !inSingle && !inDouble && !escaped;
+        List<Segment> segments = segments(command);
+        return segments != null && segments.size() == 1;
     }
 
     /**
-     * Splits a command line into its parts at the unquoted operators {@code |},
-     * {@code ||}, {@code &&} and {@code ;}. Each part keeps the operator that follows
-     * it; the last part has an empty separator. Returns {@code null} when the line
-     * contains syntax that cannot be approved part by part: command substitutions
-     * ({@code $(...)}, backticks), redirections ({@code <}, {@code >}), a background
-     * {@code &}, parentheses, newlines, unbalanced quotes or an empty part.
+     * Splits a command line into its parts. The parts are the simple commands of the
+     * line, each with the operator that follows it ({@code |}, {@code |&}, {@code &&},
+     * {@code ||}, {@code ;}, {@code &} or {@code ""} for the last part).
+     *
+     * <p>Parsing is done with the ANTLR bash grammar (see {@link BashCommandParser}), so
+     * quoting, command substitution, redirections and compound commands are understood
+     * and a part is never split at an operator inside a quoted string or a substitution.
+     * When the grammar rejects the line (for example a legacy allowlist entry with a
+     * trailing operator such as {@code git status &&}), the hand-written splitter is
+     * used as a fallback.</p>
+     *
+     * <p>Returns {@code null} when the line cannot be split at all (empty input, a
+     * syntax error the fallback also rejects, or unbalanced quotes).</p>
      */
     public static List<Segment> segments(String command) {
+        List<BashCommandParser.Part> parts = BashCommandParser.parts(command);
+        if (parts != null) {
+            List<Segment> segments = new ArrayList<>(parts.size());
+            for (BashCommandParser.Part part : parts) {
+                segments.add(new Segment(part.text(), part.separator()));
+            }
+            return segments;
+        }
+        return legacySegments(command);
+    }
+
+    /**
+     * The original hand-written splitter. It only understands quotes and the operators
+     * {@code |}, {@code ||}, {@code &&} and {@code ;}, and rejects command substitutions,
+     * redirections and parentheses. It is kept as a fallback for inputs the grammar
+     * rejects, such as legacy allowlist entries with a trailing operator.
+     */
+    private static List<Segment> legacySegments(String command) {
         if (command == null || command.isBlank()) {
             return null;
         }
@@ -316,12 +299,47 @@ public final class ShellCommand {
             || prefixTokens.size() > commandTokens.size()) {
             return false;
         }
+        // A part that runs a command substitution (or process substitution) may only be
+        // allowlisted as the whole part: a shorter prefix such as "echo" must not cover
+        // "echo $(rm -rf /)".
+        if (containsSubstitution(segment.text()) && prefixTokens.size() != commandTokens.size()) {
+            return false;
+        }
         for (int i = 0; i < prefixTokens.size(); i++) {
             if (!prefixTokens.get(i).equals(commandTokens.get(i))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * True when {@code text} runs a command substitution ({@code $(...)}, backticks) or a
+     * process substitution ({@code <(...)}, {@code >(...)}). Arithmetic expansion
+     * {@code $((...))} and variable expansion {@code ${...}} do not run commands and are
+     * not counted.
+     */
+    public static boolean containsSubstitution(String text) {
+        if (text == null) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '`') {
+                return true;
+            }
+            if (c == '$' && i + 1 < text.length() && text.charAt(i + 1) == '(') {
+                // $(( is arithmetic expansion, not a command substitution.
+                if (i + 2 < text.length() && text.charAt(i + 2) == '(') {
+                    continue;
+                }
+                return true;
+            }
+            if ((c == '<' || c == '>') && i + 1 < text.length() && text.charAt(i + 1) == '(') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** How many prefixes the approval dialog offers at most. */
@@ -353,7 +371,8 @@ public final class ShellCommand {
 
     /**
      * The prefixes the approval dialog offers for one command part: every token prefix
-     * of the part.
+     * of the part. A part that runs a command substitution only offers the whole part,
+     * because a shorter prefix would also cover a different substitution.
      */
     public static List<String> prefixCandidatesForSegment(Segment segment) {
         if (segment == null) {
@@ -362,6 +381,9 @@ public final class ShellCommand {
         List<String> tokens = tokens(segment.text());
         if (tokens == null || tokens.isEmpty()) {
             return List.of();
+        }
+        if (containsSubstitution(segment.text())) {
+            return List.of(join(tokens));
         }
         List<String> candidates = new ArrayList<>();
         int max = Math.min(tokens.size(), MAX_PREFIX_CANDIDATES);

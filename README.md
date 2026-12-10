@@ -111,6 +111,11 @@ preselected), and offers
 - **Allow for this session** – the selected prefix is remembered until the app restarts,
 - **Always allow** – the selected prefix is written to `tool-settings.json` and can be
   edited on the settings page,
+- **Always ask** – the selected prefix is written to the always-ask list in
+  `tool-settings.json`; the command runs with the normal timeout and the question is
+  asked again next time, even when an allowlist entry would otherwise match. This is
+  how a broad entry such as `git` can be narrowed so that `git push` is still asked
+  about,
 - **Deny** – the command is not run at all.
 
 If nobody answers within `SHELL_APPROVAL_TIMEOUT_SECONDS` (default 120), the command runs
@@ -124,8 +129,15 @@ runs unbounded only when all parts are allowed. Matching is token based, so `git
 allows `git status --short` but not `git statusx`. Because each part is matched on its
 own, an entry never carries the operator that follows its part: `git status` covers the
 first part of `git status && rm -rf /`, and the `rm -rf /` part is still asked about
-separately. Entries containing `$(...)`, backticks or redirections are rejected, because
-such a part cannot be matched safely by a prefix.
+separately.
+
+The command line is split with a real bash parser (an ANTLR grammar in
+`src/main/antlr4`, pure Java, no native libraries), so quoting, command substitution,
+redirections and compound commands are understood and a part is never split at an
+operator inside a quoted string or a substitution. A part that runs a command
+substitution (`$(...)`, backticks) or a process substitution (`<(...)`, `>(...)`) can
+only be allowlisted as the **whole part**: a broad prefix such as `echo` does not cover
+`echo $(rm -rf /)`, so the substitution is always shown and approved explicitly.
 
 | Variable                          | Default | Meaning                                                        |
 |-----------------------------------|---------|----------------------------------------------------------------|

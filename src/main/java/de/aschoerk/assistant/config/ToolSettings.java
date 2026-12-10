@@ -19,6 +19,7 @@ public record ToolSettings(
         int shellTimeoutSeconds,
         int shellMaxOutputChars,
         List<String> shellAllowlist,
+        List<String> shellAlwaysAsk,
         String searchBaseUrl,
         int searchMaxResults,
         String searchLanguage,
@@ -40,6 +41,7 @@ public record ToolSettings(
             props.getShellTimeoutSeconds(),
             props.getShellMaxOutputChars(),
             List.copyOf(props.getShellAllowlist()),
+            List.copyOf(props.getShellAlwaysAsk()),
             search.getBaseUrl(),
             search.getMaxResults(),
             search.getLanguage(),
@@ -66,6 +68,7 @@ public record ToolSettings(
         view.put("shellTimeoutSeconds", shellTimeoutSeconds);
         view.put("shellMaxOutputChars", shellMaxOutputChars);
         view.put("shellAllowlist", shellAllowlist == null ? List.of() : shellAllowlist);
+        view.put("shellAlwaysAsk", shellAlwaysAsk == null ? List.of() : shellAlwaysAsk);
         view.put("searchBaseUrl", searchBaseUrl);
         view.put("searchEnabled", searchEnabled());
         view.put("searchMaxResults", searchMaxResults);

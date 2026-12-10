@@ -76,7 +76,7 @@
         </div>
       </div>
 
-      <div class="mt-3 pt-3 border-t text-xs text-gray-600 grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div class="mt-3 pt-3 border-t text-xs text-gray-600 grid grid-cols-1 md:grid-cols-3 gap-3">
         <div>
           <div class="font-medium text-gray-700 mb-1">Allowlist — forever</div>
           <template x-for="p in info.persistentAllowlist || []" :key="'f-' + p">
@@ -90,6 +90,13 @@
             <code class="block bg-gray-50 border rounded px-2 py-0.5 mb-1" x-text="p"></code>
           </template>
           <div x-show="!(info.sessionAllowlist || []).length" class="text-gray-400">none</div>
+        </div>
+        <div>
+          <div class="font-medium text-gray-700 mb-1">Always ask</div>
+          <template x-for="p in info.alwaysAsk || []" :key="'a-' + p">
+            <code class="block bg-amber-50 border border-amber-200 rounded px-2 py-0.5 mb-1" x-text="p"></code>
+          </template>
+          <div x-show="!(info.alwaysAsk || []).length" class="text-gray-400">none</div>
         </div>
       </div>
     </section>
@@ -227,6 +234,9 @@
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
           <button @click="answerApproval('ALLOW_FOREVER')"
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+          <button @click="answerApproval('ALWAYS_ASK')"
+                  class="bg-amber-600 text-white hover:bg-amber-700 px-3 py-1.5 rounded text-sm"
+                  title="Run with the normal timeout and ask again next time, even if an allowlist entry would match">Always ask</button>
           <button @click="answerApproval('DENY')"
                   class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
         </div>

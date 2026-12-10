@@ -25,14 +25,15 @@ class ShellCommandTest {
         assertThat(ShellCommand.isSingleCommand("mvn test")).isTrue();
         assertThat(ShellCommand.isSingleCommand("git log --oneline -5")).isTrue();
         assertThat(ShellCommand.isSingleCommand("echo 'a; b'")).isTrue();
+        // Substitutions and redirections stay inside one command.
+        assertThat(ShellCommand.isSingleCommand("echo $(id)")).isTrue();
+        assertThat(ShellCommand.isSingleCommand("echo `id`")).isTrue();
+        assertThat(ShellCommand.isSingleCommand("echo hi > out.txt")).isTrue();
+        assertThat(ShellCommand.isSingleCommand("echo \"$HOME\"")).isTrue();
 
         assertThat(ShellCommand.isSingleCommand("a; b")).isFalse();
         assertThat(ShellCommand.isSingleCommand("a && b")).isFalse();
         assertThat(ShellCommand.isSingleCommand("a | b")).isFalse();
-        assertThat(ShellCommand.isSingleCommand("echo $(id)")).isFalse();
-        assertThat(ShellCommand.isSingleCommand("echo `id`")).isFalse();
-        assertThat(ShellCommand.isSingleCommand("echo hi > out.txt")).isFalse();
-        assertThat(ShellCommand.isSingleCommand("echo \"$HOME\"")).isFalse();
         assertThat(ShellCommand.isSingleCommand("")).isFalse();
     }
 
@@ -64,10 +65,14 @@ class ShellCommandTest {
                              new ShellCommand.Segment("d", ""));
         assertThat(ShellCommand.segments("echo 'a | b'"))
             .containsExactly(new ShellCommand.Segment("echo 'a | b'", ""));
-        // Not approvable part by part.
-        assertThat(ShellCommand.segments("echo $(id)")).isNull();
-        assertThat(ShellCommand.segments("echo hi > out.txt")).isNull();
-        assertThat(ShellCommand.segments("sleep 5 &")).isNull();
+        // Command substitutions and redirections stay inside their part.
+        assertThat(ShellCommand.segments("echo $(id)"))
+            .containsExactly(new ShellCommand.Segment("echo $(id)", ""));
+        assertThat(ShellCommand.segments("echo hi > out.txt"))
+            .containsExactly(new ShellCommand.Segment("echo hi > out.txt", ""));
+        assertThat(ShellCommand.segments("sleep 5 &"))
+            .containsExactly(new ShellCommand.Segment("sleep 5", "&"));
+        // Genuinely invalid syntax is still rejected.
         assertThat(ShellCommand.segments("a | | b")).isNull();
         assertThat(ShellCommand.segments("")).isNull();
     }
@@ -83,7 +88,8 @@ class ShellCommandTest {
             .isEqualTo("cat foo");
         assertThat(ShellCommand.suggestPrefix("mvn test && echo ok"))
             .isEqualTo("mvn test");
-        assertThat(ShellCommand.suggestPrefix("echo $(id)")).isNull();
+        // A part with a command substitution is suggested as the whole part.
+        assertThat(ShellCommand.suggestPrefix("echo $(id)")).isEqualTo("echo '$(id)'");
     }
 
     @Test
@@ -91,7 +97,9 @@ class ShellCommandTest {
         assertThat(ShellCommand.prefixCandidates("git status --short"))
             .containsExactly("git", "git status", "git status --short");
         assertThat(ShellCommand.prefixCandidates("ls")).containsExactly("ls");
-        assertThat(ShellCommand.prefixCandidates("echo $(id)")).isEmpty();
+        // A part with a command substitution only offers the whole part.
+        assertThat(ShellCommand.prefixCandidates("echo $(id)"))
+            .containsExactly("echo '$(id)'");
         assertThat(ShellCommand.prefixCandidates(null)).isEmpty();
 
         // Every part contributes candidates, none carrying the operator.

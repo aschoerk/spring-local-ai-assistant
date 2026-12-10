@@ -10,6 +10,7 @@ public record ToolSettingsRequest(
         Integer shellTimeoutSeconds,
         Integer shellMaxOutputChars,
         java.util.List<String> shellAllowlist,
+        java.util.List<String> shellAlwaysAsk,
         String searchBaseUrl,
         Integer searchMaxResults,
         String searchLanguage,

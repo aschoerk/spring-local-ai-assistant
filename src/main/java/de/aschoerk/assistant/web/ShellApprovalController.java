@@ -16,11 +16,13 @@ import java.util.Map;
  * <ul>
  *   <li>{@code GET  /api/shell/approvals}          – questions waiting for an answer</li>
  *   <li>{@code POST /api/shell/approvals/{id}}     – answer one ({@code decision}: ALLOW_ONCE,
- *       ALLOW_SESSION, ALLOW_FOREVER or DENY; optional {@code prefix} picks one of the
- *       offered prefixes)</li>
- *   <li>{@code GET  /api/shell/allowlist}          – session and persistent prefixes</li>
- *   <li>{@code POST /api/shell/allowlist}          – add a prefix ({@code scope}: session|forever)</li>
- *   <li>{@code DELETE /api/shell/allowlist}        – remove a prefix ({@code scope}: session|forever)</li>
+ *       ALLOW_SESSION, ALLOW_FOREVER, ALWAYS_ASK or DENY; optional {@code prefix} picks one
+ *       of the offered prefixes)</li>
+ *   <li>{@code GET  /api/shell/allowlist}          – session, persistent and always-ask prefixes</li>
+ *   <li>{@code POST /api/shell/allowlist}          – add a prefix ({@code scope}:
+ *       session|forever|always-ask)</li>
+ *   <li>{@code DELETE /api/shell/allowlist}        – remove a prefix ({@code scope}:
+ *       session|forever|always-ask)</li>
  * </ul>
  */
 @RestController
@@ -61,6 +63,7 @@ public class ShellApprovalController {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("session", approvals.sessionAllowlist());
         view.put("forever", approvals.persistentAllowlist());
+        view.put("alwaysAsk", approvals.alwaysAskList());
         return view;
     }
 
@@ -68,6 +71,15 @@ public class ShellApprovalController {
     public ResponseEntity<?> add(@RequestBody(required = false) Map<String, String> body) {
         String prefix = body == null ? null : body.get("prefix");
         String scope = body == null || body.get("scope") == null ? "session" : body.get("scope");
+        if ("always-ask".equalsIgnoreCase(scope)) {
+            String normalized = toolSettings.addPersistentAlwaysAsk(prefix);
+            if (normalized == null) {
+                return ResponseEntity.badRequest().body(Map.of("error",
+                    "A prefix must be one command part (name plus optional parameters) — "
+                        + "no $(...), backticks, redirections or shell operators."));
+            }
+            return ResponseEntity.ok(allowlist());
+        }
         if ("forever".equalsIgnoreCase(scope)) {
             String normalized = toolSettings.addPersistentAllowlist(prefix);
             if (normalized == null) {
@@ -92,7 +104,9 @@ public class ShellApprovalController {
         if (prefix == null || prefix.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "prefix is required."));
         }
-        if ("forever".equalsIgnoreCase(scope)) {
+        if ("always-ask".equalsIgnoreCase(scope)) {
+            toolSettings.removePersistentAlwaysAsk(prefix);
+        } else if ("forever".equalsIgnoreCase(scope)) {
             toolSettings.removePersistentAllowlist(prefix);
         } else {
             approvals.revokeSession(prefix);

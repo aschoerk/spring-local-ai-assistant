@@ -350,6 +350,9 @@
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
           <button @click="answerApproval('ALLOW_FOREVER')"
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+          <button @click="answerApproval('ALWAYS_ASK')"
+                  class="bg-amber-600 text-white hover:bg-amber-700 px-3 py-1.5 rounded text-sm"
+                  title="Run with the normal timeout and ask again next time, even if an allowlist entry would match">Always ask</button>
           <button @click="answerApproval('DENY')"
                   class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
         </div>
@@ -912,7 +915,7 @@
           entry.response.content = msg.content || '';
           entry.response.thinking = msg.thinking || '';
           entry.response.tools = (msg.tools || []).map(t => ({
-            name: t.name, arguments: t.arguments, ok: t.ok, result: t.result,
+            id: t.id, name: t.name, arguments: t.arguments, ok: t.ok, result: t.result,
             durationMs: t.durationMs
           }));
           entry.response.usage = {

@@ -79,6 +79,7 @@ public class ShellTestController {
         out.put("protectedFiles", props.protectedFiles().stream().map(Path::toString).toList());
         out.put("persistentAllowlist", approvals.persistentAllowlist());
         out.put("sessionAllowlist", approvals.sessionAllowlist());
+        out.put("alwaysAsk", approvals.alwaysAskList());
         return out;
     }
 
@@ -159,6 +160,12 @@ public class ShellTestController {
     }
 
     private boolean isAllowlisted(ShellCommand.Segment segment) {
+        // An always-ask entry wins over the allowlists, so the part is not "allowlisted".
+        for (String prefix : approvals.alwaysAskList()) {
+            if (ShellCommand.matchesSegment(segment, prefix)) {
+                return false;
+            }
+        }
         for (String prefix : approvals.sessionAllowlist()) {
             if (ShellCommand.matchesSegment(segment, prefix)) {
                 return true;

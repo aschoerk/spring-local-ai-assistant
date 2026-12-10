@@ -49,6 +49,11 @@ public class ShellApprovalService {
         ALLOW_FOREVER,
         /** Do not run the command at all. */
         DENY,
+        /**
+         * Always ask about this prefix, even when an allowlist entry would otherwise let
+         * it run without the timeout. The prefix is persisted in the settings file.
+         */
+        ALWAYS_ASK,
         /** Nobody answered in time: run with the normal timeout. */
         TIMEOUT
     }
@@ -116,6 +121,23 @@ public class ShellApprovalService {
             if (prefix == null) {
                 return new Approval(Decision.TIMEOUT, List.of());
             }
+            // The always-ask list wins over every allowlist: a broad entry such as "git"
+            // must not silently cover "git push" when "git push" is marked always-ask.
+            if (matchesAny(props.getShellAlwaysAsk(), segment)) {
+                if (listener == null || !listener.interactive()) {
+                    return new Approval(Decision.TIMEOUT, List.of());
+                }
+                Decision decision = ask(command, segment, listener);
+                if (decision == Decision.DENY) {
+                    return new Approval(Decision.DENY, List.of());
+                }
+                if (decision == Decision.TIMEOUT) {
+                    return new Approval(Decision.TIMEOUT, List.of());
+                }
+                allowed.add(prefix);
+                strongest = strongest(strongest, decision);
+                continue;
+            }
             if (matchesAny(sessionAllowlist(), segment)) {
                 allowed.add(prefix);
                 strongest = strongest(strongest, Decision.ALLOW_SESSION);
@@ -152,6 +174,9 @@ public class ShellApprovalService {
         }
         if (current == Decision.ALLOW_SESSION || candidate == Decision.ALLOW_SESSION) {
             return Decision.ALLOW_SESSION;
+        }
+        if (current == Decision.ALWAYS_ASK || candidate == Decision.ALWAYS_ASK) {
+            return Decision.ALWAYS_ASK;
         }
         return Decision.ALLOW_ONCE;
     }
@@ -262,6 +287,11 @@ public class ShellApprovalService {
         return List.copyOf(props.getShellAllowlist());
     }
 
+    /** Prefixes that must always be asked about (persisted in the settings file). */
+    public List<String> alwaysAskList() {
+        return List.copyOf(props.getShellAlwaysAsk());
+    }
+
     /** Adds a prefix to the session allowlist; returns the normalised prefix or null. */
     public String allowForSession(String prefix) {
         String normalized = ShellCommand.normalizePrefix(prefix);
@@ -290,7 +320,7 @@ public class ShellApprovalService {
     private void apply(Decision decision, String prefix) {
         switch (decision) {
             case ALLOW_SESSION -> allowForSession(prefix);
-            // The settings service is the single writer of the persisted list.
+            // The settings service is the single writer of the persisted lists.
             case ALLOW_FOREVER -> {
                 if (toolSettings != null) {
                     toolSettings.addPersistentAllowlist(prefix);
@@ -299,6 +329,17 @@ public class ShellApprovalService {
                     if (!updated.contains(prefix)) {
                         updated.add(prefix);
                         props.setShellAllowlist(updated);
+                    }
+                }
+            }
+            case ALWAYS_ASK -> {
+                if (toolSettings != null) {
+                    toolSettings.addPersistentAlwaysAsk(prefix);
+                } else {
+                    List<String> updated = new ArrayList<>(props.getShellAlwaysAsk());
+                    if (!updated.contains(prefix)) {
+                        updated.add(prefix);
+                        props.setShellAlwaysAsk(updated);
                     }
                 }
             }

@@ -159,8 +159,10 @@ public class ShellTools {
             return "Refused: the user did not allow this command to run.";
         }
         // ALLOW_ONCE / ALLOW_SESSION / ALLOW_FOREVER run without a timeout; TIMEOUT (nobody
-        // answered) falls back to the configured limit so an unattended run cannot hang.
-        boolean unbounded = decision != ShellApprovalService.Decision.TIMEOUT;
+        // answered) and ALWAYS_ASK (the user wants to be asked again) fall back to the
+        // configured limit so an unattended run cannot hang.
+        boolean unbounded = decision != ShellApprovalService.Decision.TIMEOUT
+            && decision != ShellApprovalService.Decision.ALWAYS_ASK;
 
         Process proc = null;
         try {

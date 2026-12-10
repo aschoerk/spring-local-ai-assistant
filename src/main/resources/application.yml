@@ -47,6 +47,9 @@ app:
   shell-sandbox: ${SHELL_SANDBOX:true}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
+  # Optional Markdown file appended to the system prompt (resolved against config-dir
+  # when set, otherwise the working directory). A missing file is ignored.
+  persona-file: ${PERSONA_FILE:persona.md}
   # Keep-alive frames on /api/chat/stream while a tool call keeps the answer silent
   # (browsers and proxies drop idle responses). 0 disables them.
   sse-heartbeat: ${SSE_HEARTBEAT:15s}

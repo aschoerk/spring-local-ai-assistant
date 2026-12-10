@@ -81,6 +81,9 @@ public class AiClientService {
         "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
         "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
 
+    /** Hard cap for the optional persona file appended to the system prompt. */
+    private static final int PERSONA_MAX_CHARS = 2000;
+
     /**
      * App identity for OpenRouter. The referer URL is what OpenRouter keys the app by —
      * it creates the app entry on the first request and fixes its metadata then — and
@@ -628,6 +631,10 @@ public class AiClientService {
         }
         ChatEventListener events = listener == null ? ChatEventListener.NOOP : listener;
 
+        // Read the persona once per answer: systemPrompt() runs on every stream round, so
+        // a mid-answer edit of the file must not change the instructions between rounds.
+        String persona = loadPersona();
+
         // The system prompt travels in "instructions"; "input" holds the conversation.
         List<Map<String, Object>> input = new ArrayList<>();
         if (history != null) {
@@ -650,7 +657,7 @@ public class AiClientService {
         for (int step = 0; step < MAX_STREAM_STEPS; step++) {
             StreamRound round = new StreamRound();
             long roundStart = System.nanoTime();
-            postStreamingRound(endpoint, active, input, tools, round, events, step);
+            postStreamingRound(endpoint, active, input, tools, round, events, step, persona);
             LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
                     + "{} tool call(s) ({} ms)",
                 step + 1, round.chunks, round.finishReason, round.text.length(),
@@ -682,7 +689,8 @@ public class AiClientService {
             input.add(Map.of("role", "user", "content",
                 "Stop using tools. Summarize what you found and answer the question now."));
             StreamRound finalRound = new StreamRound();
-            postStreamingRound(endpoint, active, input, List.of(), finalRound, events, MAX_STREAM_STEPS);
+            postStreamingRound(endpoint, active, input, List.of(), finalRound, events, MAX_STREAM_STEPS,
+                persona);
             totals.add(finalRound);
             answer.append(finalRound.text);
         }
@@ -730,10 +738,11 @@ public class AiClientService {
     private void postStreamingRound(Endpoint endpoint, AiSettings active,
                                     List<Map<String, Object>> input,
                                     List<Map<String, Object>> tools,
-                                    StreamRound round, ChatEventListener listener, int step) {
+                                    StreamRound round, ChatEventListener listener, int step,
+                                    String persona) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", active.model());
-        body.put("instructions", systemPrompt());
+        body.put("instructions", systemPrompt(persona));
         body.put("input", input);
         body.put("stream", true);
         // Nothing is kept provider-side: every round carries the whole conversation, so no
@@ -1151,9 +1160,11 @@ public class AiClientService {
 
     /**
      * The system prompt only mentions the capabilities that are actually available, so a
-     * disabled shell or web search is not advertised to the model.
+     * disabled shell or web search is not advertised to the model. The optional persona
+     * text is appended last, after the static capability blocks, so the static prefix
+     * stays byte-stable for prompt caching.
      */
-    private String systemPrompt() {
+    private String systemPrompt(String persona) {
         StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
         if (isToolEnabled("webSearch")) {
             prompt.append(SYSTEM_PROMPT_SEARCH);
@@ -1164,7 +1175,40 @@ public class AiClientService {
         if (isToolEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);
         }
+        if (persona != null && !persona.isBlank()) {
+            prompt.append("\n\n").append(persona);
+        }
         return prompt.toString();
+    }
+
+    /**
+     * Reads the optional persona file once per answer. A missing or unreadable file is
+     * not an error: the assistant simply runs without extra instructions. The text is
+     * hard-capped so a runaway file cannot blow up the prompt.
+     */
+    private String loadPersona() {
+        String configured = props.getPersonaFile();
+        if (configured == null || configured.isBlank()) {
+            return null;
+        }
+        Path dir = props.configDirectory();
+        Path file = dir != null ? dir.resolve(configured) : Paths.get(configured);
+        try {
+            if (!Files.isRegularFile(file)) {
+                LOG.debug("Persona file {} not found, continuing without it", file);
+                return null;
+            }
+            String text = Files.readString(file);
+            if (text.length() > PERSONA_MAX_CHARS) {
+                LOG.warn("Persona file {} is {} chars, truncating to {}",
+                    file, text.length(), PERSONA_MAX_CHARS);
+                text = text.substring(0, PERSONA_MAX_CHARS);
+            }
+            return text.isBlank() ? null : text;
+        } catch (IOException e) {
+            LOG.debug("Could not read persona file {}, continuing without it: {}", file, e.toString());
+            return null;
+        }
     }
 
     private Object schemaNode(String schema) {

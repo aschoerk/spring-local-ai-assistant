@@ -110,6 +110,41 @@ public class ToolSettingsService {
         return true;
     }
 
+    /**
+     * Adds a command prefix to the persisted always-ask list and writes the settings file.
+     * Returns the normalised prefix, or {@code null} when it is not a single command.
+     */
+    public synchronized String addPersistentAlwaysAsk(String prefix) {
+        String normalized = ShellCommand.normalizePrefix(prefix);
+        if (normalized == null) {
+            return null;
+        }
+        List<String> updated = new ArrayList<>(props.getShellAlwaysAsk());
+        if (!updated.contains(normalized)) {
+            updated.add(normalized);
+            props.setShellAlwaysAsk(updated);
+            persist(current());
+            LOG.info("Shell always-ask += '{}'", normalized);
+        }
+        return normalized;
+    }
+
+    /** Removes a command prefix from the persisted always-ask list and writes the settings file. */
+    public synchronized boolean removePersistentAlwaysAsk(String prefix) {
+        String normalized = ShellCommand.normalizePrefix(prefix);
+        if (normalized == null) {
+            return false;
+        }
+        List<String> updated = new ArrayList<>(props.getShellAlwaysAsk());
+        if (!updated.remove(normalized)) {
+            return false;
+        }
+        props.setShellAlwaysAsk(updated);
+        persist(current());
+        LOG.info("Shell always-ask -= '{}'", normalized);
+        return true;
+    }
+
     /** Candidate settings for a test run — merged from the request but not applied. */
     public AppProperties.Search candidateSearch(ToolSettingsRequest request) {
         ToolSettings s = request == null ? current() : merge(current(), request);
@@ -134,6 +169,7 @@ public class ToolSettingsService {
             req.shellTimeoutSeconds() != null ? req.shellTimeoutSeconds() : base.shellTimeoutSeconds(),
             req.shellMaxOutputChars() != null ? req.shellMaxOutputChars() : base.shellMaxOutputChars(),
             req.shellAllowlist() != null ? normalizeAllowlist(req.shellAllowlist()) : base.shellAllowlist(),
+            req.shellAlwaysAsk() != null ? normalizeAllowlist(req.shellAlwaysAsk()) : base.shellAlwaysAsk(),
             req.searchBaseUrl() != null ? req.searchBaseUrl().trim() : base.searchBaseUrl(),
             req.searchMaxResults() != null ? req.searchMaxResults() : base.searchMaxResults(),
             hasText(req.searchLanguage()) ? req.searchLanguage().trim() : base.searchLanguage(),
@@ -155,6 +191,7 @@ public class ToolSettingsService {
         props.setShellTimeoutSeconds(s.shellTimeoutSeconds());
         props.setShellMaxOutputChars(s.shellMaxOutputChars());
         props.setShellAllowlist(s.shellAllowlist());
+        props.setShellAlwaysAsk(s.shellAlwaysAsk());
 
         AppProperties.Search search = props.getSearch();
         search.setBaseUrl(s.searchBaseUrl());
@@ -186,6 +223,14 @@ public class ToolSettingsService {
             for (String entry : s.shellAllowlist()) {
                 if (ShellCommand.normalizePrefix(entry) == null) {
                     return "Allowlist entry '" + entry + "' is not a single command part "
+                        + "(one command, no $(...), backticks, redirections or shell operators).";
+                }
+            }
+        }
+        if (s.shellAlwaysAsk() != null) {
+            for (String entry : s.shellAlwaysAsk()) {
+                if (ShellCommand.normalizePrefix(entry) == null) {
+                    return "Always-ask entry '" + entry + "' is not a single command part "
                         + "(one command, no $(...), backticks, redirections or shell operators).";
                 }
             }
@@ -227,6 +272,7 @@ public class ToolSettingsService {
                 root.path("shellTimeoutSeconds").asInt(defaults.shellTimeoutSeconds()),
                 root.path("shellMaxOutputChars").asInt(defaults.shellMaxOutputChars()),
                 normalizeAllowlist(rawAllowlist),
+                normalizeAllowlist(rawAlwaysAsk(root.path("shellAlwaysAsk"))),
                 root.path("searchBaseUrl").asText(defaults.searchBaseUrl()),
                 root.path("searchMaxResults").asInt(defaults.searchMaxResults()),
                 firstNonBlank(root.path("searchLanguage").asText(""), defaults.searchLanguage()),
@@ -264,6 +310,7 @@ public class ToolSettingsService {
             data.put("shellTimeoutSeconds", s.shellTimeoutSeconds());
             data.put("shellMaxOutputChars", s.shellMaxOutputChars());
             data.put("shellAllowlist", s.shellAllowlist() == null ? List.of() : s.shellAllowlist());
+            data.put("shellAlwaysAsk", s.shellAlwaysAsk() == null ? List.of() : s.shellAlwaysAsk());
             data.put("searchBaseUrl", s.searchBaseUrl());
             data.put("searchMaxResults", s.searchMaxResults());
             data.put("searchLanguage", s.searchLanguage());
@@ -327,6 +374,11 @@ public class ToolSettingsService {
             entries.add(entry.asText(""));
         }
         return entries;
+    }
+
+    /** The persisted always-ask entries exactly as written, without normalisation. */
+    private static List<String> rawAlwaysAsk(JsonNode node) {
+        return rawAllowlist(node);
     }
 
     private static String firstNonBlank(String... values) {

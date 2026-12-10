@@ -171,6 +171,55 @@ class ShellApprovalServiceTest {
     }
 
     @Test
+    void alwaysAskWinsOverTheAllowlist() {
+        AppProperties props = props();
+        // A broad allowlist entry would let "git push" run unbounded...
+        props.setShellAllowlist(List.of("git"));
+        // ...but "git push" is marked always-ask, so it must be asked about.
+        props.setShellAlwaysAsk(List.of("git push"));
+        ShellApprovalService service = new ShellApprovalService(props, null);
+
+        // Without a listener the question cannot be answered, so it falls back to the
+        // normal timeout instead of running unbounded.
+        assertThat(service.requestApproval("git push origin main", null))
+            .isEqualTo(ShellApprovalService.Decision.TIMEOUT);
+        // A different git command is still covered by the allowlist.
+        assertThat(service.requestApproval("git status", null))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_FOREVER);
+    }
+
+    @Test
+    void alwaysAskIsAskedEvenWhenTheUserAllowsItOnce() {
+        AppProperties props = props();
+        props.setShellAllowlist(List.of("git"));
+        props.setShellAlwaysAsk(List.of("git push"));
+        ShellApprovalService service = new ShellApprovalService(props, null);
+        AnsweringListener listener = new AnsweringListener(service, "ALLOW_ONCE");
+
+        assertThat(service.requestApproval("git push", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_ONCE);
+        assertThat(listener.events).hasSize(1);
+        // The always-ask entry is still there, so the next run asks again.
+        assertThat(service.alwaysAskList()).containsExactly("git push");
+        assertThat(service.requestApproval("git push", null))
+            .isEqualTo(ShellApprovalService.Decision.TIMEOUT);
+    }
+
+    @Test
+    void answeringAlwaysAskPersistsThePrefix() {
+        AppProperties props = props();
+        ShellApprovalService service = new ShellApprovalService(props, null);
+        AnsweringListener listener = new AnsweringListener(service, "ALWAYS_ASK");
+
+        assertThat(service.requestApproval("git push", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALWAYS_ASK);
+        assertThat(service.alwaysAskList()).containsExactly("git push");
+        // The next run asks again instead of running unbounded.
+        assertThat(service.requestApproval("git push", null))
+            .isEqualTo(ShellApprovalService.Decision.TIMEOUT);
+    }
+
+    @Test
     void asksAboutEveryPartOfAPipeline() {
         ShellApprovalService service = new ShellApprovalService(props(), null);
         AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
@@ -218,14 +267,22 @@ class ShellApprovalServiceTest {
     }
 
     @Test
-    void neverAllowlistsCommandSubstitutions() {
+    void commandSubstitutionsAreOnlyAllowlistedAsTheWholePart() {
         ShellApprovalService service = new ShellApprovalService(props(), null);
         AnsweringListener listener = new AnsweringListener(service, "ALLOW_SESSION");
 
+        // The whole part may be approved, and only the whole part is offered.
         assertThat(service.requestApproval("echo $(id)", listener))
+            .isEqualTo(ShellApprovalService.Decision.ALLOW_SESSION);
+        assertThat(listener.events).hasSize(1);
+        assertThat(listener.events.get(0)).containsEntry("prefix", "echo '$(id)'");
+        assertThat(service.sessionAllowlist()).containsExactly("echo '$(id)'");
+
+        // A broad prefix such as "echo" must not cover a different substitution.
+        ShellApprovalService other = new ShellApprovalService(props(), null);
+        other.allowForSession("echo");
+        assertThat(other.requestApproval("echo $(rm -rf /)", null))
             .isEqualTo(ShellApprovalService.Decision.TIMEOUT);
-        assertThat(listener.events).isEmpty();
-        assertThat(service.sessionAllowlist()).isEmpty();
     }
 
     @Test

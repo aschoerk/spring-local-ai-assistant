@@ -32,6 +32,15 @@ public class AppProperties {
     private List<String> shellAllowlist = new ArrayList<>();
 
     /**
+     * Command prefixes that must <em>always</em> be asked about, even when an allowlist
+     * entry would otherwise let them run without the timeout. Checked before the
+     * allowlists, so a broad entry such as {@code git} does not silently cover
+     * {@code git push} when {@code git push} is listed here. Edited on the settings page
+     * and persisted to {@code tool-settings.json}.
+     */
+    private List<String> shellAlwaysAsk = new ArrayList<>();
+
+    /**
      * How long a shell command waits for the user to answer the "run without timeout?"
      * question. Without an answer the command runs with the normal timeout.
      */
@@ -58,6 +67,13 @@ public class AppProperties {
     /** File the settings page writes the tool/search settings to. */
     private String toolsSettingsFile = "tool-settings.json";
 
+    /**
+     * Optional Markdown file whose contents are appended to the system prompt. It is
+     * resolved against {@link #configDirectory()} when that is set, otherwise against
+     * the working directory. A missing file is ignored.
+     */
+    private String personaFile = "persona.md";
+
     private final Ai ai = new Ai();
     private final Search search = new Search();
     private final Fetch fetch = new Fetch();
@@ -75,6 +91,10 @@ public class AppProperties {
     public void setShellAllowlist(List<String> shellAllowlist) {
         this.shellAllowlist = shellAllowlist == null ? new ArrayList<>() : new ArrayList<>(shellAllowlist);
     }
+    public List<String> getShellAlwaysAsk() { return shellAlwaysAsk; }
+    public void setShellAlwaysAsk(List<String> shellAlwaysAsk) {
+        this.shellAlwaysAsk = shellAlwaysAsk == null ? new ArrayList<>() : new ArrayList<>(shellAlwaysAsk);
+    }
     public int getShellApprovalTimeoutSeconds() { return shellApprovalTimeoutSeconds; }
     public void setShellApprovalTimeoutSeconds(int shellApprovalTimeoutSeconds) {
         this.shellApprovalTimeoutSeconds = shellApprovalTimeoutSeconds;
@@ -85,6 +105,8 @@ public class AppProperties {
     public void setShellSandbox(boolean shellSandbox) { this.shellSandbox = shellSandbox; }
     public String getToolsSettingsFile() { return toolsSettingsFile; }
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
+    public String getPersonaFile() { return personaFile; }
+    public void setPersonaFile(String personaFile) { this.personaFile = personaFile; }
 
     /**
      * The explicitly configured configuration directory, or {@code null} when only the
