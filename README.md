@@ -69,6 +69,52 @@ it stay hidden.
 > the app running as an unprivileged user (see `PrivilegeGuard`) and do not share the
 > configuration directory with the tools.
 
+### API token
+
+Every `/api/*` request needs `Authorization: Bearer <token>`. The token is resolved in
+this order:
+
+1. `API_TOKEN`, when set;
+2. the contents of `API_TOKEN_FILE` (default `api-token`, resolved against `CONFIG_DIR`
+   when set);
+3. otherwise 32 random bytes, written to that file with mode `0600`.
+
+The token file is in the same protected list as the settings files, so the file and shell
+tools cannot read it. The log line is masked (`Generated API token KgMTh4…13E=`).
+
+**First browser.** When this process *generated* the token, the first `GET /` that asks
+for HTML receives it and stores it in `localStorage`; the claim is then consumed. A token
+read from an existing file (a restart) or set via `API_TOKEN` is never handed out. Another
+browser copies the token from the first browser's settings page (Show/Hide) or from the
+token file on the server.
+
+**Rotating the token requires a restart.** The token is cached after the first resolve, so
+deleting `api-token` on a running server changes nothing: stop, delete the file, start.
+
+#### Assumption: no tool call can steal the token before the first browser call
+
+The design assumes that **until the first browser has claimed the token, no tool call can
+obtain it**. This is what makes the automatic hand-out safe, and it rests on three
+properties:
+
+- the token is never served by an endpoint — `GET /` injects it only into the response of
+  the one request that wins the claim, and only when that request asks for HTML;
+- the token file is masked from the file and shell tools (bubblewrap `/dev/null` bind,
+  `FileTools` refusal), so `cat api-token` yields nothing;
+- the log line is masked, so reading the log does not reveal it.
+
+The claim is a single boolean consumed under a lock, so two concurrent first requests
+cannot both receive the token.
+
+**What this assumption does not cover.** The shell tool has network access (bubblewrap
+does not unshare the network) and runs as the same user. It can therefore reach the HTTP
+port and *race* the browser: if a tool call happens to be the first HTML request after
+startup, it wins the claim. The window is startup → the first browser load, and it is
+accepted deliberately: the alternative (a nonce, a captcha, or an OAuth login) either
+leaks through the same channels or breaks the offline, single-user premise of the app.
+If that window matters for your deployment, set `API_TOKEN` explicitly — an
+operator-configured token is never claimed and must be entered by hand.
+
 ### Enabling the SearXNG JSON API
 
 SearXNG only serves `format=json` when it is listed in `search.formats`. Add it to
