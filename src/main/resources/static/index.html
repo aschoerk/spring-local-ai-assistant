@@ -199,6 +199,20 @@
                 x-text="'Base URL changed — the API key must be re-entered for the new host.'"></span>
         </label>
 
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-gray-600">
+            API token
+            <span class="text-xs text-gray-400" x-show="apiToken">— sent as Authorization: Bearer</span>
+          </span>
+          <input x-model="apiToken" @change="saveApiToken()" type="password" autocomplete="off"
+                 class="border rounded px-2 py-1.5"
+                 placeholder="token printed in the server log at startup"/>
+          <span class="text-xs text-amber-600" x-show="!apiToken">
+            No token stored. If the server requires one, it is printed in the server log at startup
+            ("Generated API token …"). Paste it here; it is kept in this browser only.
+          </span>
+        </label>
+
         <label class="flex flex-col gap-1">
           <span class="text-gray-600">Temperature</span>
           <input x-model.number="form.temperature" type="number" step="0.1" min="0" max="2"
@@ -433,6 +447,7 @@
         activeTitle: 'New chat',
         chatTotals: '',
         showSettings: false,
+        apiToken: '',
         busy: false,
         status: '',
         statusOk: true,
@@ -463,6 +478,57 @@
           return window.DOMPurify
             ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } })
             : html;
+        },
+
+        // ------------------------------------------------------------- API token
+
+        /** The token is kept in this browser only; it is never fetched from the server. */
+        loadApiToken() {
+          this.apiToken = localStorage.getItem('apiToken') || '';
+        },
+
+        saveApiToken() {
+          const token = (this.apiToken || '').trim();
+          this.apiToken = token;
+          if (token) {
+            localStorage.setItem('apiToken', token);
+          } else {
+            localStorage.removeItem('apiToken');
+          }
+        },
+
+        /**
+         * fetch() for /api/… that attaches the bearer token and turns a 401 into a
+         * visible message instead of a silent failure. Returns the raw Response.
+         */
+        async apiFetch(url, options) {
+          const opts = Object.assign({}, options || {});
+          const headers = new Headers(opts.headers || {});
+          const token = (this.apiToken || '').trim();
+          if (token) {
+            headers.set('Authorization', 'Bearer ' + token);
+          }
+          opts.headers = headers;
+          const res = await fetch(url, opts);
+          if (res.status === 401) {
+            const body = await res.text().catch(() => '');
+            this.setStatus('Unauthorized (401): ' + (body || 'missing or invalid API token') +
+              '\nEnter the API token from the server log in the LLM settings panel.', false);
+            this.showSettings = true;
+          }
+          return res;
+        },
+
+        /** apiFetch() + JSON parsing; throws on non-2xx so callers keep their catch blocks. */
+        async apiJson(url, options) {
+          const res = await this.apiFetch(url, options);
+          if (!res.ok) {
+            const body = await res.text().catch(() => '');
+            const err = new Error('HTTP ' + res.status + (body ? ': ' + body.slice(0, 300) : ''));
+            err.auth = res.status === 401;
+            throw err;
+          }
+          return res.json();
         },
 
         escapeHtml(s) {
@@ -584,11 +650,11 @@
           this.loadingModels = true;
           this.modelError = '';
           try {
-            const data = await fetch('/api/settings/models', {
+            const data = await this.apiJson('/api/settings/models', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.payload())
-            }).then(r => r.json());
+            });
             if (!data.ok) {
               this.modelError = data.error || 'Could not load models.';
               this.modelInfo = '';
@@ -611,10 +677,11 @@
         },
 
         async loadSettings() {
+          this.loadApiToken();
           try {
             const [s, p] = await Promise.all([
-              fetch('/api/settings').then(r => r.json()),
-              fetch('/api/settings/providers').then(r => r.json())
+              this.apiJson('/api/settings'),
+              this.apiJson('/api/settings/providers')
             ]);
             this.settings = s;
             this.providers = p;
@@ -625,7 +692,8 @@
             this.chooseModel(s.model);
             await this.loadModels(false);
           } catch (e) {
-            this.setStatus('Could not load settings: ' + e.message, false);
+            // A 401 was already reported by apiFetch; do not overwrite it.
+            if (!e.auth) this.setStatus('Could not load settings: ' + e.message, false);
           }
           await this.loadConversations();
           this.restoreLastChat();
@@ -643,10 +711,10 @@
 
         async loadConversations() {
           try {
-            const list = await fetch('/api/conversations').then(r => r.json());
+            const list = await this.apiJson('/api/conversations');
             this.conversations = Array.isArray(list) ? list : [];
           } catch (e) {
-            this.setStatus('Could not load chats: ' + e.message, false);
+            if (!e.auth) this.setStatus('Could not load chats: ' + e.message, false);
           }
         },
 
@@ -662,7 +730,7 @@
 
         async openConversation(id) {
           try {
-            const data = await fetch('/api/conversations/' + encodeURIComponent(id)).then(r => r.json());
+            const data = await this.apiJson('/api/conversations/' + encodeURIComponent(id));
             if (!data || !data.id) {
               this.setStatus('Chat not found.', false);
               return;
@@ -686,7 +754,7 @@
         async deleteConversation(id) {
           if (!confirm('Delete this chat and all of its messages?')) return;
           try {
-            const res = await fetch('/api/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
+            const res = await this.apiFetch('/api/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
             if (!res.ok && res.status !== 204) {
               this.setStatus('Delete failed: HTTP ' + res.status, false);
               return;
@@ -752,11 +820,11 @@
           this.busy = true;
           this.setStatus('Testing provider…', true);
           try {
-            const data = await fetch('/api/settings/test-provider', {
+            const data = await this.apiJson('/api/settings/test-provider', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.payload())
-            }).then(r => r.json());
+            });
             if (data.ok) {
               const sample = (data.models || []).slice(0, 5).join(', ');
               this.setStatus(`Provider OK (${data.latencyMs} ms) at ${data.baseUrl}\n` +
@@ -776,11 +844,11 @@
           this.busy = true;
           this.setStatus('Testing model…', true);
           try {
-            const data = await fetch('/api/settings/test-model', {
+            const data = await this.apiJson('/api/settings/test-model', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.payload())
-            }).then(r => r.json());
+            });
             if (data.ok) {
               this.setStatus(`Model OK (${data.latencyMs} ms): ${data.model} replied "${data.reply}"`, true);
             } else {
@@ -797,7 +865,7 @@
           this.busy = true;
           this.setStatus('Saving…', true);
           try {
-            const res = await fetch('/api/settings', {
+            const res = await this.apiFetch('/api/settings', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.payload())
@@ -864,7 +932,7 @@
             logEntry.request.method = 'POST';
             logEntry.request.url = '/api/chat/stream';
             logEntry.request.headers = { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' };
-            const res = await fetch('/api/chat/stream', {
+            const res = await this.apiFetch('/api/chat/stream', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
               body: JSON.stringify(body),
@@ -1116,7 +1184,7 @@
           try {
             let url = '/api/shell/help?name=' + encodeURIComponent(name);
             if (sub) url += '&sub=' + encodeURIComponent(sub);
-            const r = await fetch(url);
+            const r = await this.apiFetch(url);
             const j = await r.json();
             this.approval.help = { open: true, loading: false, name: label,
                                    text: j.text || j.error || '', via: j.via || '' };
@@ -1135,7 +1203,7 @@
                             help: { open: false, loading: false, text: '', via: '', name: '' } };
           if (!id) return;
           try {
-            await fetch('/api/shell/approvals/' + encodeURIComponent(id), {
+            await this.apiFetch('/api/shell/approvals/' + encodeURIComponent(id), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ decision, prefix })
@@ -1192,7 +1260,7 @@
           this.editor.saving = true;
           this.editor.error = '';
           try {
-            const res = await fetch('/api/messages/' + encodeURIComponent(this.editor.dbId), {
+            const res = await this.apiFetch('/api/messages/' + encodeURIComponent(this.editor.dbId), {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ content: text })
