@@ -72,7 +72,7 @@ class ChatControllerMockMvcTest {
 
         verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
         verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model",
-            12, 34, null, null, new java.math.BigDecimal("0.000123"));
+            12, 34, null, null, new java.math.BigDecimal("0.000123"), null);
     }
 
     @Test
@@ -204,7 +204,7 @@ class ChatControllerMockMvcTest {
 
         verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
         verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model",
-            1200, 34, 1024, null, new java.math.BigDecimal("0.00143"));
+            1200, 34, 1024, null, new java.math.BigDecimal("0.00143"), null);
     }
 
     /**

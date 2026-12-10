@@ -183,6 +183,31 @@ class ChatHistoryServiceTest {
     }
 
     @Test
+    void storesPerRoundPromptStatisticsAndWeightsTheConversationMean() {
+        String id = history.createConversation("round stats");
+        history.append(id, ChatHistoryService.ROLE_USER, "question", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer 1", "mock-model",
+            300, 50, null, null, null,
+            new de.aschoerk.assistant.service.ChatAnswer.RoundStats(2, 200, 150, 150, 200));
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer 2", "mock-model",
+            900, 60, null, null, null,
+            new de.aschoerk.assistant.service.ChatAnswer.RoundStats(4, 400, 300, 300, 400));
+
+        Map<String, Object> view = history.conversation(id);
+
+        assertThat(view).isNotNull();
+        // 2 rounds * 150 + 4 rounds * 300 = 1500 over 6 rounds.
+        assertThat(view.get("requestCount")).isEqualTo(6L);
+        assertThat(view.get("avgPromptTokens")).isEqualTo(250);
+
+        List<?> stored = (List<?>) view.get("messages");
+        Map<?, ?> firstAnswer = (Map<?, ?>) stored.get(1);
+        assertThat(firstAnswer.get("requestCount")).isEqualTo(2);
+        assertThat(firstAnswer.get("avgPromptTokens")).isEqualTo(150);
+        assertThat(firstAnswer.get("medianPromptTokens")).isEqualTo(150);
+    }
+
+    @Test
     void conversationsWithoutPricingReportNoCost() {
         String id = history.createConversation("free chat");
         history.append(id, ChatHistoryService.ROLE_USER, "hello", null);

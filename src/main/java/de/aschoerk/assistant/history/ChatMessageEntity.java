@@ -63,6 +63,18 @@ public class ChatMessageEntity {
     @Column(name = "cost_usd", precision = 18, scale = 8)
     private BigDecimal costUsd;
 
+    /** Number of model requests (rounds) the answer needed. */
+    @Column(name = "request_count")
+    private Integer requestCount;
+
+    /** Mean prompt size over the rounds of the answer. */
+    @Column(name = "avg_prompt_tokens")
+    private Integer avgPromptTokens;
+
+    /** Median prompt size over the rounds of the answer. */
+    @Column(name = "median_prompt_tokens")
+    private Integer medianPromptTokens;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -86,6 +98,15 @@ public class ChatMessageEntity {
                              String model, Integer promptTokens, Integer completionTokens,
                              Integer cacheReadTokens, Integer cacheWriteTokens,
                              BigDecimal costUsd, Instant createdAt) {
+        this(conversationId, sequenceNo, role, content, model, promptTokens, completionTokens,
+            cacheReadTokens, cacheWriteTokens, costUsd, null, null, null, createdAt);
+    }
+
+    public ChatMessageEntity(String conversationId, int sequenceNo, String role, String content,
+                             String model, Integer promptTokens, Integer completionTokens,
+                             Integer cacheReadTokens, Integer cacheWriteTokens,
+                             BigDecimal costUsd, Integer requestCount, Integer avgPromptTokens,
+                             Integer medianPromptTokens, Instant createdAt) {
         this.conversationId = conversationId;
         this.sequenceNo = sequenceNo;
         this.role = role;
@@ -96,6 +117,9 @@ public class ChatMessageEntity {
         this.cacheReadTokens = cacheReadTokens;
         this.cacheWriteTokens = cacheWriteTokens;
         this.costUsd = costUsd;
+        this.requestCount = requestCount;
+        this.avgPromptTokens = avgPromptTokens;
+        this.medianPromptTokens = medianPromptTokens;
         this.createdAt = createdAt;
     }
 
@@ -113,5 +137,8 @@ public class ChatMessageEntity {
     public Integer getCacheReadTokens() { return cacheReadTokens; }
     public Integer getCacheWriteTokens() { return cacheWriteTokens; }
     public BigDecimal getCostUsd() { return costUsd; }
+    public Integer getRequestCount() { return requestCount; }
+    public Integer getAvgPromptTokens() { return avgPromptTokens; }
+    public Integer getMedianPromptTokens() { return medianPromptTokens; }
     public Instant getCreatedAt() { return createdAt; }
 }

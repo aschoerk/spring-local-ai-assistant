@@ -87,7 +87,7 @@ public class ChatController {
         }
         Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
             answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
-            answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
+            answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
         return answerView(prepared.conversationId(), answer, messageId);
     }
 
@@ -137,7 +137,7 @@ public class ChatController {
                 ChatAnswer answer = ai.streamChat(prepared.turns(), message, stream);
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
-                    answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd());
+                    answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
                 stream.send("done", answerView(prepared.conversationId(), answer, messageId));
                 emitter.complete();
             } catch (Exception e) {
@@ -257,6 +257,8 @@ public class ChatController {
             out.put("chatPromptTokens", conversation.get("promptTokens"));
             out.put("chatCompletionTokens", conversation.get("completionTokens"));
             out.put("chatCacheReadTokens", conversation.get("cacheReadTokens"));
+            out.put("chatRequestCount", conversation.get("requestCount"));
+            out.put("chatAvgPromptTokens", conversation.get("avgPromptTokens"));
         }
         return out;
     }

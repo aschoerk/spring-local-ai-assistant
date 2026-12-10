@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.history;
 
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.service.ChatAnswer;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -101,6 +102,9 @@ public class ChatHistoryService {
         long promptTokens = 0;
         long completionTokens = 0;
         long cacheReadTokens = 0;
+        long requestCount = 0;
+        long weightedPromptSum = 0;
+        long weightedRequestSum = 0;
         BigDecimal cost = null;
         for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(id)) {
             Map<String, Object> turn = new LinkedHashMap<>();
@@ -112,6 +116,9 @@ public class ChatHistoryService {
             turn.put("completionTokens", m.getCompletionTokens());
             turn.put("cacheReadTokens", m.getCacheReadTokens());
             turn.put("costUsd", m.getCostUsd());
+            turn.put("requestCount", m.getRequestCount());
+            turn.put("avgPromptTokens", m.getAvgPromptTokens());
+            turn.put("medianPromptTokens", m.getMedianPromptTokens());
             turn.put("createdAt", m.getCreatedAt());
             turns.add(turn);
 
@@ -123,6 +130,15 @@ public class ChatHistoryService {
             }
             if (m.getCacheReadTokens() != null) {
                 cacheReadTokens += m.getCacheReadTokens();
+            }
+            if (m.getRequestCount() != null) {
+                requestCount += m.getRequestCount();
+                if (m.getAvgPromptTokens() != null) {
+                    // A conversation-level mean is computable by weighting each message's
+                    // mean by its round count; a conversation-level median is not.
+                    weightedPromptSum += (long) m.getAvgPromptTokens() * m.getRequestCount();
+                    weightedRequestSum += m.getRequestCount();
+                }
             }
             if (m.getCostUsd() != null) {
                 cost = cost == null ? m.getCostUsd() : cost.add(m.getCostUsd());
@@ -137,6 +153,9 @@ public class ChatHistoryService {
         view.put("completionTokens", completionTokens);
         view.put("cacheReadTokens", cacheReadTokens);
         view.put("costUsd", cost);
+        view.put("requestCount", requestCount);
+        view.put("avgPromptTokens", weightedRequestSum == 0
+            ? null : (int) Math.round((double) weightedPromptSum / weightedRequestSum));
         view.put("messages", turns);
         return view;
     }
@@ -200,6 +219,21 @@ public class ChatHistoryService {
     public Long append(String conversationId, String role, String content, String model,
                        Integer promptTokens, Integer completionTokens,
                        Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd) {
+        return append(conversationId, role, content, model, promptTokens, completionTokens,
+            cacheReadTokens, cacheWriteTokens, costUsd, null);
+    }
+
+    /**
+     * Appends a turn including usage, prompt-cache details, the price of an answer and
+     * the per-round prompt statistics of the answer.
+     *
+     * @return id of the stored message, or {@code null} when the conversation is unknown
+     */
+    @Transactional
+    public Long append(String conversationId, String role, String content, String model,
+                       Integer promptTokens, Integer completionTokens,
+                       Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd,
+                       ChatAnswer.RoundStats rounds) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
             return null;
@@ -209,7 +243,10 @@ public class ChatHistoryService {
             .map(m -> m.getSequenceNo() + 1)
             .orElse(0);
         ChatMessageEntity saved = messages.save(new ChatMessageEntity(conversationId, next, role, content, model,
-            promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, costUsd, now));
+            promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, costUsd,
+            rounds == null ? null : rounds.count(),
+            rounds == null ? null : rounds.avgPromptTokens(),
+            rounds == null ? null : rounds.medianPromptTokens(), now));
 
         Conversation c = found.get();
         c.touch(now);
@@ -279,6 +316,9 @@ public class ChatHistoryService {
         view.put("completionTokens", m.getCompletionTokens());
         view.put("cacheReadTokens", m.getCacheReadTokens());
         view.put("costUsd", m.getCostUsd());
+        view.put("requestCount", m.getRequestCount());
+        view.put("avgPromptTokens", m.getAvgPromptTokens());
+        view.put("medianPromptTokens", m.getMedianPromptTokens());
         view.put("createdAt", m.getCreatedAt());
         return view;
     }
