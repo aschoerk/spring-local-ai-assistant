@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +40,7 @@ public class ChatHistoryService {
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
     private final int maxHistoryMessages;
+    private final int maxHistoryChars;
 
     public ChatHistoryService(ConversationRepository conversations,
                               ChatMessageRepository messages,
@@ -46,6 +48,7 @@ public class ChatHistoryService {
         this.conversations = conversations;
         this.messages = messages;
         this.maxHistoryMessages = Math.max(2, props.getChatHistory().getMaxHistoryMessages());
+        this.maxHistoryChars = Math.max(1, props.getChatHistory().getMaxHistoryChars());
     }
 
     // ------------------------------------------------------------------ queries
@@ -138,17 +141,30 @@ public class ChatHistoryService {
         return view;
     }
 
-    /** Newest {@code maxHistoryMessages} turns, oldest first — the LLM context window. */
+    /**
+     * Newest turns that fit both the message count and the character budget, oldest first —
+     * the LLM context window. The newest message is always included, even if it alone
+     * exceeds {@code maxHistoryChars}.
+     */
     @Transactional(readOnly = true)
     public List<ChatTurn> turnsForLlm(String conversationId) {
         List<ChatMessageEntity> all = messages.findByConversationIdOrderBySequenceNoAsc(conversationId);
         int from = Math.max(0, all.size() - maxHistoryMessages);
         List<ChatTurn> turns = new ArrayList<>(all.size() - from);
-        for (ChatMessageEntity m : all.subList(from, all.size())) {
-            if (m.getContent() != null && !m.getContent().isBlank()) {
-                turns.add(new ChatTurn(m.getRole(), m.getContent()));
+        int chars = 0;
+        for (int i = all.size() - 1; i >= from; i--) {
+            ChatMessageEntity m = all.get(i);
+            if (m.getContent() == null || m.getContent().isBlank()) {
+                continue;
             }
+            int length = m.getContent().length();
+            if (!turns.isEmpty() && chars + length > maxHistoryChars) {
+                break;
+            }
+            chars += length;
+            turns.add(new ChatTurn(m.getRole(), m.getContent()));
         }
+        Collections.reverse(turns);
         return turns;
     }
 

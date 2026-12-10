@@ -57,6 +57,8 @@ app:
   # of past turns replayed to the model when continuing an old chat is limited here.
   chat-history:
     max-history-messages: ${CHAT_HISTORY_MAX_MESSAGES:40}
+    # Character budget for the replayed history (~4 chars per token, so 200000 ≈ 55K tokens).
+    max-history-chars: ${CHAT_HISTORY_MAX_CHARS:200000}
   # Local SearXNG instance. It must expose the JSON API:
   # add `json` to search.formats in its settings.yml and restart searxng.
   search:
