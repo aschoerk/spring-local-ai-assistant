@@ -85,4 +85,33 @@ class CommandHelpServiceTest {
         assertThat(CommandHelpService.truncate("short")).isEqualTo("short");
         assertThat(CommandHelpService.truncate(null)).isEmpty();
     }
+
+    /**
+     * {@code man -P cat zip} writes one {@code troff: ... cannot select font 'C'} line per
+     * {@code \fC} to stderr. With stderr merged, those lines used to fill the whole cap and
+     * the manual page never reached the dialog.
+     */
+    @Test
+    void dropsFormatterDiagnosticsBeforeTheCap() {
+        String noisy = "troff:<standard input>:175: warning: cannot select font 'C'\n"
+            + "troff:<standard input>:179: warning: cannot select font 'C'\n"
+            + "groff: something else\n"
+            + "ZIP(1L)   ZIP(1L)\n\nNAME\n     zip - package and compress files\n";
+
+        String cleaned = CommandHelpService.clean(noisy);
+
+        assertThat(cleaned).startsWith("ZIP(1L)");
+        assertThat(cleaned).contains("package and compress files");
+        assertThat(cleaned).doesNotContain("troff:");
+        assertThat(cleaned).doesNotContain("groff:");
+    }
+
+    @Test
+    void cleanKeepsOrdinaryTextAndHandlesNull() {
+        assertThat(CommandHelpService.clean("  usage: foo [-h]  \n")).isEqualTo("usage: foo [-h]");
+        assertThat(CommandHelpService.clean(null)).isEmpty();
+        // A line that merely mentions troff mid-sentence is not a diagnostic.
+        assertThat(CommandHelpService.clean("see troff(1) for details"))
+            .isEqualTo("see troff(1) for details");
+    }
 }

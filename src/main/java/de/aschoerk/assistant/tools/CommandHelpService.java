@@ -52,6 +52,16 @@ public class CommandHelpService {
     /** Output cap: a manual page is long, the dialog is not. */
     static final int MAX_CHARS = 8192;
 
+    /**
+     * Formatter diagnostics that {@code man} writes to stderr. Because stderr is merged
+     * into stdout, a page that selects a font the ascii device lacks (for example
+     * {@code zip.1} and {@code unzip.1}, which use {@code \fC}) produces one
+     * {@code troff: ... cannot select font 'C'} line per selection. Those lines would
+     * otherwise be prepended to the page and eat the whole {@link #MAX_CHARS} budget.
+     */
+    private static final Pattern FORMATTER_NOISE =
+        Pattern.compile("^(?:troff|groff|eqn|tbl|pic):.*$", Pattern.MULTILINE);
+
     private final String setprivExecutable;
     private final String bashExecutable;
 
@@ -84,8 +94,8 @@ public class CommandHelpService {
             if (attempt.requireSuccess() && result.exitCode() != 0) {
                 continue;
             }
-            String text = result.text();
-            if (text == null || text.isBlank()) {
+            String text = clean(result.text());
+            if (text.isBlank()) {
                 continue;
             }
             boolean truncated = text.length() > MAX_CHARS;
@@ -180,6 +190,18 @@ public class CommandHelpService {
         } catch (IOException ignored) {
             // stream closed because the process was killed
         }
+    }
+
+    /**
+     * Drops formatter diagnostics and surrounding whitespace, so the cap is spent on real
+     * content. Applied to every rung: the noise is harmless to remove and the other rungs
+     * can produce the same class of line.
+     */
+    static String clean(String text) {
+        if (text == null) {
+            return "";
+        }
+        return FORMATTER_NOISE.matcher(text).replaceAll("").strip();
     }
 
     /** Caps the help text at {@link #MAX_CHARS}. */
