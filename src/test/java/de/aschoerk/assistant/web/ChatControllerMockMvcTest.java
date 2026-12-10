@@ -51,6 +51,7 @@ class ChatControllerMockMvcTest {
     @MockitoBean
     private ChatHistoryService history;
 
+    @SuppressWarnings("null")
     @Test
     void chatWithoutConversationIdStartsANewConversation() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello there");
@@ -75,6 +76,7 @@ class ChatControllerMockMvcTest {
             12, 34, null, null, new java.math.BigDecimal("0.000123"), null);
     }
 
+    @SuppressWarnings("null")
     @Test
     void chatContinuesAnExistingConversationWithItsHistory() throws Exception {
         when(history.titleOf("old-id")).thenReturn("earlier chat");
@@ -95,6 +97,7 @@ class ChatControllerMockMvcTest {
         verify(ai).chat(turns, "follow up");
     }
 
+    @SuppressWarnings("null")
     @Test
     void unknownConversationIdFallsBackToANewConversation() throws Exception {
         when(history.titleOf("gone")).thenReturn(null);
@@ -141,6 +144,7 @@ class ChatControllerMockMvcTest {
         verify(history).deleteConversation("abc");
     }
 
+    @SuppressWarnings("null")
     @Test
     void editingAMessageReturnsTheStoredContent() throws Exception {
         Map<String, Object> updated = new LinkedHashMap<>();
@@ -157,6 +161,7 @@ class ChatControllerMockMvcTest {
             .andExpect(jsonPath("$.content").value("# corrected"));
     }
 
+    @SuppressWarnings("null")
     @Test
     void editingAMessageWithEmptyContentIsRejected() throws Exception {
         when(history.updateMessageContent(42L, "  ")).thenReturn(null);
@@ -180,6 +185,7 @@ class ChatControllerMockMvcTest {
                 1024, null, ChatAnswer.COST_ESTIMATED, null);
         }).when(ai).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class));
 
+        @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"message\":\"hello there\"}"))
@@ -225,6 +231,7 @@ class ChatControllerMockMvcTest {
             return new ChatAnswer("ok", "mock-model", 1, 1, null);
         }).when(ai).streamChat(anyList(), eq("run it"), any(ChatEventListener.class));
 
+        @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"message\":\"run it\"}"))
@@ -242,6 +249,7 @@ class ChatControllerMockMvcTest {
         when(ai.streamChat(anyList(), eq("hello"), any(ChatEventListener.class)))
             .thenThrow(new IllegalStateException("no provider configured"));
 
+        @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"message\":\"hello\"}"))
@@ -279,6 +287,7 @@ class ChatControllerMockMvcTest {
             return new ChatAnswer("late answer", "mock-model", 1, 1, null);
         }).when(ai).streamChat(anyList(), eq("hello"), any(ChatEventListener.class));
 
+        @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"message\":\"hello\"}"))
@@ -313,6 +322,7 @@ class ChatControllerMockMvcTest {
             return new ChatAnswer("You have 8 cores.", "mock-model", 10, 6, null);
         }).when(ai).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class));
 
+        @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"message\":\"which cpu?\"}"))

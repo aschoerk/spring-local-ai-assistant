@@ -64,6 +64,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.apiKey").doesNotExist());
     }
 
+    @SuppressWarnings("null")
     @Test
     void putSettingsAppliesTheUpdate() throws Exception {
         Map<String, Object> applied = new LinkedHashMap<>();
@@ -81,6 +82,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.model").value("llama3.2"));
     }
 
+    @SuppressWarnings("null")
     @Test
     void putSettingsTurnsValidationFailuresIntoBadRequest() throws Exception {
         when(ai.updateSettings(any(SettingsRequest.class)))
@@ -93,6 +95,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.error").value(containsString("Unknown provider")));
     }
 
+    @SuppressWarnings("null")
     @Test
     void testProviderPassesTheRequestThrough() throws Exception {
         when(ai.testProvider(any(SettingsRequest.class)))
@@ -123,6 +126,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.searchMaxResults").value(5));
     }
 
+    @SuppressWarnings("null")
     @Test
     void putToolsAppliesTheUpdate() throws Exception {
         Map<String, Object> applied = new LinkedHashMap<>();
@@ -140,6 +144,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.searchBaseUrl").value("http://localhost:8888"));
     }
 
+    @SuppressWarnings("null")
     @Test
     void putToolsTurnsValidationFailuresIntoBadRequest() throws Exception {
         when(toolSettings.update(any(ToolSettingsRequest.class)))
@@ -154,6 +159,7 @@ class SettingsControllerMockMvcTest {
 
     // ------------------------------------------------------------ search testing
 
+    @SuppressWarnings("null")
     @Test
     void testSearchRejectsABlankQuery() throws Exception {
         mockMvc.perform(post("/api/settings/tools/test-search")
@@ -164,6 +170,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.error").value("Enter a query to test."));
     }
 
+    @SuppressWarnings("null")
     @Test
     void testSearchReturnsAPreviewOnSuccess() throws Exception {
         AppProperties.Search candidate = new AppProperties.Search();
@@ -181,6 +188,7 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.preview").value(containsString("SearXNG results")));
     }
 
+    @SuppressWarnings("null")
     @Test
     void testSearchSurfacesConnectionFailures() throws Exception {
         AppProperties.Search candidate = new AppProperties.Search();

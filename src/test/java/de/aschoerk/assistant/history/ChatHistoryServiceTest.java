@@ -32,6 +32,7 @@ class ChatHistoryServiceTest {
         history = new ChatHistoryService(conversations, messages, new AppProperties());
     }
 
+    @SuppressWarnings("null")
     @Test
     void storesTurnsInOrderAndReplaysThemForTheLlm() {
         String id = history.createConversation("What is the disk usage?\nsecond line ignored");
@@ -88,6 +89,7 @@ class ChatHistoryServiceTest {
         assertThat(history.conversation("does-not-exist")).isNull();
     }
 
+    @SuppressWarnings("null")
     @Test
     void historyWindowIsLimited() {
         AppProperties props = new AppProperties();

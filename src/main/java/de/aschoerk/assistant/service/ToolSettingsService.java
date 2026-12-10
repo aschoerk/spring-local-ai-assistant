@@ -50,6 +50,7 @@ public class ToolSettingsService {
         return ToolSettings.from(props);
     }
 
+    @SuppressWarnings("null")
     public Map<String, Object> currentView() {
         Map<String, Object> view = current().toView();
         // Read-only information: the tools cannot touch these paths.
@@ -354,14 +355,6 @@ public class ToolSettingsService {
             }
         }
         return normalized;
-    }
-
-    /** Reads the persisted allowlist array, falling back to the defaults when absent. */
-    private static List<String> readAllowlist(JsonNode node, List<String> defaults) {
-        if (node == null || !node.isArray()) {
-            return defaults;
-        }
-        return normalizeAllowlist(rawAllowlist(node));
     }
 
     /** The persisted allowlist entries exactly as written, without normalisation. */

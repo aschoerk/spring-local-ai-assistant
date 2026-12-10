@@ -216,7 +216,6 @@ public class ChatController {
      * Resolves or starts the conversation, records the user message and returns the
      * id plus the previous turns that go into the model context.
      */
-    @SuppressWarnings("null")
     private PreparedChat prepareChat(String requestedId, String message) {
         String conversationId;
         List<ChatHistoryService.ChatTurn> turns;

@@ -56,6 +56,7 @@ class ApiTokenFilterTest {
             .andExpect(content().string("api-ok"));
     }
 
+    @SuppressWarnings("null")
     @Test
     void wrongTokenIsRejectedWithUnauthorized() throws Exception {
         mockMvc(TOKEN).perform(get("/api/probe")

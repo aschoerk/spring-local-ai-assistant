@@ -478,6 +478,7 @@ public class AiClientService {
         for (String name : new String[] {"content-type", "x-request-id", "x-ratelimit-limit",
             "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after", "cache-control",
             "openrouter-processing-time", "openrouter-version", "server", "date"}) {
+            @SuppressWarnings("null")
             String value = headers.getFirst(name);
             if (value != null && !value.isBlank()) {
                 out.put(name, value);
@@ -614,7 +615,6 @@ public class AiClientService {
 
     // ---------------------------------------------------------------------- chat
 
-    @SuppressWarnings("null")
     public ChatAnswer chat(String message) {
         return chat(List.of(), message);
     }
@@ -624,7 +624,6 @@ public class AiClientService {
      * It uses the same single implementation so that token usage, prompt-cache discounts
      * and tool rounds are accounted identically on both endpoints.
      */
-    @SuppressWarnings("null")
     public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message) {
         return streamChat(history, message, ChatEventListener.NOOP);
     }
@@ -639,7 +638,6 @@ public class AiClientService {
      * stream reports function calls as its own items, and each one has to be answered
      * with a matching {@code function_call_output} before the next round.</p>
      */
-    @SuppressWarnings("null")
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener) {
         AiSettings active = settings;

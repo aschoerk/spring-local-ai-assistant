@@ -1,7 +1,6 @@
 package de.aschoerk.assistant.tools;
 
 import de.aschoerk.assistant.config.AppProperties;
-import de.aschoerk.assistant.service.ChatEventListener;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
