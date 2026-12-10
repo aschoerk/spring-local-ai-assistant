@@ -29,7 +29,7 @@ class FileToolsTest {
             .isEqualTo("Wrote notes/hello.txt (8 chars)");
         // writeFile creates the parent directories itself.
         assertThat(base.resolve("notes/hello.txt")).exists();
-        assertThat(tools.readFile("notes/hello.txt")).isEqualTo("hi there");
+        assertThat(tools.readFile("notes/hello.txt", null, null)).isEqualTo("hi there");
     }
 
     @Test
@@ -39,7 +39,7 @@ class FileToolsTest {
 
         tools.writeFile("a.txt", "new");
 
-        assertThat(tools.readFile("a.txt")).isEqualTo("new");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("new");
     }
 
     @Test
@@ -59,7 +59,7 @@ class FileToolsTest {
     void refusesPathsThatEscapeTheAllowedBase(@TempDir Path base) {
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("../secret.txt"))
+        assertThat(tools.readFile("../secret.txt", null, null))
             .isEqualTo("Error: Path traversal attempt blocked: ../secret.txt");
         assertThat(tools.writeFile("../evil.sh", "rm -rf /"))
             .isEqualTo("Error: Path traversal attempt blocked: ../evil.sh");
@@ -72,7 +72,7 @@ class FileToolsTest {
         Files.createDirectories(base.resolve("sub"));
         Files.writeString(base.resolve("inside.txt"), "ok");
 
-        assertThat(tools(base).readFile("sub/../inside.txt")).isEqualTo("ok");
+        assertThat(tools(base).readFile("sub/../inside.txt", null, null)).isEqualTo("ok");
     }
 
     @Test
@@ -80,17 +80,32 @@ class FileToolsTest {
         Files.createDirectories(base.resolve("sub"));
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("nope.txt")).isEqualTo("Not a regular file");
-        assertThat(tools.readFile("sub")).isEqualTo("Not a regular file");
+        assertThat(tools.readFile("nope.txt", null, null)).isEqualTo("Not a regular file");
+        assertThat(tools.readFile("sub", null, null)).isEqualTo("Not a regular file");
         assertThat(tools.listFiles("nope")).isEqualTo("Path does not exist");
         assertThat(tools.listFiles("sub")).isEqualTo(""); // empty directory: no entries
     }
 
     @Test
-    void refusesFilesAboveTheSizeLimit(@TempDir Path base) throws Exception {
+    void truncatesLargeFilesAndReportsTheNextOffset(@TempDir Path base) throws Exception {
         Files.writeString(base.resolve("big.txt"), "x".repeat(100_001));
 
-        assertThat(tools(base).readFile("big.txt")).isEqualTo("File too large");
+        String result = tools(base).readFile("big.txt", null, null);
+
+        assertThat(result).startsWith("x".repeat(100_000));
+        assertThat(result).endsWith(
+            "\n[... truncated at char 100000 of 100001, continue with offset=100000]");
+    }
+
+    @Test
+    void honoursOffsetAndLimit(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("text.txt"), "0123456789");
+        FileTools tools = tools(base);
+
+        assertThat(tools.readFile("text.txt", 3, 4))
+            .isEqualTo("3456\n[... truncated at char 7 of 10, continue with offset=7]");
+        assertThat(tools.readFile("text.txt", 8, 100)).isEqualTo("89");
+        assertThat(tools.readFile("text.txt", 20, 10)).isEqualTo("");
     }
 
     // ------------------------------------------------- config directory protection
@@ -106,7 +121,7 @@ class FileToolsTest {
         props.setToolsSettingsFile(base.resolve("tool-settings.json").toString());
         FileTools tools = new FileTools(props);
 
-        assertThat(tools.readFile("ai-settings.json"))
+        assertThat(tools.readFile("ai-settings.json", null, null))
             .isEqualTo("Error: Path is protected (settings files and the configuration "
                 + "directory are off limits): ai-settings.json");
         assertThat(tools.writeFile("ai-settings.json", "{}"))
@@ -126,7 +141,7 @@ class FileToolsTest {
         props.setConfigDir(config.toString());
         FileTools tools = new FileTools(props);
 
-        assertThat(tools.readFile("config/ai-settings.json"))
+        assertThat(tools.readFile("config/ai-settings.json", null, null))
             .isEqualTo("Error: Path is protected (settings files and the configuration "
                 + "directory are off limits): config/ai-settings.json");
         assertThat(tools.listFiles("config"))
@@ -145,6 +160,6 @@ class FileToolsTest {
         FileTools tools = new FileTools(props);
 
         assertThat(tools.writeFile("notes.txt", "ok")).isEqualTo("Wrote notes.txt (2 chars)");
-        assertThat(tools.readFile("notes.txt")).isEqualTo("ok");
+        assertThat(tools.readFile("notes.txt", null, null)).isEqualTo("ok");
     }
 }

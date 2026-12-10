@@ -5,6 +5,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.nio.file.*;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -49,14 +50,47 @@ public class FileTools {
         }
     }
 
-    @Tool(description = "Read the text content of a file under the allowed base path. Relative path only. Max ~100KB.")
-    public String readFile(String relativePath) {
+    @Tool(description = "Read the text content of a file under the allowed base path. Relative path only. "
+        + "offset is the character offset to start reading at (default 0); limit is the maximum "
+        + "number of characters to return (default 100000). When the file is longer, the result "
+        + "ends with a truncation trailer that tells you the next offset to continue from.")
+    public String readFile(String relativePath, Integer offset, Integer limit) {
         try {
             Path p = resolveSafe(relativePath);
             if (!Files.isRegularFile(p)) return "Not a regular file";
-            long size = Files.size(p);
-            if (size > 100_000) return "File too large";
-            return Files.readString(p);
+            int start = offset == null ? 0 : offset;
+            int max = limit == null ? 100_000 : limit;
+            if (start < 0) return "Error: offset must not be negative";
+            if (max <= 0) return "Error: limit must be positive";
+            try (Reader reader = Files.newBufferedReader(p)) {
+                long skipped = 0;
+                while (skipped < start) {
+                    long n = reader.skip(start - skipped);
+                    if (n <= 0) break;
+                    skipped += n;
+                }
+                StringBuilder out = new StringBuilder(Math.min(max, 8192));
+                char[] buf = new char[8192];
+                int n;
+                while (out.length() < max
+                        && (n = reader.read(buf, 0, Math.min(buf.length, max - out.length()))) != -1) {
+                    out.append(buf, 0, n);
+                }
+                // Count the remaining characters so the trailer can report the total size.
+                long total = skipped + out.length();
+                boolean truncated = false;
+                while ((n = reader.read(buf)) != -1) {
+                    total += n;
+                    truncated = true;
+                }
+                if (truncated) {
+                    long end = skipped + out.length();
+                    out.append("\n[... truncated at char ").append(end)
+                        .append(" of ").append(total)
+                        .append(", continue with offset=").append(end).append("]");
+                }
+                return out.toString();
+            }
         } catch (Exception e) {
             return "Error: " + e.getMessage();
         }
