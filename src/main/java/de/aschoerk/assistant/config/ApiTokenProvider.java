@@ -150,13 +150,15 @@ public class ApiTokenProvider {
                     StandardOpenOption.WRITE);
             }
             restrictPermissions(file);
-            claimAvailable = true;
-            LOG.info("Generated API token {} (masked). The first browser that opens the app stores "
-                + "it automatically; copy it from that browser's settings to use another browser.",
-                maskSecret(generated));
         } catch (IOException e) {
+            // The in-memory token is now the only copy: still arm the claim and log it, so
+            // the first browser can pick it up instead of every browser getting a 401.
             LOG.warn("Could not write API token file {}: {}", file, e.toString());
         }
+        claimAvailable = true;
+        LOG.info("Generated API token {} (masked). The first browser that opens the app stores "
+            + "it automatically; copy it from that browser's settings to use another browser.",
+            maskSecret(generated));
         return generated;
     }
 

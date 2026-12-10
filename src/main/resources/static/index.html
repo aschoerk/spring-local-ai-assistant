@@ -527,7 +527,8 @@
           if (res.status === 401) {
             const body = await res.text().catch(() => '');
             this.setStatus('Unauthorized (401): ' + (body || 'missing or invalid API token') +
-              '\nEnter the API token from the server log in the LLM settings panel.', false);
+              '\nEnter the API token from the first browser\'s settings page (or the token file ' +
+              'on the server) in the LLM settings panel.', false);
             this.showSettings = true;
           }
           return res;

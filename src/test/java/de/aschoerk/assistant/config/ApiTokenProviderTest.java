@@ -117,6 +117,19 @@ class ApiTokenProviderTest {
     }
 
     @Test
+    void unwritableTokenFileStillArmsTheClaim() throws IOException {
+        // A directory where the token file should be: the write fails, so the in-memory
+        // token is the only copy and must still be handed to the first browser.
+        Files.createDirectories(tokenFile());
+        ApiTokenProvider provider = new ApiTokenProvider(props());
+
+        String token = provider.token();
+        assertFalse(token.isBlank());
+        assertEquals(token, provider.claimForFirstBrowser());
+        assertNull(provider.claimForFirstBrowser());
+    }
+
+    @Test
     void explicitlyConfiguredTokenIsNeverClaimed() {
         AppProperties props = props();
         props.setApiToken("from-property");
