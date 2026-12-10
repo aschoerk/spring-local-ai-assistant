@@ -196,6 +196,29 @@ class ShellToolsTest {
     }
 
     @Test
+    void masksTheApiTokenFileInsideTheSandbox(@TempDir Path root) throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/bwrap")), "bubblewrap is not installed");
+        Path base = Files.createDirectories(root.resolve("shared"));
+        Path tokenFile = root.resolve("api-token");
+        Files.writeString(tokenFile, "super-secret-api-token");
+
+        AppProperties props = props(base);
+        props.setApiTokenFile(tokenFile.toString());
+        props.setShellSandbox(true);
+
+        Path control = base.resolve("control.txt");
+        Files.writeString(control, "visible");
+
+        String out = new ShellTools(props).runShellCommand(
+            "cat " + tokenFile + " 2>&1; cat " + control, null);
+
+        // The token file is replaced by an empty, read-only /dev/null: nothing is printed.
+        assertThat(out)
+            .doesNotContain("super-secret-api-token")
+            .contains("visible");
+    }
+
+    @Test
     void doesNotLeakEnvironmentSecretsIntoTheSandbox(@TempDir Path root) throws Exception {
         assumeTrue(Files.isExecutable(Path.of("/usr/bin/bwrap")), "bubblewrap is not installed");
         Path base = Files.createDirectories(root.resolve("shared"));

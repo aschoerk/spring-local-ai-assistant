@@ -132,6 +132,23 @@ class FileToolsTest {
     }
 
     @Test
+    void refusesTheApiTokenFile(@TempDir Path base) throws Exception {
+        Path tokenFile = base.resolve("api-token");
+        Files.writeString(tokenFile, "super-secret-api-token");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.setApiTokenFile(tokenFile.toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.readFile("api-token", null, null))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): api-token");
+        // Other files in the same directory stay usable.
+        assertThat(tools.writeFile("notes.txt", "ok")).isEqualTo("Wrote notes.txt (2 chars)");
+    }
+
+    @Test
     void refusesEverythingInsideTheConfiguredConfigDirectory(@TempDir Path base) throws Exception {
         Path config = Files.createDirectories(base.resolve("config"));
         Files.writeString(config.resolve("ai-settings.json"), "{\"apiKey\":\"sk-secret\"}");

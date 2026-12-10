@@ -86,13 +86,7 @@ public class ApiTokenProvider {
 
     /** The token file, resolved against the config directory when one is configured. */
     Path tokenFile() {
-        String name = props.getApiTokenFile();
-        if (name == null || name.isBlank()) {
-            name = "api-token";
-        }
-        Path dir = props.configDirectory();
-        Path file = dir != null ? dir.resolve(name) : Paths.get(name);
-        return file.toAbsolutePath().normalize();
+        return props.apiTokenPath();
     }
 
     private static String readToken(Path file) {

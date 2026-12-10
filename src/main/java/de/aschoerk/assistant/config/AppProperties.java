@@ -150,21 +150,39 @@ public class AppProperties {
 
     /**
      * The files that must stay hidden from the tools: the settings files, which contain
-     * the API key. They are masked individually, so a checkout that keeps them next to
-     * the sources does not lose access to the rest of the directory.
+     * the API key, and the generated API token. They are masked individually, so a
+     * checkout that keeps them next to the sources does not lose access to the rest of
+     * the directory.
      */
     public List<Path> protectedFiles() {
         if (isConfigProtectionDisabled()) {
             return List.of();
         }
         Set<Path> files = new LinkedHashSet<>();
-        for (String file : List.of(toolsSettingsFile, ai.getSettingsFile(), apiTokenFile)) {
+        for (String file : List.of(toolsSettingsFile, ai.getSettingsFile())) {
             if (file == null || file.isBlank()) {
                 continue;
             }
             files.add(Paths.get(file.trim()).toAbsolutePath().normalize());
         }
+        files.add(apiTokenPath());
         return new ArrayList<>(files);
+    }
+
+    /**
+     * The API token file, resolved against {@link #configDirectory()} when one is
+     * configured, otherwise against the working directory. This is the single place
+     * that decides where the token lives, so {@code ApiTokenProvider} (which writes it)
+     * and {@link #protectedFiles()} (which masks it) can never disagree.
+     */
+    public Path apiTokenPath() {
+        String name = apiTokenFile;
+        if (name == null || name.isBlank()) {
+            name = "api-token";
+        }
+        Path dir = configDirectory();
+        Path file = dir != null ? dir.resolve(name) : Paths.get(name);
+        return file.toAbsolutePath().normalize();
     }
 
     /**
