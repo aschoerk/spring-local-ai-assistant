@@ -53,6 +53,8 @@ app:
   # Optional Markdown file appended to the system prompt (resolved against config-dir
   # when set, otherwise the working directory). A missing file is ignored.
   persona-file: ${PERSONA_FILE:persona.md}
+  # Character cap for the persona text (UTF-16 units, not tokens).
+  persona-max-chars: ${PERSONA_MAX_CHARS:2000}
   # Keep-alive frames on /api/chat/stream while a tool call keeps the answer silent
   # (browsers and proxies drop idle responses). 0 disables them.
   sse-heartbeat: ${SSE_HEARTBEAT:15s}

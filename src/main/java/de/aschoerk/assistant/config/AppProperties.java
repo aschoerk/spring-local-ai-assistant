@@ -74,6 +74,9 @@ public class AppProperties {
      */
     private String personaFile = "persona.md";
 
+    /** Character cap for the persona file; longer files are truncated. */
+    private int personaMaxChars = 2000;
+
     private final Ai ai = new Ai();
     private final Search search = new Search();
     private final Fetch fetch = new Fetch();
@@ -107,6 +110,8 @@ public class AppProperties {
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
     public String getPersonaFile() { return personaFile; }
     public void setPersonaFile(String personaFile) { this.personaFile = personaFile; }
+    public int getPersonaMaxChars() { return personaMaxChars; }
+    public void setPersonaMaxChars(int personaMaxChars) { this.personaMaxChars = personaMaxChars; }
 
     /**
      * The explicitly configured configuration directory, or {@code null} when only the

@@ -15,6 +15,7 @@ import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -370,6 +371,40 @@ class AiClientServiceWireMockTest {
             .withRequestBody(containing("first question"))
             .withRequestBody(containing("first answer"))
             .withRequestBody(containing("follow up")));
+    }
+
+    /**
+     * The persona file is appended to the system prompt but cut at
+     * {@code persona-max-chars}, so a runaway file cannot blow up the prompt.
+     */
+    @Test
+    void personaFileIsTruncatedAtTheConfiguredCap(WireMockRuntimeInfo wm, @TempDir Path tempDir)
+        throws Exception {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        Path persona = tempDir.resolve("persona.md");
+        Files.writeString(persona, "PERSONA-START" + "x".repeat(50) + "PERSONA-END");
+
+        AppProperties props = new AppProperties();
+        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
+        props.getAi().setTestTimeoutSeconds(5);
+        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
+        props.getAi().setApiKey("dummy-key");
+        props.getAi().setModel("mock-model");
+        props.setAllowedBasePath(tempDir.toString());
+        props.getSearch().setBaseUrl(wm.getHttpBaseUrl());
+        props.setPersonaFile(persona.toString());
+        props.setPersonaMaxChars(20);
+
+        AiClientService service = new AiClientService(props, new WebSearchTools(props),
+            new WebFetchTools(props), new SystemTools(), new FileTools(props), new ShellTools(props));
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("PERSONA-START"))
+            .withRequestBody(notMatching(".*PERSONA-END.*")));
     }
 
     @Test

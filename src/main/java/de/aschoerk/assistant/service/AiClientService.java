@@ -81,9 +81,6 @@ public class AiClientService {
         "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
         "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
 
-    /** Hard cap for the optional persona file appended to the system prompt. */
-    private static final int PERSONA_MAX_CHARS = 2000;
-
     /**
      * App identity for OpenRouter. The referer URL is what OpenRouter keys the app by —
      * it creates the app entry on the first request and fixes its metadata then — and
@@ -1262,10 +1259,11 @@ public class AiClientService {
                 return null;
             }
             String text = Files.readString(file);
-            if (text.length() > PERSONA_MAX_CHARS) {
+            int max = props.getPersonaMaxChars();
+            if (text.length() > max) {
                 LOG.warn("Persona file {} is {} chars, truncating to {}",
-                    file, text.length(), PERSONA_MAX_CHARS);
-                text = text.substring(0, PERSONA_MAX_CHARS);
+                    file, text.length(), max);
+                text = text.substring(0, max);
             }
             return text.isBlank() ? null : text;
         } catch (IOException e) {
