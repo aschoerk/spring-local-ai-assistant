@@ -1102,20 +1102,26 @@
 
         /**
          * Shows the manual page or --help output for the command being approved. Only the
-         * first token of the segment is looked up, and the server never runs the pending
-         * command line for this.
+         * first two tokens of the segment are looked up, and the server never runs the
+         * pending command line for this. The second token is used only when the command
+         * treats `help` as a subcommand (git, docker, npm, …).
          */
         async showHelp() {
-          const name = (this.approval.segment || '').trim().split(/\s+/)[0];
+          const tokens = (this.approval.segment || '').trim().split(/\s+/).filter(Boolean);
+          const name = tokens[0];
           if (!name) return;
-          this.approval.help = { open: true, loading: true, text: '', via: '', name: name };
+          const sub = tokens.length > 1 ? tokens[1] : '';
+          const label = sub ? name + ' ' + sub : name;
+          this.approval.help = { open: true, loading: true, text: '', via: '', name: label };
           try {
-            const r = await fetch('/api/shell/help?name=' + encodeURIComponent(name));
+            let url = '/api/shell/help?name=' + encodeURIComponent(name);
+            if (sub) url += '&sub=' + encodeURIComponent(sub);
+            const r = await fetch(url);
             const j = await r.json();
-            this.approval.help = { open: true, loading: false, name: name,
+            this.approval.help = { open: true, loading: false, name: label,
                                    text: j.text || j.error || '', via: j.via || '' };
           } catch (e) {
-            this.approval.help = { open: true, loading: false, name: name,
+            this.approval.help = { open: true, loading: false, name: label,
                                    text: e.message, via: '' };
           }
         },

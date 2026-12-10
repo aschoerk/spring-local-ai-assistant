@@ -114,4 +114,90 @@ class CommandHelpServiceTest {
         assertThat(CommandHelpService.clean("see troff(1) for details"))
             .isEqualTo("see troff(1) for details");
     }
+
+    // ------------------------------------------------------- subcommand rung
+
+    /** A fake command that answers `help <sub>` with a long page and `--help` with a short one. */
+    private static Path fakeSubcommandTool(Path dir, String name) throws Exception {
+        Path script = dir.resolve(name);
+        Files.writeString(script, "#!/bin/sh\n"
+            + "if [ \"$1\" = \"help\" ] && [ -n \"$2\" ]; then\n"
+            + "  echo \"SUB PAGE FOR $2\"\n"
+            + "  i=0; while [ $i -lt 40 ]; do echo 'detail line'; i=$((i+1)); done\n"
+            + "  exit 0\n"
+            + "fi\n"
+            + "if [ \"$1\" = \"--help\" ]; then echo 'GENERAL USAGE'; exit 0; fi\n"
+            + "exit 1\n");
+        script.toFile().setExecutable(true);
+        return script;
+    }
+
+    @Test
+    void subcommandHelpIsPreferredWhenTheCommandSupportsIt(@TempDir Path tempDir) throws Exception {
+        fakeSubcommandTool(tempDir, "faketool");
+        CommandHelpService service = new CommandHelpService(null, null,
+            java.util.Set.of("faketool"), tempDir.toString());
+
+        Map<String, Object> result = service.help("faketool", "commit");
+
+        assertThat(result.get("via")).isEqualTo("faketool help commit");
+        assertThat(String.valueOf(result.get("text"))).contains("SUB PAGE FOR commit");
+    }
+
+    @Test
+    void subcommandRungIsSkippedForCommandsThatDoNotUseHelpAsASubcommand(@TempDir Path tempDir)
+        throws Exception {
+        fakeSubcommandTool(tempDir, "faketool");
+        // The command is not in the set, so `faketool help commit` must not be run.
+        CommandHelpService service = new CommandHelpService(null, null,
+            java.util.Set.of("othertool"), tempDir.toString());
+
+        Map<String, Object> result = service.help("faketool", "commit");
+
+        assertThat(result.get("via")).isEqualTo("faketool --help");
+        assertThat(String.valueOf(result.get("text"))).contains("GENERAL USAGE");
+    }
+
+    @Test
+    void shortSubcommandOutputFallsThroughToTheGeneralPage(@TempDir Path tempDir) throws Exception {
+        // `npm help nosuchsub` exits 0 with a 35-byte "No matches" line; the length guard
+        // must reject it and fall through to the general page.
+        Path script = tempDir.resolve("faketool");
+        Files.writeString(script, "#!/bin/sh\n"
+            + "if [ \"$1\" = \"help\" ]; then echo 'No matches in help for: x'; exit 0; fi\n"
+            + "if [ \"$1\" = \"--help\" ]; then echo 'GENERAL USAGE'; exit 0; fi\n"
+            + "exit 1\n");
+        script.toFile().setExecutable(true);
+        CommandHelpService service = new CommandHelpService(null, null,
+            java.util.Set.of("faketool"), tempDir.toString());
+
+        Map<String, Object> result = service.help("faketool", "nosuchsub");
+
+        assertThat(result.get("via")).isEqualTo("faketool --help");
+        assertThat(String.valueOf(result.get("text"))).contains("GENERAL USAGE");
+    }
+
+    @Test
+    void subcommandRungIsSkippedForOptionLikeOrUnsafeComponents(@TempDir Path tempDir) throws Exception {
+        fakeSubcommandTool(tempDir, "faketool");
+        CommandHelpService service = new CommandHelpService(null, null,
+            java.util.Set.of("faketool"), tempDir.toString());
+
+        for (String sub : new String[] {"--version", "-x", "a b", "$(id)", "a".repeat(65)}) {
+            Map<String, Object> result = service.help("faketool", sub);
+            assertThat(result.get("via")).as("sub: %s", sub).isEqualTo("faketool --help");
+        }
+    }
+
+    @Test
+    void ladderPutsTheSubcommandRungFirstOnlyWhenItApplies() {
+        CommandHelpService service = new CommandHelpService(null, null, java.util.Set.of("git"));
+
+        assertThat(service.ladder("git", "commit").get(0).argv())
+            .containsExactly("git", "help", "commit");
+        assertThat(service.ladder("git", null).get(0).argv())
+            .containsExactly("man", "-P", "cat", "git");
+        assertThat(service.ladder("ls", "foo").get(0).argv())
+            .containsExactly("man", "-P", "cat", "ls");
+    }
 }

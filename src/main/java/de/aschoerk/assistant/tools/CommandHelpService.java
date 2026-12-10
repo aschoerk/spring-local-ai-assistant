@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -62,16 +63,55 @@ public class CommandHelpService {
     private static final Pattern FORMATTER_NOISE =
         Pattern.compile("^(?:troff|groff|eqn|tbl|pic):.*$", Pattern.MULTILINE);
 
+    /**
+     * Commands that treat {@code help} as a subcommand, so {@code <cmd> help <sub>} is a
+     * safe and specific lookup. The rung is restricted to this set because for other
+     * commands {@code help} is an ordinary operand: {@code rm help foo} would delete files
+     * named {@code help} and {@code foo}, and {@code curl help foo} would make a network
+     * request. The {@code --help}/{@code -h} rungs do not have this problem because they
+     * pass an option, not a positional argument.
+     */
+    private static final Set<String> DEFAULT_SUBCOMMAND_HELP = Set.of(
+        "git", "docker", "podman", "nerdctl", "buildah", "skopeo",
+        "npm", "yarn", "pnpm", "bun", "deno",
+        "cargo", "rustup", "go", "dotnet", "mvn", "gradle", "just",
+        "kubectl", "helm", "minikube", "kind", "oc", "kustomize",
+        "systemctl", "journalctl", "apt", "apt-get", "dnf", "yum", "pacman",
+        "snap", "flatpak", "brew", "gh", "aws", "gcloud", "az",
+        "terraform", "vagrant", "ansible", "ansible-playbook",
+        "composer", "pip", "pip3", "gem", "bundle", "poetry", "uv");
+
+    /**
+     * Minimum length for the {@code <cmd> help <sub>} rung. A miss can still exit 0 with a
+     * short message ({@code npm help nosuchsub} prints "No matches in help for: …"), and
+     * a command that ignores the subcommand may echo it back ({@code echo help foo}).
+     */
+    private static final int MIN_SUB_HELP_CHARS = 200;
+
     private final String setprivExecutable;
     private final String bashExecutable;
+    private final Set<String> subcommandHelp;
+    /** Extra directory prepended to {@code PATH}; only set by tests. */
+    private final String extraPath;
 
     public CommandHelpService() {
         this(detect("/usr/bin/setpriv", "/bin/setpriv"), detect("/bin/bash", "/usr/bin/bash"));
     }
 
     CommandHelpService(String setprivExecutable, String bashExecutable) {
+        this(setprivExecutable, bashExecutable, DEFAULT_SUBCOMMAND_HELP, null);
+    }
+
+    CommandHelpService(String setprivExecutable, String bashExecutable, Set<String> subcommandHelp) {
+        this(setprivExecutable, bashExecutable, subcommandHelp, null);
+    }
+
+    CommandHelpService(String setprivExecutable, String bashExecutable, Set<String> subcommandHelp,
+                       String extraPath) {
         this.setprivExecutable = setprivExecutable;
         this.bashExecutable = bashExecutable;
+        this.subcommandHelp = subcommandHelp == null ? Set.of() : Set.copyOf(subcommandHelp);
+        this.extraPath = extraPath;
     }
 
     /**
@@ -82,11 +122,24 @@ public class CommandHelpService {
      *     when {@code name} is not a bare command name
      */
     public Map<String, Object> help(String name) {
+        return help(name, null);
+    }
+
+    /**
+     * Like {@link #help(String)} but also looks up the help for a subcommand, so
+     * {@code git commit} shows the commit page instead of the general git page.
+     *
+     * @param sub the second component of the command line, or {@code null}; ignored when
+     *     it is not a bare name, starts with {@code -}, or the command is not known to use
+     *     {@code help} as a subcommand
+     */
+    public Map<String, Object> help(String name, String sub) {
         String command = name == null ? "" : name.trim();
         if (!COMMAND_NAME.matcher(command).matches()) {
             return Map.of("error", "A command name is required, not a command line.");
         }
-        for (Attempt attempt : ladder(command)) {
+        String component = normalizeSub(sub);
+        for (Attempt attempt : ladder(command, component)) {
             Result result = run(attempt.argv());
             if (result == null) {
                 continue;
@@ -95,7 +148,7 @@ public class CommandHelpService {
                 continue;
             }
             String text = clean(result.text());
-            if (text.isBlank()) {
+            if (text.isBlank() || text.length() < attempt.minChars()) {
                 continue;
             }
             boolean truncated = text.length() > MAX_CHARS;
@@ -114,14 +167,30 @@ public class CommandHelpService {
         return view;
     }
 
-    private List<Attempt> ladder(String command) {
+    /** A usable subcommand component, or {@code null} when it is absent or unsafe. */
+    private static String normalizeSub(String sub) {
+        if (sub == null) {
+            return null;
+        }
+        String component = sub.trim();
+        if (component.startsWith("-") || !COMMAND_NAME.matcher(component).matches()) {
+            return null;
+        }
+        return component;
+    }
+
+    List<Attempt> ladder(String command, String sub) {
         List<Attempt> attempts = new ArrayList<>();
-        attempts.add(new Attempt(List.of("man", "-P", "cat", command), true));
-        attempts.add(new Attempt(List.of(command, "--help"), false));
-        attempts.add(new Attempt(List.of(command, "-h"), false));
+        if (sub != null && subcommandHelp.contains(command)) {
+            // Most specific first: `git commit` should show the commit page, not the git page.
+            attempts.add(new Attempt(List.of(command, "help", sub), true, MIN_SUB_HELP_CHARS));
+        }
+        attempts.add(new Attempt(List.of("man", "-P", "cat", command), true, 0));
+        attempts.add(new Attempt(List.of(command, "--help"), false, 0));
+        attempts.add(new Attempt(List.of(command, "-h"), false, 0));
         if (bashExecutable != null) {
             // `help` is a bash builtin; it exits non-zero when no topic matches.
-            attempts.add(new Attempt(List.of(bashExecutable, "-c", "help " + command), true));
+            attempts.add(new Attempt(List.of(bashExecutable, "-c", "help " + command), true, 0));
         }
         return attempts;
     }
@@ -131,17 +200,30 @@ public class CommandHelpService {
      * program does not exist, cannot be started or does not finish in time.
      */
     Result run(List<String> argv) {
+        List<String> resolved = new ArrayList<>(argv);
+        if (extraPath != null && !resolved.isEmpty()) {
+            // ProcessBuilder resolves the executable against the parent's PATH, not the
+            // modified environment, so a test command must be resolved here.
+            java.io.File candidate = new java.io.File(extraPath, resolved.get(0));
+            if (candidate.canExecute()) {
+                resolved.set(0, candidate.getAbsolutePath());
+            }
+        }
         List<String> full = new ArrayList<>();
         if (setprivExecutable != null) {
             // Kernel backstop: no setuid binary may gain privileges from a help lookup.
             full.add(setprivExecutable);
             full.add("--no-new-privs");
         }
-        full.addAll(argv);
+        full.addAll(resolved);
         Process process = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(full);
             pb.redirectErrorStream(true);
+            if (extraPath != null) {
+                String path = pb.environment().getOrDefault("PATH", "");
+                pb.environment().put("PATH", extraPath + (path.isEmpty() ? "" : ":" + path));
+            }
             process = pb.start();
             // No interactive input: give the program an immediate EOF on stdin.
             process.getOutputStream().close();
@@ -225,6 +307,5 @@ public class CommandHelpService {
     record Result(int exitCode, String text) {
     }
 
-    private record Attempt(List<String> argv, boolean requireSuccess) {
-    }
-}
+    record Attempt(List<String> argv, boolean requireSuccess, int minChars) {
+    }}

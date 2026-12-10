@@ -66,11 +66,14 @@ public class ShellApprovalController {
 
     /**
      * Help text for one bare command name, shown in the approval dialog. Never runs the
-     * pending command line and never touches the allowlists.
+     * pending command line and never touches the allowlists. The optional {@code sub} is
+     * the second component of the command line, so {@code git commit} shows the commit
+     * page; it is ignored for commands that do not use {@code help} as a subcommand.
      */
     @GetMapping("/help")
-    public ResponseEntity<?> help(@RequestParam(required = false) String name) {
-        Map<String, Object> result = commandHelp.help(name);
+    public ResponseEntity<?> help(@RequestParam(required = false) String name,
+                                  @RequestParam(required = false) String sub) {
+        Map<String, Object> result = commandHelp.help(name, sub);
         if (result.containsKey("error")) {
             return ResponseEntity.badRequest().body(result);
         }

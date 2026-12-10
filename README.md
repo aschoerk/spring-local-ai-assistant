@@ -151,10 +151,15 @@ The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
 "prefix":"…"}`; the optional `prefix` picks one of the prefixes offered in the question).
 
 The approval dialog has a **Show help** button that explains the command before you
-decide. It calls `GET /api/shell/help?name=git`, which looks up the help for one bare
-command name only — never the pending command line, never through a shell, and without
-touching the allowlists. The lookup tries `man -P cat <name>`, then `<name> --help`, then
-`<name> -h`, then the bash builtin `help <name>`, and stops at the first attempt that
+decide. It calls `GET /api/shell/help?name=git&sub=commit`, which looks up the help for
+one bare command name only — never the pending command line, never through a shell, and
+without touching the allowlists. When the command line has a second component and the
+command treats `help` as a subcommand (`git`, `docker`, `npm`, `cargo`, `kubectl`, …), the
+ladder starts with `<command> help <sub>` so `git commit` shows the commit page rather
+than the general git page. That rung is restricted to a known set of subcommand-style
+tools, because for other commands `help` is an ordinary operand (`rm help foo` would
+delete files). The rest of the ladder is `man -P cat <name>`, then `<name> --help`, then
+`<name> -h`, then the bash builtin `help <name>`, stopping at the first attempt that
 prints something (stderr included, 5 s per attempt, 8 KB cap). In a slim container image
 without man pages the `--help` rung is what answers.
 
