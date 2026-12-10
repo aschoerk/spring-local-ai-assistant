@@ -102,6 +102,9 @@
           </span>
           <input x-model="llmForm.apiKey" type="password" autocomplete="off" class="border rounded px-2 py-1.5"
                  :placeholder="llm.apiKeyConfigured ? 'leave empty to keep the current key' : 'API key'"/>
+          <span class="text-xs text-amber-600"
+                x-show="llm.apiKeyConfigured && !llmForm.apiKey && llmForm.baseUrl !== llm.baseUrl"
+                x-text="'Base URL changed — the API key must be re-entered for the new host.'"></span>
         </label>
 
         <label class="flex flex-col gap-1">

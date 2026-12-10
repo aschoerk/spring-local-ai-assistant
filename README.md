@@ -158,6 +158,10 @@ mvn spring-boot:run
 
 Then open http://localhost:4300
 
+The server binds to `127.0.0.1` by default — it stores API keys and can run shell
+commands, so it should not be reachable from the network. Set
+`SERVER_ADDRESS=0.0.0.0` only if remote access is genuinely needed.
+
 As `llmuser` you can run it directly (no sudo needed).
 
 ## Settings page

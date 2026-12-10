@@ -27,6 +27,9 @@ services:
       # JDWP: attach a remote debugger to the app container.
       - "${DEBUG_PORT:-5005}:5005"
     environment:
+      # The app binds to loopback by default; inside the container it must listen
+      # on all interfaces so the published port mapping works.
+      SERVER_ADDRESS: 0.0.0.0
       # Picked up automatically by the JVM running inside the container.
       JAVA_TOOL_OPTIONS: >-
         -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005

@@ -206,7 +206,7 @@ public final class ShellCommand {
                     separator = ";";
                 } else if (i + 1 < command.length() && command.charAt(i + 1) == c) {
                     separator = c == '|' ? "||" : "&&";
-                    i++;
+                    i++;    
                 } else if (c == '|') {
                     separator = "|";
                 } else {

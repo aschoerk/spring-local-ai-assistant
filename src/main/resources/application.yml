@@ -1,5 +1,8 @@
 server:
   port: ${SERVER_PORT:4300}
+  # Loopback only by default: the app holds API keys and can run shell commands.
+  # Set SERVER_ADDRESS=0.0.0.0 only if remote access is genuinely needed.
+  address: ${SERVER_ADDRESS:127.0.0.1}
 
 spring:
   # Chat history lives in a local file-based H2 database next to the settings

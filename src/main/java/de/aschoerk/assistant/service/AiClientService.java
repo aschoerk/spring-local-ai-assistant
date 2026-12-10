@@ -206,6 +206,7 @@ public class AiClientService {
     /** Defines provider, base URL, API key and model and applies them immediately. */
     public synchronized Map<String, Object> updateSettings(SettingsRequest request) {
         AiSettings candidate = merge(settings, request);
+        requireKeyForNewHost(request, candidate);
         String problem = validate(candidate);
         if (problem != null) {
             throw new IllegalArgumentException(problem);
@@ -221,6 +222,10 @@ public class AiClientService {
 
     /** Lists every model id the provider offers, for the model picker. */
     public Map<String, Object> listModels(SettingsRequest request) {
+        String guard = foreignBaseUrlProblem(request);
+        if (guard != null) {
+            return failure(guard, 0, null);
+        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings : merge(settings, request);
@@ -253,6 +258,10 @@ public class AiClientService {
 
     /** Checks that the provider endpoint answers and that the API key is accepted. */
     public Map<String, Object> testProvider(SettingsRequest request) {
+        String guard = foreignBaseUrlProblem(request);
+        if (guard != null) {
+            return failure(guard, 0, null);
+        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings : merge(settings, request);
@@ -502,6 +511,10 @@ public class AiClientService {
 
     /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
     public Map<String, Object> testModel(SettingsRequest request) {
+        String guard = foreignBaseUrlProblem(request);
+        if (guard != null) {
+            return failure(guard, 0, null);
+        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings : merge(settings, request);
@@ -1410,6 +1423,37 @@ public class AiClientService {
 
     private record Endpoint(String baseUrl, String responsesPath) {
     }
+    /**
+     * Test endpoints must not be usable to send the stored API key to an arbitrary host:
+     * a base URL that differs from the stored one is only accepted together with its own key.
+     */
+    private String foreignBaseUrlProblem(SettingsRequest req) {
+        if (req == null || hasText(req.apiKey()) || !hasText(settings.apiKey())) {
+            return null;
+        }
+        String effectiveBaseUrl;
+        try {
+            effectiveBaseUrl = merge(settings, req).baseUrl();
+        } catch (Exception e) {
+            return null; // merge/validation errors are reported by the caller
+        }
+        if (effectiveBaseUrl.equals(settings.baseUrl())) {
+            return null;
+        }
+        return "Changing the base URL requires entering the API key again.";
+    }
+
+    /** Never carry a stored API key over to a different host without the user re-entering it. */
+    private void requireKeyForNewHost(SettingsRequest req, AiSettings candidate) {
+        if (req == null || hasText(req.apiKey()) || !hasText(settings.apiKey())) {
+            return;
+        }
+        if (!candidate.baseUrl().equals(settings.baseUrl())) {
+            throw new IllegalArgumentException(
+                "Base URL changed — re-enter the API key for the new host.");
+        }
+    }
+
     /**
      * Merges a (possibly partial) request onto the current settings. Blank values mean
      * "keep what is there", so the UI can send back the masked key untouched.

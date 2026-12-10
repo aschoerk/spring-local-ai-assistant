@@ -24,6 +24,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -32,6 +33,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link AiClientService} against WireMock standing in for an
@@ -163,6 +165,54 @@ class AiClientServiceWireMockTest {
         assertThat(result.get("reply")).isEqualTo("OK");
 
         verify(postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    /** The stored key must never be sent to a host the user did not configure. */
+    @Test
+    void testProviderRefusesForeignBaseUrlWithoutItsOwnKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        AiClientService service = service(wm, tempDir);
+
+        Map<String, Object> result = service.testProvider(
+            new SettingsRequest("custom", "http://evil.example/v1", null, "mock-model", 0.0));
+
+        assertThat(result.get("ok")).isEqualTo(false);
+        assertThat(String.valueOf(result.get("error"))).contains("requires entering the API key");
+        verify(0, getRequestedFor(urlPathEqualTo("/v1/models")));
+    }
+
+    @Test
+    void testProviderAcceptsForeignBaseUrlWithItsOwnKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "object": "list", "data": [ { "id": "mock-model" } ] }
+            """)));
+
+        Map<String, Object> result = service(wm, tempDir).testProvider(
+            new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "other-key", "mock-model", 0.0));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+    }
+
+    @Test
+    void updateSettingsRequiresTheKeyAgainWhenTheBaseUrlChanges(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        AiClientService service = service(wm, tempDir);
+
+        assertThatThrownBy(() -> service.updateSettings(
+            new SettingsRequest("custom", "http://other.example/v1", null, "mock-model", 0.0)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("re-enter the API key");
+
+        assertThat(service.current().baseUrl()).isEqualTo(wm.getHttpBaseUrl() + "/v1");
+    }
+
+    @Test
+    void updateSettingsAcceptsABaseUrlChangeWithANewKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        AiClientService service = service(wm, tempDir);
+
+        service.updateSettings(
+            new SettingsRequest("custom", "http://other.example/v1", "new-key", "mock-model", 0.0));
+
+        assertThat(service.current().baseUrl()).isEqualTo("http://other.example/v1");
+        assertThat(service.current().apiKey()).isEqualTo("new-key");
     }
 
     @Test

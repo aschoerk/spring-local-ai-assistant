@@ -194,6 +194,9 @@
           </span>
           <input x-model="form.apiKey" type="password" autocomplete="off" class="border rounded px-2 py-1.5"
                  :placeholder="settings.apiKeyConfigured ? 'leave empty to keep current key' : 'API key'"/>
+          <span class="text-xs text-amber-600"
+                x-show="settings.apiKeyConfigured && !form.apiKey && form.baseUrl !== settings.baseUrl"
+                x-text="'Base URL changed — the API key must be re-entered for the new host.'"></span>
         </label>
 
         <label class="flex flex-col gap-1">
