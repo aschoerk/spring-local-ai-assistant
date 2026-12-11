@@ -1,16 +1,10 @@
 package de.aschoerk.assistant.service;
 
-import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.ChatHistoryService;
-import de.aschoerk.assistant.tools.FileTools;
-import de.aschoerk.assistant.tools.ShellTools;
-import de.aschoerk.assistant.tools.SystemTools;
-import de.aschoerk.assistant.tools.WebFetchTools;
-import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,7 +19,6 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
-import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -33,194 +26,26 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
+import static de.aschoerk.assistant.service.LlmTestSupport.STREAM_COMPLETE;
+import static de.aschoerk.assistant.service.LlmTestSupport.STREAM_THINKING_AND_ANSWER;
+import static de.aschoerk.assistant.service.LlmTestSupport.harness;
+import static de.aschoerk.assistant.service.LlmTestSupport.props;
+import static de.aschoerk.assistant.service.LlmTestSupport.request;
+import static de.aschoerk.assistant.service.LlmTestSupport.sse;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Unit tests for {@link LlmHarness} against WireMock standing in for an
- * OpenAI-compatible provider ({@code /v1/models} and {@code /v1/responses}).
+ * WireMock tests for {@link ChatService}: the blocking and streaming chat paths, the
+ * tool loop, provider attribution, tool filtering, persona handling and cost accounting.
  */
 @WireMockTest
-class AiClientServiceWireMockTest {
-
-    private static final String RESPONSE_JSON = """
-        {
-          "id": "resp-wiremock",
-          "object": "response",
-          "created_at": 1733260800,
-          "status": "completed",
-          "model": "mock-model",
-          "output": [
-            { "type": "message", "id": "msg-wiremock", "role": "assistant", "status": "completed",
-              "content": [ { "type": "output_text", "text": "OK", "annotations": [] } ] }
-          ],
-          "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
-                     "input_tokens_details": { "cached_tokens": 0 },
-                     "output_tokens_details": { "reasoning_tokens": 0 } }
-        }
-        """;
-
-    /** One complete round: answer "OK", usage 1/1. Used by the blocking {@code chat()} tests. */
-    private static final String STREAM_COMPLETE = """
-        data: {"type":"response.output_text.delta","output_index":0,"delta":"OK"}
-
-        data: {"type":"response.completed","response":{"id":"resp-1","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
-
-        """;
-
-    private static final String STREAM_THINKING_AND_ANSWER = """
-        data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"thinking "}
-
-        data: {"type":"response.output_text.delta","output_index":1,"delta":"Hel"}
-
-        data: {"type":"response.output_text.delta","output_index":1,"delta":"lo"}
-
-        data: {"type":"response.completed","response":{"id":"resp-2","status":"completed","usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
-
-        """;
-
-    private static LlmHarness service(WireMockRuntimeInfo wm, Path tempDir) {
-        AppProperties props = new AppProperties();
-        // Keep the settings file inside the test temp dir so nothing leaks into the repo.
-        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
-        props.getAi().setTestTimeoutSeconds(5);
-        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
-        props.getAi().setApiKey("dummy-key");
-        props.getAi().setModel("mock-model");
-        // The real tools run in these tests: keep file/shell access inside the temp dir
-        // and point web search at WireMock instead of a local SearXNG.
-        props.setAllowedBasePath(tempDir.toString());
-        props.getSearch().setBaseUrl(wm.getHttpBaseUrl());
-
-        return new LlmHarness(
-            props,
-            new WebSearchTools(props),
-            new WebFetchTools(props),
-            new SystemTools(),
-            new FileTools(props),
-            new ShellTools(props));
-    }
-
-    private static SettingsRequest request(WireMockRuntimeInfo wm, String model) {
-        return new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "dummy-key", model, 0.0);
-    }
-
-    /** WireMock response that looks like an OpenAI-compatible SSE stream. */
-    private static ResponseDefinitionBuilder sse(String body) {
-        return aResponse().withHeader("Content-Type", "text/event-stream").withBody(body);
-    }
-
-    @Test
-    void listModelsReturnsSortedModelIds(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
-            {
-              "object": "list",
-              "data": [
-                { "id": "zeta-model",  "object": "model" },
-                { "id": "alpha-model", "object": "model" }
-              ]
-            }
-            """)));
-
-        LlmHarness service = service(wm, tempDir);
-
-        Map<String, Object> result = service.listModels(request(wm, "mock-model"));
-
-        assertThat(result.get("ok")).isEqualTo(true);
-        assertThat(result.get("modelCount")).isEqualTo(2);
-        assertThat(result.get("models")).isEqualTo(List.of("alpha-model", "zeta-model"));
-    }
-
-    @Test
-    void testProviderReportsSuccess(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
-            { "object": "list", "data": [ { "id": "mock-model" } ] }
-            """)));
-
-        Map<String, Object> result = service(wm, tempDir).testProvider(request(wm, "mock-model"));
-
-        assertThat(result.get("ok")).isEqualTo(true);
-        assertThat(result.get("modelCount")).isEqualTo(1);
-    }
-
-    @Test
-    void testProviderExplainsRejectedApiKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(aResponse()
-            .withStatus(401)
-            .withHeader("Content-Type", "application/json")
-            .withBody("{\"error\":{\"message\":\"invalid api key\"}}")));
-
-        Map<String, Object> result = service(wm, tempDir).testProvider(request(wm, "mock-model"));
-
-        assertThat(result.get("ok")).isEqualTo(false);
-        assertThat(String.valueOf(result.get("error"))).contains("API key rejected");
-    }
-
-    @Test
-    void testModelReturnsReply(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(okJson(RESPONSE_JSON)));
-
-        Map<String, Object> result = service(wm, tempDir).testModel(request(wm, "mock-model"));
-
-        assertThat(result.get("ok")).as("response: %s", result).isEqualTo(true);
-        assertThat(result.get("reply")).isEqualTo("OK");
-
-        verify(postRequestedFor(urlPathEqualTo("/v1/responses")));
-    }
-
-    /** The stored key must never be sent to a host the user did not configure. */
-    @Test
-    void testProviderRefusesForeignBaseUrlWithoutItsOwnKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        LlmHarness service = service(wm, tempDir);
-
-        Map<String, Object> result = service.testProvider(
-            new SettingsRequest("custom", "http://evil.example/v1", null, "mock-model", 0.0));
-
-        assertThat(result.get("ok")).isEqualTo(false);
-        assertThat(String.valueOf(result.get("error"))).contains("requires entering the API key");
-        verify(0, getRequestedFor(urlPathEqualTo("/v1/models")));
-    }
-
-    @Test
-    void testProviderAcceptsForeignBaseUrlWithItsOwnKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
-            { "object": "list", "data": [ { "id": "mock-model" } ] }
-            """)));
-
-        Map<String, Object> result = service(wm, tempDir).testProvider(
-            new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "other-key", "mock-model", 0.0));
-
-        assertThat(result.get("ok")).isEqualTo(true);
-    }
-
-    @Test
-    void updateSettingsRequiresTheKeyAgainWhenTheBaseUrlChanges(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        LlmHarness service = service(wm, tempDir);
-
-        assertThatThrownBy(() -> service.updateSettings(
-            new SettingsRequest("custom", "http://other.example/v1", null, "mock-model", 0.0)))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("re-enter the API key");
-
-        assertThat(service.current().baseUrl()).isEqualTo(wm.getHttpBaseUrl() + "/v1");
-    }
-
-    @Test
-    void updateSettingsAcceptsABaseUrlChangeWithANewKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        LlmHarness service = service(wm, tempDir);
-
-        service.updateSettings(
-            new SettingsRequest("custom", "http://other.example/v1", "new-key", "mock-model", 0.0));
-
-        assertThat(service.current().baseUrl()).isEqualTo("http://other.example/v1");
-        assertThat(service.current().apiKey()).isEqualTo("new-key");
-    }
+class ChatServiceWireMockTest {
 
     @Test
     void chatUsesTheCurrentlyAppliedProvider(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -236,7 +61,7 @@ class AiClientServiceWireMockTest {
         String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
         stubFor(post(urlPathEqualTo("/openrouter.ai/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key", "mock-model", 0.0));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -252,7 +77,7 @@ class AiClientServiceWireMockTest {
     void otherProvidersGetNoAttributionHeaders(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -270,19 +95,12 @@ class AiClientServiceWireMockTest {
     void disabledToolsAreNotOfferedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        AppProperties props = new AppProperties();
-        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
-        props.getAi().setTestTimeoutSeconds(5);
-        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
-        props.getAi().setApiKey("dummy-key");
-        props.getAi().setModel("mock-model");
-        props.setAllowedBasePath(tempDir.toString());
+        AppProperties props = props(wm, tempDir);
         // Shell off, web search off (empty SearXNG URL).
         props.setShellEnabled(false);
         props.getSearch().setBaseUrl("");
 
-        LlmHarness service = new LlmHarness(props, new WebSearchTools(props),
-            new WebFetchTools(props), new SystemTools(), new FileTools(props), new ShellTools(props));
+        LlmHarness service = harness(props);
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -300,7 +118,7 @@ class AiClientServiceWireMockTest {
     void enabledShellToolIsOfferedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -323,7 +141,7 @@ class AiClientServiceWireMockTest {
             """)));
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.chat("hello");
@@ -345,7 +163,7 @@ class AiClientServiceWireMockTest {
             """)));
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.chat("hello");
@@ -358,7 +176,7 @@ class AiClientServiceWireMockTest {
     void chatSendsThePreviousTurnsOfTheConversation(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         List<ChatHistoryService.ChatTurn> history = List.of(
@@ -385,19 +203,11 @@ class AiClientServiceWireMockTest {
         Path persona = tempDir.resolve("persona.md");
         Files.writeString(persona, "PERSONA-START" + "x".repeat(50) + "PERSONA-END");
 
-        AppProperties props = new AppProperties();
-        props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
-        props.getAi().setTestTimeoutSeconds(5);
-        props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
-        props.getAi().setApiKey("dummy-key");
-        props.getAi().setModel("mock-model");
-        props.setAllowedBasePath(tempDir.toString());
-        props.getSearch().setBaseUrl(wm.getHttpBaseUrl());
+        AppProperties props = props(wm, tempDir);
         props.setPersonaFile(persona.toString());
         props.setPersonaMaxChars(20);
 
-        LlmHarness service = new LlmHarness(props, new WebSearchTools(props),
-            new WebFetchTools(props), new SystemTools(), new FileTools(props), new ShellTools(props));
+        LlmHarness service = harness(props);
         service.updateSettings(request(wm, "mock-model"));
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -413,7 +223,7 @@ class AiClientServiceWireMockTest {
             .withHeader("Content-Type", "text/event-stream")
             .withBody(STREAM_THINKING_AND_ANSWER)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         List<String> thinking = new ArrayList<>();
@@ -462,7 +272,7 @@ class AiClientServiceWireMockTest {
 
                     """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         List<String> toolCalls = new ArrayList<>();
@@ -538,7 +348,7 @@ class AiClientServiceWireMockTest {
 
                 """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         List<String> events = new ArrayList<>();
@@ -611,7 +421,7 @@ class AiClientServiceWireMockTest {
 
                 """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.streamChat(List.of(), "loop forever", (type, data) -> { });
@@ -623,7 +433,8 @@ class AiClientServiceWireMockTest {
     }
 
     @Test
-    void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+    void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
             { "object": "list", "data": [ { "id": "mock-model", "object": "model",
               "pricing": { "prompt": "0.000003", "completion": "0.000015",
                            "input_cache_read": "0.0000003" } } ] }
@@ -635,7 +446,7 @@ class AiClientServiceWireMockTest {
 
             """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.chat("hello");
@@ -658,7 +469,7 @@ class AiClientServiceWireMockTest {
 
             """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.chat("hello");
@@ -676,7 +487,7 @@ class AiClientServiceWireMockTest {
 
             """)));
 
-        LlmHarness service = service(wm, tempDir);
+        LlmHarness service = harness(wm, tempDir);
         service.updateSettings(request(wm, "mock-model"));
 
         ChatAnswer answer = service.chat("hello");
