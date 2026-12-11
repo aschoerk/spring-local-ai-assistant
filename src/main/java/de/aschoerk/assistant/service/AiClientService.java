@@ -57,11 +57,10 @@ public class AiClientService {
     private final LlmSettingsService settings;
     /** Provider probing for the settings page (list models, test provider/model). */
     private final ProviderProbeService probe;
+    /** Model price list from the provider, cached. */
+    private final ModelPricingService pricing;
     private final int testTimeoutSeconds;
     private final int streamIdleTimeoutSeconds;
-
-    /** How long the model price list fetched from the provider is reused. */
-    private static final Duration PRICING_TTL = Duration.ofMinutes(10);
 
     /** Safety net: at most this many model rounds (tool calls included) per answer. */
     private static final int MAX_STREAM_STEPS = 12;
@@ -87,10 +86,6 @@ public class AiClientService {
     /** Raw provider stream kept for the browser log; longer answers are truncated. */
     private static final int RAW_RESPONSE_LIMIT = 200_000;
 
-    private volatile Map<String, ModelPricing> pricingCache;
-    private volatile String pricingCacheKey;
-    private volatile long pricingCacheAt;
-
     public AiClientService(AppProperties props,
                            WebSearchTools webSearchTools,
                            WebFetchTools webFetchTools,
@@ -107,6 +102,7 @@ public class AiClientService {
         this.streamIdleTimeoutSeconds = aiProps.getStreamIdleTimeoutSeconds();
         this.http = new ProviderHttp(aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
         this.probe = new ProviderProbeService(settings, http, testTimeoutSeconds);
+        this.pricing = new ModelPricingService(probe);
         LOG.info("OpenRouter attribution: title='{}' referer='{}'",
             aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
     }
@@ -146,48 +142,7 @@ public class AiClientService {
 
     /** Cache-aware price per token from the provider's {@code /models} list, if published. */
     public Optional<ModelPricing> pricingFor(AiSettings candidate, String modelId) {
-        if (modelId == null || modelId.isBlank()) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(loadPricing(candidate).get(modelId));
-    }
-
-    private Map<String, ModelPricing> loadPricing(AiSettings candidate) {
-        String key = ProviderEndpoint.resolve(candidate.baseUrl()).baseUrl();
-        long now = System.nanoTime();
-        Map<String, ModelPricing> cached = pricingCache;
-        if (cached != null && key.equals(pricingCacheKey)
-            && now - pricingCacheAt < PRICING_TTL.toNanos()) {
-            return cached;
-        }
-
-        Map<String, ModelPricing> prices = new LinkedHashMap<>();
-        try {
-            for (JsonNode item : probe.fetchModelEntries(candidate)) {
-                String id = item.path("id").asText("");
-                JsonNode pricing = item.path("pricing");
-                if (id.isBlank() || !pricing.isObject()) {
-                    continue;
-                }
-                BigDecimal prompt = Json.decimal(pricing.path("prompt"));
-                BigDecimal completion = Json.decimal(pricing.path("completion"));
-                if (prompt != null && completion != null) {
-                    // OpenRouter publishes cache prices per token; names differ slightly
-                    // between providers, so accept the common spellings.
-                    prices.put(id, new ModelPricing(prompt, completion,
-                        Json.firstDecimal(pricing, "input_cache_read", "cache_read", "prompt_cache_read"),
-                        Json.firstDecimal(pricing, "input_cache_write", "cache_write", "prompt_cache_write")));
-                }
-            }
-            LOG.debug("Loaded pricing for {} models from {}", prices.size(), key);
-        } catch (Exception e) {
-            LOG.debug("Could not load model pricing from {}: {}", key, e.toString());
-        }
-
-        pricingCacheKey = key;
-        pricingCacheAt = now;
-        pricingCache = prices;
-        return prices;
+        return pricing.pricingFor(candidate, modelId);
     }
 
     /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
