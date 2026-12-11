@@ -2,7 +2,6 @@ package de.aschoerk.assistant.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import de.aschoerk.assistant.config.AiProvider;
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.ChatHistoryService;
@@ -24,12 +23,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
 
-import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -62,7 +56,8 @@ public class AiClientService {
     private final ToolRegistry tools;
     /** Builds the system prompt and loads the optional persona. */
     private final SystemPromptBuilder prompts;
-    private final Path settingsFile;
+    /** Owns the active LLM connection settings. */
+    private final LlmSettingsService settings;
     private final int testTimeoutSeconds;
     private final int streamIdleTimeoutSeconds;
 
@@ -93,8 +88,6 @@ public class AiClientService {
     /** Raw provider stream kept for the browser log; longer answers are truncated. */
     private static final int RAW_RESPONSE_LIMIT = 200_000;
 
-    private volatile AiSettings settings;
-
     private volatile Map<String, ModelPricing> pricingCache;
     private volatile String pricingCacheKey;
     private volatile long pricingCacheAt;
@@ -108,90 +101,50 @@ public class AiClientService {
         this.tools = new ToolRegistry(props, webSearchTools, webFetchTools,
             systemTools, fileTools, shellTools);
         this.prompts = new SystemPromptBuilder(props, tools);
+        this.settings = new LlmSettingsService(props);
 
         AppProperties.Ai aiProps = props.getAi();
-        this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
         this.testTimeoutSeconds = aiProps.getTestTimeoutSeconds();
         this.streamIdleTimeoutSeconds = aiProps.getStreamIdleTimeoutSeconds();
         this.http = new ProviderHttp(aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
         LOG.info("OpenRouter attribution: title='{}' referer='{}'",
             aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
-
-        AiSettings initial = loadPersisted();
-        if (initial == null) {
-            initial = new AiSettings(
-                AiProvider.from(aiProps.getProvider()),
-                Texts.blankToNull(aiProps.getBaseUrl()) != null
-                    ? aiProps.getBaseUrl()
-                    : AiProvider.from(aiProps.getProvider()).defaultBaseUrl(),
-                aiProps.getApiKey(),
-                Texts.blankToNull(aiProps.getModel()) != null
-                    ? aiProps.getModel()
-                    : AiProvider.from(aiProps.getProvider()).defaultModel(),
-                aiProps.getTemperature());
-        }
-        this.settings = initial;
-        String problem = validate(initial);
-        if (problem != null) {
-            // Never fail at startup: the user can fix the connection in the settings page.
-            LOG.warn("LLM connection is incomplete: {}", problem);
-        }
     }
 
     // ------------------------------------------------------------------ settings
 
     public AiSettings current() {
-        return settings;
+        return settings.current();
     }
 
     public Map<String, Object> currentView() {
-        return settings.toView();
+        return settings.currentView();
     }
 
     public List<Map<String, Object>> providerPresets() {
-        List<Map<String, Object>> presets = new ArrayList<>();
-        for (AiProvider p : AiProvider.all()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", p.id());
-            m.put("label", p.label());
-            m.put("baseUrl", p.defaultBaseUrl());
-            m.put("requiresApiKey", p.requiresApiKey());
-            m.put("defaultModel", p.defaultModel());
-            presets.add(m);
-        }
-        return presets;
+        return settings.providerPresets();
     }
 
     /** Defines provider, base URL, API key and model and applies them immediately. */
-    public synchronized Map<String, Object> updateSettings(SettingsRequest request) {
-        AiSettings candidate = merge(settings, request);
-        requireKeyForNewHost(request, candidate);
-        String problem = validate(candidate);
-        if (problem != null) {
-            throw new IllegalArgumentException(problem);
-        }
-        this.settings = candidate;
-        persist(candidate);
-        LOG.info("LLM settings changed: provider={} baseUrl={} model={} apiKeyConfigured={}",
-            candidate.provider().id(), candidate.baseUrl(), candidate.model(), candidate.hasApiKey());
-        return candidate.toView();
+    public Map<String, Object> updateSettings(SettingsRequest request) {
+        return settings.updateSettings(request);
     }
 
     // ------------------------------------------------------------------- testing
 
     /** Lists every model id the provider offers, for the model picker. */
     public Map<String, Object> listModels(SettingsRequest request) {
-        String guard = foreignBaseUrlProblem(request);
+        String guard = settings.foreignBaseUrlProblem(request);
         if (guard != null) {
             return failure(guard, 0, null);
         }
         AiSettings candidate;
         try {
-            candidate = request == null ? settings : merge(settings, request);
+            candidate = request == null ? settings.current() : settings.merge(settings.current(), request);
         } catch (Exception e) {
             return failure(e.getMessage(), 0, null);
         }
-        String validation = validateEndpoint(candidate);
+        String validation = settings.validateEndpoint(candidate);
         if (validation != null) {
             return failure(validation, 0, candidate);
         }
@@ -217,17 +170,17 @@ public class AiClientService {
 
     /** Checks that the provider endpoint answers and that the API key is accepted. */
     public Map<String, Object> testProvider(SettingsRequest request) {
-        String guard = foreignBaseUrlProblem(request);
+        String guard = settings.foreignBaseUrlProblem(request);
         if (guard != null) {
             return failure(guard, 0, null);
         }
         AiSettings candidate;
         try {
-            candidate = request == null ? settings : merge(settings, request);
+            candidate = request == null ? settings.current() : settings.merge(settings.current(), request);
         } catch (Exception e) {
             return failure(e.getMessage(), 0, null);
         }
-        String validation = validate(candidate);
+        String validation = settings.validate(candidate);
         if (validation != null) {
             return failure(validation, 0, candidate);
         }
@@ -351,17 +304,17 @@ public class AiClientService {
 
     /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
     public Map<String, Object> testModel(SettingsRequest request) {
-        String guard = foreignBaseUrlProblem(request);
+        String guard = settings.foreignBaseUrlProblem(request);
         if (guard != null) {
             return failure(guard, 0, null);
         }
         AiSettings candidate;
         try {
-            candidate = request == null ? settings : merge(settings, request);
+            candidate = request == null ? settings.current() : settings.merge(settings.current(), request);
         } catch (Exception e) {
             return failure(e.getMessage(), 0, null);
         }
-        String validation = validate(candidate);
+        String validation = settings.validate(candidate);
         if (validation != null) {
             return failure(validation, 0, candidate);
         }
@@ -449,9 +402,9 @@ public class AiClientService {
      */
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener) {
-        AiSettings active = settings;
+        AiSettings active = settings.current();
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
-        String validation = validate(active);
+        String validation = settings.validate(active);
         if (validation != null) {
             throw new IllegalStateException(validation);
         }
@@ -1078,145 +1031,12 @@ public class AiClientService {
     }
 
     public String describeCurrent() {
-        AiSettings s = settings;
-        return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
+        return settings.describeCurrent();
     }
 
     /** Model id of the active connection, stored alongside assistant answers. */
     public String currentModel() {
-        return settings.model();
-    }
-
-    // -------------------------------------------------------------------- internals
-
-    private String validate(AiSettings s) {
-        String endpointProblem = validateEndpoint(s);
-        if (endpointProblem != null) {
-            return endpointProblem;
-        }
-        if (s.model() == null || s.model().isBlank()) {
-            return "No model configured.";
-        }
-        return null;
-    }
-
-    /** Only checks what is needed to talk to the provider (base URL + credentials). */
-    private String validateEndpoint(AiSettings s) {
-        if (s.baseUrl() == null || s.baseUrl().isBlank()) {
-            return "No base URL configured for provider '" + s.provider().id() + "'.";
-        }
-        if (s.provider().requiresApiKey() && !s.hasApiKey()) {
-            return "Provider '" + s.provider().id() + "' requires an API key.";
-        }
-        return null;
-    }
-
-    /**
-     * Test endpoints must not be usable to send the stored API key to an arbitrary host:
-     * a base URL that differs from the stored one is only accepted together with its own key.
-     */
-    private String foreignBaseUrlProblem(SettingsRequest req) {
-        if (req == null || Texts.hasText(req.apiKey()) || !Texts.hasText(settings.apiKey())) {
-            return null;
-        }
-        String effectiveBaseUrl;
-        try {
-            effectiveBaseUrl = merge(settings, req).baseUrl();
-        } catch (Exception e) {
-            return null; // merge/validation errors are reported by the caller
-        }
-        if (effectiveBaseUrl.equals(settings.baseUrl())) {
-            return null;
-        }
-        return "Changing the base URL requires entering the API key again.";
-    }
-
-    /** Never carry a stored API key over to a different host without the user re-entering it. */
-    private void requireKeyForNewHost(SettingsRequest req, AiSettings candidate) {
-        if (req == null || Texts.hasText(req.apiKey()) || !Texts.hasText(settings.apiKey())) {
-            return;
-        }
-        if (!candidate.baseUrl().equals(settings.baseUrl())) {
-            throw new IllegalArgumentException(
-                "Base URL changed — re-enter the API key for the new host.");
-        }
-    }
-
-    /**
-     * Merges a (possibly partial) request onto the current settings. Blank values mean
-     * "keep what is there", so the UI can send back the masked key untouched.
-     */
-    private AiSettings merge(AiSettings base, SettingsRequest req) {
-        AiProvider provider = AiProvider.from(Texts.firstNonBlank(req.provider(), base.provider().id()));
-
-        boolean providerChanged = provider != base.provider();
-        String baseUrl;
-        if (Texts.hasText(req.baseUrl())) {
-            baseUrl = req.baseUrl().trim();
-        } else if (providerChanged) {
-            baseUrl = provider.defaultBaseUrl();
-        } else {
-            baseUrl = base.baseUrl();
-        }
-
-        String apiKey = Texts.hasText(req.apiKey()) ? req.apiKey().trim() : base.apiKey();
-
-        String model;
-        if (Texts.hasText(req.model())) {
-            model = req.model().trim();
-        } else if (providerChanged) {
-            model = provider.defaultModel();
-        } else {
-            model = base.model();
-        }
-
-        double temperature = req.temperature() != null ? req.temperature() : base.temperature();
-        return new AiSettings(provider, baseUrl, apiKey, model, temperature);
-    }
-
-    private AiSettings loadPersisted() {
-        if (!Files.isRegularFile(settingsFile)) {
-            return null;
-        }
-        try {
-            JsonNode root = mapper.readTree(Files.readString(settingsFile));
-            AiProvider provider = AiProvider.from(root.path("provider").asText(""));
-            double temperature = root.path("temperature").asDouble(0.7);
-            AiSettings loaded = new AiSettings(
-                provider,
-                Texts.firstNonBlank(root.path("baseUrl").asText(""), provider.defaultBaseUrl()),
-                root.path("apiKey").asText(""),
-                Texts.firstNonBlank(root.path("model").asText(""), provider.defaultModel()),
-                temperature);
-            LOG.info("Loaded persisted LLM settings from {}: {}", settingsFile, describe(loaded));
-            return loaded;
-        } catch (Exception e) {
-            LOG.warn("Could not read persisted LLM settings from {}: {}", settingsFile, e.toString());
-            return null;
-        }
-    }
-
-    private void persist(AiSettings s) {
-        try {
-            Path parent = settingsFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("provider", s.provider().id());
-            data.put("baseUrl", s.baseUrl());
-            data.put("apiKey", s.apiKey());
-            data.put("model", s.model());
-            data.put("temperature", s.temperature());
-            Files.writeString(settingsFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));
-            try {
-                Files.setPosixFilePermissions(settingsFile, PosixFilePermissions.fromString("rw-------"));
-            } catch (UnsupportedOperationException ignored) {
-                // non-POSIX file system
-            }
-        } catch (IOException e) {
-            LOG.warn("Could not persist LLM settings to {}: {}", settingsFile, e.toString());
-        }
+        return settings.currentModel();
     }
 
     private Map<String, Object> failure(String message, long latencyMs, AiSettings candidate) {
@@ -1230,9 +1050,5 @@ public class AiClientService {
             result.put("model", candidate.model());
         }
         return result;
-    }
-
-    private static String describe(AiSettings s) {
-        return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
     }
 }
