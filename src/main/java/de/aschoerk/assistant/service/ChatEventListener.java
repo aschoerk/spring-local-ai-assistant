@@ -5,7 +5,7 @@ import java.util.Map;
 /**
  * Receives progress events while a streamed chat answer is produced.
  *
- * <p>Event types currently emitted by {@link AiClientService#streamChat}:</p>
+ * <p>Event types currently emitted by {@link ChatService#streamChat}:</p>
  * <ul>
  *   <li>{@code request}  – the exact request sent to the provider ({@code round}, {@code method},
  *       {@code url}, {@code headers} with the API key masked, {@code body})</li>

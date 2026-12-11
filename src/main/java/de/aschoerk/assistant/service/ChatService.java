@@ -1,0 +1,734 @@
+package de.aschoerk.assistant.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.tools.ToolInvocationContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Flux;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * The chat/tool loop: streams Responses-API rounds, executes the tools the model asks
+ * for, and accounts token usage and cost.
+ *
+ * <p>All model traffic goes through the OpenAI-compatible <em>Responses</em> API
+ * ({@code POST /v1/responses}); the older chat-completions protocol is not used.</p>
+ */
+public class ChatService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ChatService.class);
+
+    /** Safety net: at most this many model rounds (tool calls included) per answer. */
+    private static final int MAX_STREAM_STEPS = 12;
+
+    /**
+     * At most this many page fetches per answer. Each fetch can add tens of KB of text to
+     * the context, so a per-turn budget is cheaper than any token optimisation.
+     */
+    private static final int MAX_FETCHES_PER_TURN = 3;
+
+    /** Tool output shown in the UI; the model always receives the full result. */
+    private static final int TOOL_PREVIEW_CHARS = 4000;
+
+    /**
+     * Tool outputs from earlier rounds are cut down to this many characters (half from
+     * the start, half from the end) so they do not crowd out the current round's results.
+     */
+    private static final int TOOL_OUTPUT_KEEP_CHARS = 8000;
+
+    /** Marks an output that was already elided, so it is not truncated twice. */
+    private static final String TRUNCATION_MARKER = "[... truncated, ";
+
+    /** Raw provider stream kept for the browser log; longer answers are truncated. */
+    private static final int RAW_RESPONSE_LIMIT = 200_000;
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final LlmSettingsService settings;
+    private final ModelPricingService pricing;
+    private final ToolRegistry tools;
+    private final SystemPromptBuilder prompts;
+    private final ProviderHttp http;
+    private final int streamIdleTimeoutSeconds;
+
+    public ChatService(LlmSettingsService settings,
+                       ModelPricingService pricing,
+                       ToolRegistry tools,
+                       SystemPromptBuilder prompts,
+                       ProviderHttp http,
+                       int streamIdleTimeoutSeconds) {
+        this.settings = settings;
+        this.pricing = pricing;
+        this.tools = tools;
+        this.prompts = prompts;
+        this.http = http;
+        this.streamIdleTimeoutSeconds = streamIdleTimeoutSeconds;
+    }
+
+    public ChatAnswer chat(String message) {
+        return chat(List.of(), message);
+    }
+
+    /**
+     * Blocking variant of {@link #streamChat} for API clients that do not consume events.
+     * It uses the same single implementation so that token usage, prompt-cache discounts
+     * and tool rounds are accounted identically on both endpoints.
+     */
+    public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message) {
+        return streamChat(history, message, ChatEventListener.NOOP);
+    }
+
+    /**
+     * Streams an answer while executing the tools the model asks for. The method blocks
+     * until the answer is complete and reports progress through {@code listener}:
+     * reasoning text ({@code thinking}), answer text ({@code delta}) and tool activity
+     * ({@code tool-call} / {@code tool-result}).
+     *
+     * <p>Tool execution is driven here rather than by a framework client: the Responses
+     * stream reports function calls as its own items, and each one has to be answered
+     * with a matching {@code function_call_output} before the next round.</p>
+     */
+    public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                                 ChatEventListener listener) {
+        AiSettings active = settings.current();
+        ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
+        String validation = settings.validate(active);
+        if (validation != null) {
+            throw new IllegalStateException(validation);
+        }
+        ChatEventListener events = listener == null ? ChatEventListener.NOOP : listener;
+
+        // Read the persona once per answer: the prompt is rebuilt on every stream round, so
+        // a mid-answer edit of the file must not change the instructions between rounds.
+        String persona = prompts.loadPersona();
+
+        // The system prompt travels in "instructions"; "input" holds the conversation.
+        List<Map<String, Object>> input = new ArrayList<>();
+        if (history != null) {
+            for (ChatHistoryService.ChatTurn turn : history) {
+                if (turn.content() == null || turn.content().isBlank()) {
+                    continue;
+                }
+                input.add(Map.of("role", turn.isUser() ? "user" : "assistant",
+                    "content", turn.content()));
+            }
+        }
+        input.add(Map.of("role", "user", "content", message));
+
+        List<Map<String, Object>> tools = this.tools.schemas();
+        StringBuilder answer = new StringBuilder();
+        UsageTotals totals = new UsageTotals();
+        boolean toolLimitReached = true;
+        int[] fetchCalls = {0};
+
+        for (int step = 0; step < MAX_STREAM_STEPS; step++) {
+            // Everything in "input" at this point comes from earlier rounds; the current
+            // round's tool results are only appended after the request. Shrink the old
+            // outputs so the model can still act on what it just fetched.
+            int elided = elidePreviousToolOutputs(input);
+            if (elided > 0) {
+                LOG.info("Round {}: elided {} char(s) from earlier tool outputs", step + 1, elided);
+            }
+            StreamRound round = new StreamRound();
+            long roundStart = System.nanoTime();
+            postStreamingRound(endpoint, active, input, tools, round, events, step, persona);
+            LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
+                    + "{} tool call(s) ({} ms)",
+                step + 1, round.chunks, round.finishReason, round.text.length(),
+                round.toolCalls.size(), Texts.elapsedMillis(roundStart));
+
+            totals.add(round);
+            answer.append(round.text);
+
+            if (round.toolCalls.isEmpty()) {
+                toolLimitReached = false;
+                break;
+            }
+            if (!round.text.isEmpty()) {
+                // Keep the intermediate text in the conversation replayed to the model.
+                input.add(assistantTextItem(round.text.toString()));
+            }
+            for (ToolCallDraft call : round.toolCalls.values()) {
+                // A function call and its output belong together, in that order.
+                input.add(functionCallItem(call));
+                executeToolCall(call, input, events, fetchCalls);
+            }
+        }
+
+        if (toolLimitReached) {
+            // The model kept asking for tools until the round limit. Withhold the tools
+            // and ask once more so it has to summarize what it found instead of failing.
+            LOG.info("Tool round limit ({}) reached, asking for a final answer without tools",
+                MAX_STREAM_STEPS);
+            input.add(Map.of("role", "user", "content",
+                "Stop using tools. Summarize what you found and answer the question now."));
+            StreamRound finalRound = new StreamRound();
+            postStreamingRound(endpoint, active, input, List.of(), finalRound, events, MAX_STREAM_STEPS,
+                persona);
+            totals.add(finalRound);
+            answer.append(finalRound.text);
+        }
+
+        if (answer.isEmpty()) {
+            // Reasoning models can spend the whole output budget on their chain of thought.
+            // An empty bubble would look like a hang, so say what happened instead.
+            throw new IllegalStateException(toolLimitReached
+                ? "The model kept calling tools for " + MAX_STREAM_STEPS + " rounds and never "
+                    + "produced an answer, even after being asked to summarize. Try a more "
+                    + "specific request or a different model."
+                : "The model finished without any answer text (reasoning only). It probably "
+                    + "hit its output token limit — try a shorter request or a different model.");
+        }
+
+        CostEstimate cost = estimateCost(active, totals);
+        return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
+            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats());
+    }
+
+    /**
+     * Price of the whole answer. OpenRouter returns the real charge when asked to
+     * ({@code usage.include}); otherwise the price list is applied, with cache hits
+     * billed at the discounted cache price.
+     */
+    private CostEstimate estimateCost(AiSettings active, UsageTotals totals) {
+        if (totals.providerCostComplete()) {
+            return new CostEstimate(totals.providerCost.setScale(8, java.math.RoundingMode.HALF_UP),
+                ChatAnswer.COST_PROVIDER);
+        }
+        if (!totals.known()) {
+            return new CostEstimate(null, null);
+        }
+        BigDecimal estimated = pricing.pricingFor(active, active.model())
+            .map(p -> p.estimate(totals.prompt, totals.completion, totals.cacheRead, totals.cacheWrite))
+            .orElse(null);
+        return new CostEstimate(estimated, estimated == null ? null : ChatAnswer.COST_ESTIMATED);
+    }
+
+    private record CostEstimate(BigDecimal amount, String source) {
+    }
+
+    /** Sends one {@code stream: true} Responses request and forwards its events to the listener. */
+    @SuppressWarnings("null")
+    private void postStreamingRound(ProviderEndpoint endpoint, AiSettings active,
+                                    List<Map<String, Object>> input,
+                                    List<Map<String, Object>> tools,
+                                    StreamRound round, ChatEventListener listener, int step,
+                                    String persona) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", active.model());
+        body.put("instructions", prompts.build(persona));
+        body.put("input", input);
+        body.put("stream", true);
+        // Nothing is kept provider-side: every round carries the whole conversation, so no
+        // previous_response_id is needed and no conversation data lingers at the provider.
+        body.put("store", false);
+        body.put("temperature", active.temperature());
+        // OpenRouter additionally reports the actual charge (including cache discounts).
+        // The flag is OpenRouter-specific, so only send it there.
+        if (http.isOpenRouter(endpoint.baseUrl())) {
+            body.put("usage", Map.of("include", true));
+        }
+        if (!tools.isEmpty()) {
+            body.put("tools", tools);
+            body.put("tool_choice", "auto");
+        }
+
+        // The exact request is reported to the UI so the browser-side communication log
+        // can show what was really sent (URL, headers, system prompt, history, tools).
+        Map<String, Object> requestEvent = new LinkedHashMap<>();
+        requestEvent.put("round", step + 1);
+        requestEvent.put("method", "POST");
+        requestEvent.put("url", endpoint.baseUrl() + endpoint.responsesPath());
+        requestEvent.put("headers", http.redactedHeaders(active, endpoint.baseUrl()));
+        requestEvent.put("body", body);
+        listener.onEvent("request", requestEvent);
+
+        WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()));
+        if (active.hasApiKey()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + active.apiKey());
+        }
+        http.attributeApp(builder, endpoint.baseUrl());
+
+        // The raw SSE payload of this round, reported to the log so the provider's actual
+        // answer can be inspected (not just the text this client assembled from it).
+        StringBuilder raw = new StringBuilder();
+
+        try {
+            // exchangeToFlux keeps the response status and headers, which are reported to
+            // the log as well; bodyToFlux would drop them.
+            builder.build().post()
+                .uri(endpoint.responsesPath())
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .bodyValue(body)
+                .exchangeToFlux(response -> {
+                    if (response.statusCode().isError()) {
+                        return response.bodyToMono(String.class)
+                            .defaultIfEmpty("")
+                            .flatMapMany(text -> Flux.error(new IllegalStateException(
+                                "Provider answered HTTP " + response.statusCode().value()
+                                    + ": " + Texts.abbreviate(text))));
+                    }
+                    if (!round.responseReported) {
+                        round.responseReported = true;
+                        Map<String, Object> responseEvent = new LinkedHashMap<>();
+                        responseEvent.put("round", step + 1);
+                        responseEvent.put("status", response.statusCode().value());
+                        responseEvent.put("headers", ProviderHttp.responseHeaders(response.headers().asHttpHeaders()));
+                        listener.onEvent("response-meta", responseEvent);
+                    }
+                    return response.bodyToFlux(String.class);
+                })
+                // Idle timeout, not a total one: it restarts with every chunk. Without it a
+                // provider that stops sending makes the chat spin forever with no feedback.
+                .timeout(Duration.ofSeconds(streamIdleTimeoutSeconds))
+                .toIterable()
+                .forEach(chunk -> {
+                    if (raw.length() < RAW_RESPONSE_LIMIT) {
+                        raw.append(chunk).append('\n');
+                    }
+                    consumeStreamChunk(chunk, round, listener);
+                });
+        } catch (RuntimeException e) {
+            reportRawResponse(step, raw, listener);
+            if (Texts.hasCause(e, TimeoutException.class)) {
+                throw new IllegalStateException("The provider at " + active.baseUrl()
+                    + " sent no data for " + streamIdleTimeoutSeconds + " s, so the request was "
+                    + "aborted. Reasoning models may stay silent for a long time before the "
+                    + "first token — increase AI_STREAM_IDLE_TIMEOUT_SECONDS if that is expected.", e);
+            }
+            throw new IllegalStateException(
+                "Streaming request to " + active.baseUrl() + " failed: " + Texts.rootMessage(e), e);
+        }
+
+        reportRawResponse(step, raw, listener);
+
+        if (!round.receivedAny) {
+            throw new IllegalStateException("Provider at " + active.baseUrl()
+                + " sent no streaming data — does it support the Responses API with \"stream\": true?");
+        }
+    }
+
+    /** Reports the raw SSE text of one round to the log (truncated for very long answers). */
+    private static void reportRawResponse(int step, StringBuilder raw, ChatEventListener listener) {
+        if (raw.isEmpty()) {
+            return;
+        }
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("round", step + 1);
+        event.put("text", raw.toString());
+        event.put("truncated", raw.length() >= RAW_RESPONSE_LIMIT);
+        listener.onEvent("response-raw", event);
+    }
+
+    /**
+     * Parses one Server-Sent-Event payload of the provider's Responses stream. The event
+     * name is not needed: every Responses event repeats it in its {@code type} field.
+     */
+    private void consumeStreamChunk(String payload, StreamRound round, ChatEventListener listener) {
+        if (payload == null) {
+            return;
+        }
+        round.chunks++;
+        String data = payload.strip();
+        if (data.isEmpty() || "[DONE]".equals(data)) {
+            return;
+        }
+
+        JsonNode node;
+        try {
+            node = mapper.readTree(data);
+        } catch (Exception e) {
+            LOG.debug("Ignoring non-JSON stream chunk: {}", Texts.abbreviate(data));
+            return;
+        }
+        round.receivedAny = true;
+
+        String type = node.path("type").asText("");
+        switch (type) {
+            case "error" -> throw new IllegalStateException(
+                "Model error: " + Json.errorText(node.path("error")));
+            case "response.failed" -> throw new IllegalStateException(
+                "Model error: " + Json.errorText(node.path("response").path("error")));
+            // Reasoning models stream their chain of thought separately from the answer.
+            case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
+                String reasoning = node.path("delta").asText("");
+                if (!reasoning.isEmpty()) {
+                    listener.onEvent("thinking", Map.of("text", reasoning));
+                }
+            }
+            case "response.output_text.delta" -> {
+                String text = node.path("delta").asText("");
+                if (!text.isEmpty()) {
+                    round.text.append(text);
+                    listener.onEvent("delta", Map.of("text", text));
+                }
+            }
+            case "response.output_item.added" -> trackFunctionCall(
+                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), false, round);
+            case "response.function_call_arguments.delta" -> draftFor(
+                    node.path("output_index").asInt(round.toolCalls.size()), round)
+                .arguments.append(node.path("delta").asText(""));
+            case "response.function_call_arguments.done" -> draftFor(
+                    node.path("output_index").asInt(round.toolCalls.size()), round)
+                .setArguments(node.path("arguments").asText(""));
+            case "response.output_item.done" -> trackFunctionCall(
+                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), true, round);
+            case "response.completed", "response.incomplete" ->
+                consumeFinalResponse(node.path("response"), round, listener);
+            default -> {
+                // response.created, response.in_progress, response.content_part.added and
+                // unknown events carry nothing this client needs.
+            }
+        }
+
+        JsonNode usage = node.path("usage");
+        if (!usage.isObject()) {
+            usage = node.path("response").path("usage");
+        }
+        consumeUsage(usage, round);
+    }
+
+    /**
+     * Consumes token usage of one round. The Responses API reports
+     * {@code input_tokens}/{@code output_tokens} with an
+     * {@code input_tokens_details.cached_tokens} breakdown; the older
+     * chat-completions spellings are still accepted for compatible servers.
+     */
+    private void consumeUsage(JsonNode usage, StreamRound round) {
+        if (!usage.isObject()) {
+            return;
+        }
+        Integer prompt = Json.intOrNull(usage.path("input_tokens"));
+        if (prompt == null) {
+            prompt = Json.intOrNull(usage.path("prompt_tokens"));
+        }
+        if (prompt != null) {
+            round.promptTokens = prompt;
+        }
+        Integer completion = Json.intOrNull(usage.path("output_tokens"));
+        if (completion == null) {
+            completion = Json.intOrNull(usage.path("completion_tokens"));
+        }
+        if (completion != null) {
+            round.completionTokens = completion;
+        }
+        Integer cacheRead = Json.intOrNull(usage.path("input_tokens_details").path("cached_tokens"));
+        if (cacheRead == null) {
+            cacheRead = Json.cacheReadTokens(usage);
+        }
+        if (cacheRead != null) {
+            round.cacheReadTokens = cacheRead;
+        }
+        Integer cacheWrite = Json.intOrNull(usage.path("input_tokens_details").path("cache_write_tokens"));
+        if (cacheWrite == null) {
+            cacheWrite = Json.cacheWriteTokens(usage);
+        }
+        if (cacheWrite != null) {
+            round.cacheWriteTokens = cacheWrite;
+        }
+        // OpenRouter: the exact charge for this call, cache discounts included.
+        BigDecimal reported = Json.decimal(usage.path("cost"));
+        if (reported != null) {
+            round.providerCost = reported;
+        }
+    }
+
+    /**
+     * Fallback for providers that only send the final {@code response} object instead of
+     * per-token events: pulls text and function calls out of its {@code output[]} array.
+     */
+    private void consumeFinalResponse(JsonNode response, StreamRound round, ChatEventListener listener) {
+        if (!response.isObject()) {
+            return;
+        }
+        String status = response.path("status").asText("");
+        if (!status.isEmpty()) {
+            round.finishReason = status;
+        }
+        if (!response.path("output").isArray()) {
+            return;
+        }
+        StringBuilder fallbackText = new StringBuilder();
+        int index = 0;
+        for (JsonNode item : response.path("output")) {
+            String itemType = item.path("type").asText("");
+            if ("function_call".equals(itemType)) {
+                trackFunctionCall(index, item, true, round);
+            } else if ("message".equals(itemType)) {
+                for (JsonNode part : item.path("content")) {
+                    String piece = part.path("text").asText("");
+                    if (!piece.isEmpty()) {
+                        fallbackText.append(piece);
+                    }
+                }
+            }
+            index++;
+        }
+        // Only when the deltas never arrived, otherwise the text would be doubled.
+        if (round.text.isEmpty() && fallbackText.length() > 0) {
+            String text = fallbackText.toString();
+            round.text.append(text);
+            listener.onEvent("delta", Map.of("text", text));
+        }
+    }
+
+    /** Records a {@code function_call} output item the provider announced (or finished). */
+    private static void trackFunctionCall(int index, JsonNode item, boolean complete, StreamRound round) {
+        if (!"function_call".equals(item.path("type").asText(""))) {
+            return;
+        }
+        // "call_id" is what a function_call_output has to reference; "id" is the fallback.
+        String callId = Texts.firstNonBlank(item.path("call_id").asText(""), item.path("id").asText(""));
+        // A final response repeats the calls that already streamed as events, so look
+        // them up by id instead of creating a second draft for the same call.
+        ToolCallDraft draft = callId.isEmpty() ? null : findByCallId(callId, round);
+        if (draft == null) {
+            draft = draftFor(index, round);
+        }
+        if (!callId.isEmpty()) {
+            draft.id = callId;
+        }
+        String name = item.path("name").asText("");
+        if (!name.isEmpty()) {
+            draft.name = name;
+        }
+        if (complete) {
+            draft.setArguments(item.path("arguments").asText(""));
+        }
+    }
+
+    private static ToolCallDraft findByCallId(String callId, StreamRound round) {
+        for (ToolCallDraft draft : round.toolCalls.values()) {
+            if (callId.equals(draft.id)) {
+                return draft;
+            }
+        }
+        return null;
+    }
+
+    private static ToolCallDraft draftFor(int index, StreamRound round) {
+        return round.toolCalls.computeIfAbsent(index, key -> new ToolCallDraft());
+    }
+
+    /** An assistant message item, used to keep intermediate text in the conversation. */
+    private static Map<String, Object> assistantTextItem(String text) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("type", "message");
+        message.put("role", "assistant");
+        message.put("content", List.of(Map.of("type", "output_text", "text", text)));
+        return message;
+    }
+
+    /** Echoes one tool call back to the model as a {@code function_call} input item. */
+    private static Map<String, Object> functionCallItem(ToolCallDraft draft) {
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("type", "function_call");
+        call.put("call_id", draft.resolvedId());
+        call.put("name", draft.name);
+        call.put("arguments", draft.arguments.isEmpty() ? "{}" : draft.arguments.toString());
+        return call;
+    }
+
+    /**
+     * Truncates {@code function_call_output} items to {@link #TOOL_OUTPUT_KEEP_CHARS},
+     * keeping the first and last half and noting how much was dropped in between.
+     * Already truncated outputs are left alone.
+     *
+     * @return the number of characters removed
+     */
+    private static int elidePreviousToolOutputs(List<Map<String, Object>> input) {
+        int elided = 0;
+        for (int i = 0; i < input.size(); i++) {
+            Map<String, Object> item = input.get(i);
+            if (!"function_call_output".equals(item.get("type"))) {
+                continue;
+            }
+            if (!(item.get("output") instanceof String content)
+                    || content.length() <= TOOL_OUTPUT_KEEP_CHARS
+                    || content.contains(TRUNCATION_MARKER)) {
+                continue;
+            }
+            int head = TOOL_OUTPUT_KEEP_CHARS / 2;
+            int tail = TOOL_OUTPUT_KEEP_CHARS - head;
+            int omitted = content.length() - head - tail;
+            String truncated = content.substring(0, head)
+                + "\n" + TRUNCATION_MARKER + omitted
+                + " chars omitted — re-read with offset if needed]"
+                + content.substring(content.length() - tail);
+            Map<String, Object> copy = new LinkedHashMap<>(item);
+            copy.put("output", truncated);
+            input.set(i, copy);
+            elided += omitted;
+        }
+        return elided;
+    }
+
+    /** Runs one tool, reports it to the UI and appends its result to the conversation. */
+    private void executeToolCall(ToolCallDraft draft, List<Map<String, Object>> input,
+                                 ChatEventListener listener, int[] fetchCalls) {
+        String id = draft.resolvedId();
+        String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
+
+        Map<String, Object> callEvent = new LinkedHashMap<>();
+        callEvent.put("id", id);
+        callEvent.put("name", draft.name);
+        callEvent.put("arguments", Texts.abbreviate(arguments, 2000));
+        listener.onEvent("tool-call", callEvent);
+
+        long startNanos = System.nanoTime();
+        boolean ok = true;
+        String result;
+        if ("fetchUrl".equals(draft.name) && fetchCalls[0] >= MAX_FETCHES_PER_TURN) {
+            ok = false;
+            result = "Fetch budget for this answer is used up (" + MAX_FETCHES_PER_TURN
+                + " pages). Answer with what you already have, or ask the user for a specific URL.";
+        } else {
+            if ("fetchUrl".equals(draft.name)) {
+                fetchCalls[0]++;
+            }
+            try {
+                // Tools that need to talk to the UI (the shell approval question) read the
+                // listener from here; Spring AI cannot pass it as a tool argument.
+                result = ToolInvocationContext.withListener(listener,
+                    () -> tools.execute(draft.name, arguments));
+            } catch (RuntimeException | Error e) {
+                ok = false;
+                result = "Tool '" + draft.name + "' failed: " + Texts.rootMessage(e);
+            }
+        }
+        String content = result == null ? "" : result;
+
+        Map<String, Object> resultEvent = new LinkedHashMap<>();
+        resultEvent.put("id", id);
+        resultEvent.put("name", draft.name);
+        resultEvent.put("ok", ok);
+        resultEvent.put("durationMs", Texts.elapsedMillis(startNanos));
+        resultEvent.put("chars", content.length());
+        resultEvent.put("result", Texts.abbreviate(content, TOOL_PREVIEW_CHARS));
+        resultEvent.put("truncated", content.length() > TOOL_PREVIEW_CHARS);
+        listener.onEvent("tool-result", resultEvent);
+
+        // The Responses API answers a function call with a function_call_output item.
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("type", "function_call_output");
+        output.put("call_id", id);
+        output.put("output", content);
+        input.add(output);
+    }
+
+    /** Token usage summed over all model rounds of one answer. */
+    private static final class UsageTotals {
+        Integer prompt;
+        Integer completion;
+        Integer cacheRead;
+        Integer cacheWrite;
+        BigDecimal providerCost;
+        int rounds;
+        int roundsWithProviderCost;
+        final java.util.List<Integer> roundPrompts = new java.util.ArrayList<>();
+
+        void add(StreamRound round) {
+            rounds++;
+            if (round.promptTokens != null) {
+                roundPrompts.add(round.promptTokens);
+            }
+            prompt = plus(prompt, round.promptTokens);
+            completion = plus(completion, round.completionTokens);
+            cacheRead = plus(cacheRead, round.cacheReadTokens);
+            cacheWrite = plus(cacheWrite, round.cacheWriteTokens);
+            if (round.providerCost != null) {
+                providerCost = providerCost == null ? round.providerCost : providerCost.add(round.providerCost);
+                roundsWithProviderCost++;
+            }
+        }
+
+        /** Only trustworthy when every round reported its charge. */
+        boolean providerCostComplete() {
+            return rounds > 0 && roundsWithProviderCost == rounds;
+        }
+
+        ChatAnswer.RoundStats roundStats() {
+            if (roundPrompts.isEmpty()) {
+                return new ChatAnswer.RoundStats(rounds, null, null, null, null);
+            }
+            java.util.List<Integer> sorted = new java.util.ArrayList<>(roundPrompts);
+            java.util.Collections.sort(sorted);
+            int n = sorted.size();
+            int median = (n % 2 == 1)
+                ? sorted.get(n / 2)
+                : (int) Math.round((sorted.get(n / 2 - 1) + sorted.get(n / 2)) / 2.0);
+            int sum = 0;
+            for (int v : sorted) {
+                sum += v;
+            }
+            int avg = (int) Math.round((double) sum / n);
+            int last = roundPrompts.get(roundPrompts.size() - 1);
+            int max = sorted.get(n - 1);
+            return new ChatAnswer.RoundStats(rounds, last, avg, median, max);
+        }
+        boolean known() {
+            return prompt != null || completion != null;
+        }
+
+        private static Integer plus(Integer total, Integer value) {
+            if (value == null) {
+                return total;
+            }
+            return total == null ? value : total + value;
+        }
+    }
+
+    /** Accumulates everything one streamed model round produced. */
+    private static final class StreamRound {
+        final StringBuilder text = new StringBuilder();
+        final Map<Integer, ToolCallDraft> toolCalls = new LinkedHashMap<>();
+        Integer promptTokens;
+        Integer completionTokens;
+        Integer cacheReadTokens;
+        Integer cacheWriteTokens;
+        /** Exact charge reported by the provider for this round, if it reports one. */
+        BigDecimal providerCost;
+        boolean receivedAny;
+        /** Number of SSE payloads received; used to tell "silent" from "empty". */
+        int chunks;
+        /** {@code completed}, {@code incomplete}, {@code failed}, ... of the final response. */
+        String finishReason = "";
+        /** Whether the HTTP status/headers of this round were already reported. */
+        boolean responseReported;
+    }
+
+    /** A tool call whose name/arguments may arrive split over several chunks. */
+    private static final class ToolCallDraft {
+        String id = "";
+        String name = "";
+        final StringBuilder arguments = new StringBuilder();
+
+        /** Replaces the accumulated fragments with the complete argument string. */
+        void setArguments(String complete) {
+            arguments.setLength(0);
+            arguments.append(complete);
+        }
+
+        String resolvedId() {
+            if (id.isBlank()) {
+                id = "call_" + UUID.randomUUID();
+            }
+            return id;
+        }
+    }
+}

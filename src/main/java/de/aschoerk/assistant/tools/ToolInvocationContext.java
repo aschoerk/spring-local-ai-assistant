@@ -7,7 +7,7 @@ import de.aschoerk.assistant.service.ChatEventListener;
  * being executed.
  *
  * <p>Spring AI invokes tool methods with their declared parameters only, so the listener
- * cannot be passed as an argument. The tool loop in {@code AiClientService} sets it for
+ * cannot be passed as an argument. The tool loop in {@code ChatService} sets it for
  * the duration of one tool call on the same thread; tools that need to talk to the UI
  * (the shell approval question) read it from here.</p>
  */
