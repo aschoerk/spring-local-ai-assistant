@@ -7,7 +7,6 @@ import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.FileTools;
-import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
 import de.aschoerk.assistant.tools.ToolInvocationContext;
@@ -16,12 +15,9 @@ import de.aschoerk.assistant.tools.WebSearchTools;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
-import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -84,7 +80,8 @@ public class AiClientService {
     private final ProviderHttp http;
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final @NonNull ToolCallback[] toolCallbacks;
+    /** The tools offered to the model. */
+    private final ToolRegistry tools;
     /** Live tool settings; read on every request so a settings change applies immediately. */
     private final AppProperties props;
     private final Path settingsFile;
@@ -130,14 +127,8 @@ public class AiClientService {
                            SystemTools systemTools,
                            FileTools fileTools,
                            ShellTools shellTools) {
-        ToolCallback[] found = MethodToolCallbackProvider.builder()
-            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, shellTools)
-            .build()
-            .getToolCallbacks();
-        this.toolCallbacks = new ToolCallback[found.length];
-        for (int i = 0; i < found.length; i++) {
-            this.toolCallbacks[i] = new LoggingToolCallback(found[i]);
-        }
+        this.tools = new ToolRegistry(props, webSearchTools, webFetchTools,
+            systemTools, fileTools, shellTools);
         this.props = props;
 
         AppProperties.Ai aiProps = props.getAi();
@@ -505,7 +496,7 @@ public class AiClientService {
         }
         input.add(Map.of("role", "user", "content", message));
 
-        List<Map<String, Object>> tools = toolSchemas();
+        List<Map<String, Object>> tools = this.tools.schemas();
         StringBuilder answer = new StringBuilder();
         UsageTotals totals = new UsageTotals();
         boolean toolLimitReached = true;
@@ -981,7 +972,7 @@ public class AiClientService {
                 // Tools that need to talk to the UI (the shell approval question) read the
                 // listener from here; Spring AI cannot pass it as a tool argument.
                 result = ToolInvocationContext.withListener(listener,
-                    () -> executeTool(draft.name, arguments));
+                    () -> tools.execute(draft.name, arguments));
             } catch (RuntimeException | Error e) {
                 ok = false;
                 result = "Tool '" + draft.name + "' failed: " + Texts.rootMessage(e);
@@ -1007,55 +998,6 @@ public class AiClientService {
         input.add(output);
     }
 
-    @SuppressWarnings("null")
-    private String executeTool(String name, String arguments) {
-        for (ToolCallback callback : toolCallbacks) {
-            if (callback.getToolDefinition().name().equals(name)) {
-                return callback.call(arguments);
-            }
-        }
-        List<String> known = new ArrayList<>();
-        for (ToolCallback callback : toolCallbacks) {
-            known.add(callback.getToolDefinition().name());
-        }
-        return "Unknown tool '" + name + "'. Available tools: " + String.join(", ", known);
-    }
-
-    /** Tool definitions in the Responses API's flat {@code tools[]} format. */
-    private List<Map<String, Object>> toolSchemas() {
-        List<Map<String, Object>> tools = new ArrayList<>();
-        for (ToolCallback callback : toolCallbacks) {
-            var definition = callback.getToolDefinition();
-            if (!isToolEnabled(definition.name())) {
-                continue;
-            }
-            Map<String, Object> tool = new LinkedHashMap<>();
-            tool.put("type", "function");
-            tool.put("name", definition.name());
-            tool.put("description", definition.description() == null ? "" : definition.description());
-            tool.put("parameters", schemaNode(definition.inputSchema()));
-            tools.add(tool);
-        }
-        return tools;
-    }
-
-    /**
-     * Whether a tool is offered to the model at all. A disabled tool is not just refused
-     * when called — it is left out of {@code tools[]}, so the model does not see it and
-     * cannot waste a round trying to use it.
-     */
-    private boolean isToolEnabled(String name) {
-        return switch (name) {
-            case "runShellCommand" -> props.isShellEnabled();
-            case "webSearch" -> {
-                String baseUrl = props.getSearch().getBaseUrl();
-                yield baseUrl != null && !baseUrl.isBlank();
-            }
-            case "fetchUrl" -> props.getFetch().isEnabled();
-            default -> true;
-        };
-    }
-
     /**
      * The system prompt only mentions the capabilities that are actually available, so a
      * disabled shell or web search is not advertised to the model. The optional persona
@@ -1064,13 +1006,13 @@ public class AiClientService {
      */
     private String systemPrompt(String persona) {
         StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
-        if (isToolEnabled("webSearch")) {
+        if (tools.isEnabled("webSearch")) {
             prompt.append(SYSTEM_PROMPT_SEARCH);
         }
-        if (isToolEnabled("fetchUrl")) {
+        if (tools.isEnabled("fetchUrl")) {
             prompt.append(SYSTEM_PROMPT_FETCH);
         }
-        if (isToolEnabled("runShellCommand")) {
+        if (tools.isEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);
         }
         if (persona != null && !persona.isBlank()) {
@@ -1107,18 +1049,6 @@ public class AiClientService {
         } catch (IOException e) {
             LOG.debug("Could not read persona file {}, continuing without it: {}", file, e.toString());
             return null;
-        }
-    }
-
-    private Object schemaNode(String schema) {
-        if (schema == null || schema.isBlank()) {
-            return Map.of("type", "object", "properties", Map.of());
-        }
-        try {
-            return mapper.readTree(schema);
-        } catch (Exception e) {
-            LOG.debug("Tool schema is not valid JSON, falling back to an empty object: {}", Texts.abbreviate(schema));
-            return Map.of("type", "object", "properties", Map.of());
         }
     }
 
