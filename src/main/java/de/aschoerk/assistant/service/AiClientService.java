@@ -38,7 +38,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Objects;
@@ -81,14 +80,8 @@ public class AiClientService {
         "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
         "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
 
-    /**
-     * App identity for OpenRouter. The referer URL is what OpenRouter keys the app by —
-     * it creates the app entry on the first request and fixes its metadata then — and
-     * {@code X-OpenRouter-Title} is the display name. Both are configurable because a
-     * bare localhost referer ends up as an app named after the URL.
-     */
-    private final String attributionTitle;
-    private final String attributionReferer;
+    /** Provider HTTP concerns: OpenRouter attribution and the masked header view. */
+    private final ProviderHttp http;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final @NonNull ToolCallback[] toolCallbacks;
@@ -151,19 +144,19 @@ public class AiClientService {
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
         this.testTimeoutSeconds = aiProps.getTestTimeoutSeconds();
         this.streamIdleTimeoutSeconds = aiProps.getStreamIdleTimeoutSeconds();
-        this.attributionTitle = aiProps.getAttributionTitle();
-        this.attributionReferer = aiProps.getAttributionReferer();
-        LOG.info("OpenRouter attribution: title='{}' referer='{}'", attributionTitle, attributionReferer);
+        this.http = new ProviderHttp(aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
+        LOG.info("OpenRouter attribution: title='{}' referer='{}'",
+            aiProps.getAttributionTitle(), aiProps.getAttributionReferer());
 
         AiSettings initial = loadPersisted();
         if (initial == null) {
             initial = new AiSettings(
                 AiProvider.from(aiProps.getProvider()),
-                blankToNull(aiProps.getBaseUrl()) != null
+                Texts.blankToNull(aiProps.getBaseUrl()) != null
                     ? aiProps.getBaseUrl()
                     : AiProvider.from(aiProps.getProvider()).defaultBaseUrl(),
                 aiProps.getApiKey(),
-                blankToNull(aiProps.getModel()) != null
+                Texts.blankToNull(aiProps.getModel()) != null
                     ? aiProps.getModel()
                     : AiProvider.from(aiProps.getProvider()).defaultModel(),
                 aiProps.getTemperature());
@@ -241,15 +234,15 @@ public class AiClientService {
             result.put("ok", true);
             result.put("provider", candidate.provider().id());
             result.put("baseUrl", candidate.baseUrl());
-            result.put("latencyMs", elapsedMillis(start));
+            result.put("latencyMs", Texts.elapsedMillis(start));
             result.put("modelCount", models.size());
             result.put("models", models);
             return result;
         } catch (WebClientResponseException e) {
-            return failure(modelFetchHint(e), elapsedMillis(start), candidate);
+            return failure(modelFetchHint(e), Texts.elapsedMillis(start), candidate);
         } catch (Exception e) {
-            return failure("Could not list models at " + candidate.baseUrl() + ": " + rootMessage(e),
-                elapsedMillis(start), candidate);
+            return failure("Could not list models at " + candidate.baseUrl() + ": " + Texts.rootMessage(e),
+                Texts.elapsedMillis(start), candidate);
         }
     }
 
@@ -279,15 +272,15 @@ public class AiClientService {
             result.put("ok", true);
             result.put("provider", candidate.provider().id());
             result.put("baseUrl", candidate.baseUrl());
-            result.put("latencyMs", elapsedMillis(start));
+            result.put("latencyMs", Texts.elapsedMillis(start));
             result.put("modelCount", all.size());
             result.put("models", models);
             return result;
         } catch (WebClientResponseException e) {
-            return failure(modelFetchHint(e), elapsedMillis(start), candidate);
+            return failure(modelFetchHint(e), Texts.elapsedMillis(start), candidate);
         } catch (Exception e) {
-            return failure("Could not reach provider at " + candidate.baseUrl() + ": " + rootMessage(e),
-                elapsedMillis(start), candidate);
+            return failure("Could not reach provider at " + candidate.baseUrl() + ": " + Texts.rootMessage(e),
+                Texts.elapsedMillis(start), candidate);
         }
     }
 
@@ -306,7 +299,7 @@ public class AiClientService {
 
     /** Raw {@code data[]} entries of the provider's {@code /models} endpoint. */
     private List<JsonNode> fetchModelEntries(AiSettings candidate) throws Exception {
-        Endpoint endpoint = resolveEndpoint(candidate.baseUrl());
+        ProviderEndpoint endpoint = ProviderEndpoint.resolve(candidate.baseUrl());
         WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
             // /models lists can be large (OpenRouter ~1 MB)
             .exchangeStrategies(ExchangeStrategies.builder()
@@ -315,7 +308,7 @@ public class AiClientService {
         if (candidate.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
         }
-        attributeApp(builder, endpoint.baseUrl());
+        http.attributeApp(builder, endpoint.baseUrl());
         String body = builder.build().get().uri("/models")
             .retrieve()
             .bodyToMono(String.class)
@@ -342,7 +335,7 @@ public class AiClientService {
     }
 
     private Map<String, ModelPricing> loadPricing(AiSettings candidate) {
-        String key = resolveEndpoint(candidate.baseUrl()).baseUrl();
+        String key = ProviderEndpoint.resolve(candidate.baseUrl()).baseUrl();
         long now = System.nanoTime();
         Map<String, ModelPricing> cached = pricingCache;
         if (cached != null && key.equals(pricingCacheKey)
@@ -358,14 +351,14 @@ public class AiClientService {
                 if (id.isBlank() || !pricing.isObject()) {
                     continue;
                 }
-                BigDecimal prompt = decimal(pricing.path("prompt"));
-                BigDecimal completion = decimal(pricing.path("completion"));
+                BigDecimal prompt = Json.decimal(pricing.path("prompt"));
+                BigDecimal completion = Json.decimal(pricing.path("completion"));
                 if (prompt != null && completion != null) {
                     // OpenRouter publishes cache prices per token; names differ slightly
                     // between providers, so accept the common spellings.
                     prices.put(id, new ModelPricing(prompt, completion,
-                        firstDecimal(pricing, "input_cache_read", "cache_read", "prompt_cache_read"),
-                        firstDecimal(pricing, "input_cache_write", "cache_write", "prompt_cache_write")));
+                        Json.firstDecimal(pricing, "input_cache_read", "cache_read", "prompt_cache_read"),
+                        Json.firstDecimal(pricing, "input_cache_write", "cache_write", "prompt_cache_write")));
                 }
             }
             LOG.debug("Loaded pricing for {} models from {}", prices.size(), key);
@@ -379,132 +372,12 @@ public class AiClientService {
         return prices;
     }
 
-    private static BigDecimal decimal(JsonNode node) {
-        String text = node.asText("");
-        if (text.isBlank()) {
-            return null;
-        }
-        try {
-            return new BigDecimal(text.trim());
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    /** First field of {@code node} that holds a number, e.g. one of several cache-price spellings. */
-    private static BigDecimal firstDecimal(JsonNode node, String... fields) {
-        for (String field : fields) {
-            if (node.has(field)) {
-                BigDecimal value = decimal(node.path(field));
-                if (value != null) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    /** Integer value of a JSON number, {@code null} when the field is absent or not numeric. */
-    private static Integer intOrNull(JsonNode node) {
-        return node.isNumber() ? node.asInt() : null;
-    }
-
-    /**
-     * Input tokens served from the prompt cache. DeepSeek reports them as
-     * {@code prompt_cache_hit_tokens}, OpenAI and OpenRouter as
-     * {@code prompt_tokens_details.cached_tokens}.
-     */
-    private static Integer cacheReadTokens(JsonNode usage) {
-        Integer deepSeek = intOrNull(usage.path("prompt_cache_hit_tokens"));
-        if (deepSeek != null) {
-            return deepSeek;
-        }
-        return intOrNull(usage.path("prompt_tokens_details").path("cached_tokens"));
-    }
-
-    /** Input tokens written to the prompt cache; only some providers bill (and report) these. */
-    private static Integer cacheWriteTokens(JsonNode usage) {
-        Integer explicit = intOrNull(usage.path("prompt_cache_write_tokens"));
-        if (explicit != null) {
-            return explicit;
-        }
-        return intOrNull(usage.path("prompt_tokens_details").path("cache_write_tokens"));
-    }
-
-    /** OpenRouter accepts extra request fields (such as the actual usage cost) that other APIs reject. */
-    private static boolean isOpenRouter(String baseUrl) {
-        return baseUrl != null && baseUrl.toLowerCase(Locale.ROOT).contains("openrouter.ai");
-    }
-
-    /**
-     * Identifies this client to OpenRouter: {@code HTTP-Referer} creates/selects the app
-     * entry and {@code X-OpenRouter-Title} sets the name shown next to it (apps on
-     * localhost are only tracked when that exact header is sent). {@code X-Title} is
-     * still accepted by OpenRouter under its old name. Other providers reject unknown
-     * headers, so they are only sent to OpenRouter.
-     */
-    private void attributeApp(WebClient.Builder builder, String baseUrl) {
-        if (!isOpenRouter(baseUrl)) {
-            return;
-        }
-        builder.defaultHeader("HTTP-Referer", attributionReferer);
-        builder.defaultHeader("X-OpenRouter-Title", attributionTitle);
-        builder.defaultHeader("X-Title", attributionTitle);
-    }
-
-    /**
-     * The request headers as they are sent, for the browser-side communication log.
-     * Credentials are masked: the log is stored in the browser and must never contain
-     * the API key in clear text.
-     */
-    private Map<String, String> redactedHeaders(AiSettings active, String baseUrl) {
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
-        headers.put(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE);
-        if (active.hasApiKey()) {
-            headers.put(HttpHeaders.AUTHORIZATION, "Bearer " + maskSecret(active.apiKey()));
-        }
-        if (isOpenRouter(baseUrl)) {
-            headers.put("HTTP-Referer", attributionReferer);
-            headers.put("X-OpenRouter-Title", attributionTitle);
-            headers.put("X-Title", attributionTitle);
-        }
-        return headers;
-    }
-
-    /** Response headers worth keeping; hop-by-hop and cookie headers are dropped. */
-    private static Map<String, String> responseHeaders(HttpHeaders headers) {
-        Map<String, String> out = new LinkedHashMap<>();
-        for (String name : new String[] {"content-type", "x-request-id", "x-ratelimit-limit",
-            "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after", "cache-control",
-            "openrouter-processing-time", "openrouter-version", "server", "date"}) {
-            @SuppressWarnings("null")
-            String value = headers.getFirst(name);
-            if (value != null && !value.isBlank()) {
-                out.put(name, value);
-            }
-        }
-        return out;
-    }
-
-    /** "sk-or-v1-…c0ffee" — enough to identify a key, not enough to use it. */
-    private static String maskSecret(String secret) {
-        if (secret == null || secret.isBlank()) {
-            return "";
-        }
-        String trimmed = secret.strip();
-        if (trimmed.length() <= 12) {
-            return "***";
-        }
-        return trimmed.substring(0, 6) + "…" + trimmed.substring(trimmed.length() - 4);
-    }
-
     private String modelFetchHint(WebClientResponseException e) {
         String hint = e.getStatusCode().value() == 401 || e.getStatusCode().value() == 403
             ? "API key rejected — check the key for this provider."
             : "Provider answered with an error.";
         return hint + " HTTP " + e.getStatusCode().value() + ": "
-            + abbreviate(e.getResponseBodyAsString());
+            + Texts.abbreviate(e.getResponseBodyAsString());
     }
 
     /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
@@ -533,12 +406,12 @@ public class AiClientService {
             result.put("provider", candidate.provider().id());
             result.put("baseUrl", candidate.baseUrl());
             result.put("model", candidate.model());
-            result.put("latencyMs", elapsedMillis(start));
+            result.put("latencyMs", Texts.elapsedMillis(start));
             result.put("reply", reply);
             return result;
         } catch (Exception e) {
-            return failure("Model '" + candidate.model() + "' did not answer: " + rootMessage(e),
-                elapsedMillis(start), candidate);
+            return failure("Model '" + candidate.model() + "' did not answer: " + Texts.rootMessage(e),
+                Texts.elapsedMillis(start), candidate);
         }
     }
 
@@ -548,7 +421,7 @@ public class AiClientService {
      */
     @SuppressWarnings("null")
     private String requestOneShot(AiSettings candidate) throws Exception {
-        Endpoint endpoint = resolveEndpoint(candidate.baseUrl());
+        ProviderEndpoint endpoint = ProviderEndpoint.resolve(candidate.baseUrl());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", candidate.model());
         body.put("input", "Reply with exactly one word: OK");
@@ -558,7 +431,7 @@ public class AiClientService {
         if (candidate.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + candidate.apiKey());
         }
-        attributeApp(builder, endpoint.baseUrl());
+        http.attributeApp(builder, endpoint.baseUrl());
         String raw = builder.build().post()
             .uri(endpoint.responsesPath())
             .contentType(MediaType.APPLICATION_JSON)
@@ -568,49 +441,16 @@ public class AiClientService {
             .onStatus(HttpStatusCode::isError, response -> response.bodyToMono(String.class)
                 .defaultIfEmpty("")
                 .map(text -> new IllegalStateException(
-                    "Provider answered HTTP " + response.statusCode().value() + ": " + abbreviate(text))))
+                    "Provider answered HTTP " + response.statusCode().value() + ": " + Texts.abbreviate(text))))
             .bodyToMono(String.class)
             .block(Duration.ofSeconds(testTimeoutSeconds));
 
         JsonNode response = mapper.readTree(raw == null || raw.isBlank() ? "{}" : raw);
         JsonNode error = response.path("error");
         if (error.isObject() || error.isTextual()) {
-            throw new IllegalStateException("Model error: " + errorText(error));
+            throw new IllegalStateException("Model error: " + Json.errorText(error));
         }
-        return outputText(response);
-    }
-
-    /** Answer text of a Responses object: the {@code output[].content[].text} parts joined. */
-    private static String outputText(JsonNode response) {
-        // Convenience field that some OpenAI-compatible servers (and the official SDKs) add.
-        String direct = response.path("output_text").asText("");
-        if (!direct.isBlank()) {
-            return direct;
-        }
-        StringBuilder text = new StringBuilder();
-        for (JsonNode item : response.path("output")) {
-            if (!"message".equals(item.path("type").asText(""))) {
-                continue;
-            }
-            for (JsonNode part : item.path("content")) {
-                String value = part.path("text").asText("");
-                if (!value.isEmpty()) {
-                    text.append(value);
-                }
-            }
-        }
-        return text.toString();
-    }
-
-    /** Human-readable message of an {@code error} object or string. */
-    private static String errorText(JsonNode error) {
-        if (error.isTextual()) {
-            return error.asText();
-        }
-        if (error.isObject()) {
-            return firstNonBlank(error.path("message").asText(""), error.toString());
-        }
-        return String.valueOf(error);
+        return Json.outputText(response);
     }
 
     // ---------------------------------------------------------------------- chat
@@ -641,7 +481,7 @@ public class AiClientService {
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener) {
         AiSettings active = settings;
-        Endpoint endpoint = resolveEndpoint(active.baseUrl());
+        ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
         String validation = validate(active);
         if (validation != null) {
             throw new IllegalStateException(validation);
@@ -685,7 +525,7 @@ public class AiClientService {
             LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
                     + "{} tool call(s) ({} ms)",
                 step + 1, round.chunks, round.finishReason, round.text.length(),
-                round.toolCalls.size(), elapsedMillis(roundStart));
+                round.toolCalls.size(), Texts.elapsedMillis(roundStart));
 
             totals.add(round);
             answer.append(round.text);
@@ -759,7 +599,7 @@ public class AiClientService {
 
     /** Sends one {@code stream: true} Responses request and forwards its events to the listener. */
     @SuppressWarnings("null")
-    private void postStreamingRound(Endpoint endpoint, AiSettings active,
+    private void postStreamingRound(ProviderEndpoint endpoint, AiSettings active,
                                     List<Map<String, Object>> input,
                                     List<Map<String, Object>> tools,
                                     StreamRound round, ChatEventListener listener, int step,
@@ -775,7 +615,7 @@ public class AiClientService {
         body.put("temperature", active.temperature());
         // OpenRouter additionally reports the actual charge (including cache discounts).
         // The flag is OpenRouter-specific, so only send it there.
-        if (isOpenRouter(endpoint.baseUrl())) {
+        if (http.isOpenRouter(endpoint.baseUrl())) {
             body.put("usage", Map.of("include", true));
         }
         if (!tools.isEmpty()) {
@@ -789,7 +629,7 @@ public class AiClientService {
         requestEvent.put("round", step + 1);
         requestEvent.put("method", "POST");
         requestEvent.put("url", endpoint.baseUrl() + endpoint.responsesPath());
-        requestEvent.put("headers", redactedHeaders(active, endpoint.baseUrl()));
+        requestEvent.put("headers", http.redactedHeaders(active, endpoint.baseUrl()));
         requestEvent.put("body", body);
         listener.onEvent("request", requestEvent);
 
@@ -797,7 +637,7 @@ public class AiClientService {
         if (active.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + active.apiKey());
         }
-        attributeApp(builder, endpoint.baseUrl());
+        http.attributeApp(builder, endpoint.baseUrl());
 
         // The raw SSE payload of this round, reported to the log so the provider's actual
         // answer can be inspected (not just the text this client assembled from it).
@@ -817,14 +657,14 @@ public class AiClientService {
                             .defaultIfEmpty("")
                             .flatMapMany(text -> Flux.error(new IllegalStateException(
                                 "Provider answered HTTP " + response.statusCode().value()
-                                    + ": " + abbreviate(text))));
+                                    + ": " + Texts.abbreviate(text))));
                     }
                     if (!round.responseReported) {
                         round.responseReported = true;
                         Map<String, Object> responseEvent = new LinkedHashMap<>();
                         responseEvent.put("round", step + 1);
                         responseEvent.put("status", response.statusCode().value());
-                        responseEvent.put("headers", responseHeaders(response.headers().asHttpHeaders()));
+                        responseEvent.put("headers", ProviderHttp.responseHeaders(response.headers().asHttpHeaders()));
                         listener.onEvent("response-meta", responseEvent);
                     }
                     return response.bodyToFlux(String.class);
@@ -841,14 +681,14 @@ public class AiClientService {
                 });
         } catch (RuntimeException e) {
             reportRawResponse(step, raw, listener);
-            if (hasCause(e, TimeoutException.class)) {
+            if (Texts.hasCause(e, TimeoutException.class)) {
                 throw new IllegalStateException("The provider at " + active.baseUrl()
                     + " sent no data for " + streamIdleTimeoutSeconds + " s, so the request was "
                     + "aborted. Reasoning models may stay silent for a long time before the "
                     + "first token — increase AI_STREAM_IDLE_TIMEOUT_SECONDS if that is expected.", e);
             }
             throw new IllegalStateException(
-                "Streaming request to " + active.baseUrl() + " failed: " + rootMessage(e), e);
+                "Streaming request to " + active.baseUrl() + " failed: " + Texts.rootMessage(e), e);
         }
 
         reportRawResponse(step, raw, listener);
@@ -889,7 +729,7 @@ public class AiClientService {
         try {
             node = mapper.readTree(data);
         } catch (Exception e) {
-            LOG.debug("Ignoring non-JSON stream chunk: {}", abbreviate(data));
+            LOG.debug("Ignoring non-JSON stream chunk: {}", Texts.abbreviate(data));
             return;
         }
         round.receivedAny = true;
@@ -897,9 +737,9 @@ public class AiClientService {
         String type = node.path("type").asText("");
         switch (type) {
             case "error" -> throw new IllegalStateException(
-                "Model error: " + errorText(node.path("error")));
+                "Model error: " + Json.errorText(node.path("error")));
             case "response.failed" -> throw new IllegalStateException(
-                "Model error: " + errorText(node.path("response").path("error")));
+                "Model error: " + Json.errorText(node.path("response").path("error")));
             // Reasoning models stream their chain of thought separately from the answer.
             case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
                 String reasoning = node.path("delta").asText("");
@@ -949,36 +789,36 @@ public class AiClientService {
         if (!usage.isObject()) {
             return;
         }
-        Integer prompt = intOrNull(usage.path("input_tokens"));
+        Integer prompt = Json.intOrNull(usage.path("input_tokens"));
         if (prompt == null) {
-            prompt = intOrNull(usage.path("prompt_tokens"));
+            prompt = Json.intOrNull(usage.path("prompt_tokens"));
         }
         if (prompt != null) {
             round.promptTokens = prompt;
         }
-        Integer completion = intOrNull(usage.path("output_tokens"));
+        Integer completion = Json.intOrNull(usage.path("output_tokens"));
         if (completion == null) {
-            completion = intOrNull(usage.path("completion_tokens"));
+            completion = Json.intOrNull(usage.path("completion_tokens"));
         }
         if (completion != null) {
             round.completionTokens = completion;
         }
-        Integer cacheRead = intOrNull(usage.path("input_tokens_details").path("cached_tokens"));
+        Integer cacheRead = Json.intOrNull(usage.path("input_tokens_details").path("cached_tokens"));
         if (cacheRead == null) {
-            cacheRead = cacheReadTokens(usage);
+            cacheRead = Json.cacheReadTokens(usage);
         }
         if (cacheRead != null) {
             round.cacheReadTokens = cacheRead;
         }
-        Integer cacheWrite = intOrNull(usage.path("input_tokens_details").path("cache_write_tokens"));
+        Integer cacheWrite = Json.intOrNull(usage.path("input_tokens_details").path("cache_write_tokens"));
         if (cacheWrite == null) {
-            cacheWrite = cacheWriteTokens(usage);
+            cacheWrite = Json.cacheWriteTokens(usage);
         }
         if (cacheWrite != null) {
             round.cacheWriteTokens = cacheWrite;
         }
         // OpenRouter: the exact charge for this call, cache discounts included.
-        BigDecimal reported = decimal(usage.path("cost"));
+        BigDecimal reported = Json.decimal(usage.path("cost"));
         if (reported != null) {
             round.providerCost = reported;
         }
@@ -1029,7 +869,7 @@ public class AiClientService {
             return;
         }
         // "call_id" is what a function_call_output has to reference; "id" is the fallback.
-        String callId = firstNonBlank(item.path("call_id").asText(""), item.path("id").asText(""));
+        String callId = Texts.firstNonBlank(item.path("call_id").asText(""), item.path("id").asText(""));
         // A final response repeats the calls that already streamed as events, so look
         // them up by id instead of creating a second draft for the same call.
         ToolCallDraft draft = callId.isEmpty() ? null : findByCallId(callId, round);
@@ -1123,7 +963,7 @@ public class AiClientService {
         Map<String, Object> callEvent = new LinkedHashMap<>();
         callEvent.put("id", id);
         callEvent.put("name", draft.name);
-        callEvent.put("arguments", abbreviate(arguments, 2000));
+        callEvent.put("arguments", Texts.abbreviate(arguments, 2000));
         listener.onEvent("tool-call", callEvent);
 
         long startNanos = System.nanoTime();
@@ -1144,7 +984,7 @@ public class AiClientService {
                     () -> executeTool(draft.name, arguments));
             } catch (RuntimeException | Error e) {
                 ok = false;
-                result = "Tool '" + draft.name + "' failed: " + rootMessage(e);
+                result = "Tool '" + draft.name + "' failed: " + Texts.rootMessage(e);
             }
         }
         String content = result == null ? "" : result;
@@ -1153,9 +993,9 @@ public class AiClientService {
         resultEvent.put("id", id);
         resultEvent.put("name", draft.name);
         resultEvent.put("ok", ok);
-        resultEvent.put("durationMs", elapsedMillis(startNanos));
+        resultEvent.put("durationMs", Texts.elapsedMillis(startNanos));
         resultEvent.put("chars", content.length());
-        resultEvent.put("result", abbreviate(content, TOOL_PREVIEW_CHARS));
+        resultEvent.put("result", Texts.abbreviate(content, TOOL_PREVIEW_CHARS));
         resultEvent.put("truncated", content.length() > TOOL_PREVIEW_CHARS);
         listener.onEvent("tool-result", resultEvent);
 
@@ -1277,7 +1117,7 @@ public class AiClientService {
         try {
             return mapper.readTree(schema);
         } catch (Exception e) {
-            LOG.debug("Tool schema is not valid JSON, falling back to an empty object: {}", abbreviate(schema));
+            LOG.debug("Tool schema is not valid JSON, falling back to an empty object: {}", Texts.abbreviate(schema));
             return Map.of("type", "object", "properties", Map.of());
         }
     }
@@ -1418,36 +1258,11 @@ public class AiClientService {
     }
 
     /**
-     * Split the user-supplied base URL into the endpoint root and the Responses path.
-     * Accepts "https://host/v1", "https://host/v1/responses" and "https://host"; a legacy
-     * "/chat/completions" ending is accepted and mapped to "/responses".
-     */
-    private static Endpoint resolveEndpoint(String rawBaseUrl) {
-        String url = rawBaseUrl == null ? "" : rawBaseUrl.trim();
-        while (url.endsWith("/")) {
-            url = url.substring(0, url.length() - 1);
-        }
-        String lower = url.toLowerCase(Locale.ROOT);
-        for (String suffix : new String[] {"/chat/completions", "/responses"}) {
-            if (lower.endsWith(suffix)) {
-                return new Endpoint(url.substring(0, url.length() - suffix.length()), "/responses");
-            }
-        }
-        if (lower.matches(".*/v\\d+")) {
-            // already versioned, e.g. https://openrouter.ai/api/v1
-            return new Endpoint(url, "/responses");
-        }
-        return new Endpoint(url, "/v1/responses");
-    }
-
-    private record Endpoint(String baseUrl, String responsesPath) {
-    }
-    /**
      * Test endpoints must not be usable to send the stored API key to an arbitrary host:
      * a base URL that differs from the stored one is only accepted together with its own key.
      */
     private String foreignBaseUrlProblem(SettingsRequest req) {
-        if (req == null || hasText(req.apiKey()) || !hasText(settings.apiKey())) {
+        if (req == null || Texts.hasText(req.apiKey()) || !Texts.hasText(settings.apiKey())) {
             return null;
         }
         String effectiveBaseUrl;
@@ -1464,7 +1279,7 @@ public class AiClientService {
 
     /** Never carry a stored API key over to a different host without the user re-entering it. */
     private void requireKeyForNewHost(SettingsRequest req, AiSettings candidate) {
-        if (req == null || hasText(req.apiKey()) || !hasText(settings.apiKey())) {
+        if (req == null || Texts.hasText(req.apiKey()) || !Texts.hasText(settings.apiKey())) {
             return;
         }
         if (!candidate.baseUrl().equals(settings.baseUrl())) {
@@ -1478,11 +1293,11 @@ public class AiClientService {
      * "keep what is there", so the UI can send back the masked key untouched.
      */
     private AiSettings merge(AiSettings base, SettingsRequest req) {
-        AiProvider provider = AiProvider.from(firstNonBlank(req.provider(), base.provider().id()));
+        AiProvider provider = AiProvider.from(Texts.firstNonBlank(req.provider(), base.provider().id()));
 
         boolean providerChanged = provider != base.provider();
         String baseUrl;
-        if (hasText(req.baseUrl())) {
+        if (Texts.hasText(req.baseUrl())) {
             baseUrl = req.baseUrl().trim();
         } else if (providerChanged) {
             baseUrl = provider.defaultBaseUrl();
@@ -1490,10 +1305,10 @@ public class AiClientService {
             baseUrl = base.baseUrl();
         }
 
-        String apiKey = hasText(req.apiKey()) ? req.apiKey().trim() : base.apiKey();
+        String apiKey = Texts.hasText(req.apiKey()) ? req.apiKey().trim() : base.apiKey();
 
         String model;
-        if (hasText(req.model())) {
+        if (Texts.hasText(req.model())) {
             model = req.model().trim();
         } else if (providerChanged) {
             model = provider.defaultModel();
@@ -1515,9 +1330,9 @@ public class AiClientService {
             double temperature = root.path("temperature").asDouble(0.7);
             AiSettings loaded = new AiSettings(
                 provider,
-                firstNonBlank(root.path("baseUrl").asText(""), provider.defaultBaseUrl()),
+                Texts.firstNonBlank(root.path("baseUrl").asText(""), provider.defaultBaseUrl()),
                 root.path("apiKey").asText(""),
-                firstNonBlank(root.path("model").asText(""), provider.defaultModel()),
+                Texts.firstNonBlank(root.path("model").asText(""), provider.defaultModel()),
                 temperature);
             LOG.info("Loaded persisted LLM settings from {}: {}", settingsFile, describe(loaded));
             return loaded;
@@ -1565,69 +1380,5 @@ public class AiClientService {
 
     private static String describe(AiSettings s) {
         return s.provider().id() + " / " + s.model() + " @ " + s.baseUrl();
-    }
-
-    private static long elapsedMillis(long startNanos) {
-        return (System.nanoTime() - startNanos) / 1_000_000;
-    }
-
-    private static boolean hasCause(Throwable t, Class<? extends Throwable> type) {
-        for (Throwable current = t; current != null; current = current.getCause()) {
-            if (type.isInstance(current)) {
-                return true;
-            }
-            if (current.getCause() == current) {
-                break;
-            }
-        }
-        return false;
-    }
-
-    private static String rootMessage(Throwable t) {
-        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName());
-        if (t.getMessage() != null) {
-            sb.append(": ").append(abbreviate(t.getMessage()));
-        }
-        Throwable root = t;
-        while (root.getCause() != null && root.getCause() != root) {
-            root = root.getCause();
-        }
-        if (root != t) {
-            sb.append(" (cause: ").append(root.getClass().getSimpleName());
-            if (root.getMessage() != null) {
-                sb.append(": ").append(abbreviate(root.getMessage()));
-            }
-            sb.append(")");
-        }
-        return sb.toString();
-    }
-
-    private static String abbreviate(String text) {
-        return abbreviate(text, 500);
-    }
-
-    private static String abbreviate(String text, int maxChars) {
-        if (text == null) {
-            return "";
-        }
-        String single = text.replace("\r", "").replace("\n", " ");
-        return single.length() <= maxChars ? single : single.substring(0, maxChars) + "...";
-    }
-
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
-    private static String blankToNull(String value) {
-        return hasText(value) ? value : null;
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (hasText(value)) {
-                return value;
-            }
-        }
-        return "";
     }
 }
