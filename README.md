@@ -388,6 +388,13 @@ The `Justfile` wraps the common tasks (run `just` to list them):
 | `just run-as [user] [dir] [port]` | Builds the jar and starts it as `llmuser` in `$HOME/slai` (default) |
 | `just stop-as [user]` | Stops the process started by `run-as`                                   |
 | `just build` / `just test` / `just compile` | Maven build, tests, compile-only                    |
+| `just coverage` | Runs the tests with JaCoCo, enforces the minimum and opens the report |
+
+#### Code coverage
+
+JaCoCo instruments the tests and writes an HTML/XML report to `target/site/jacoco/`
+(`mvn verify`). The `verify` phase fails when overall **line coverage drops below 70%**
+(the generated ANTLR bash parser is excluded). Current baseline is ~74% lines.
 
 #### Debug port
 

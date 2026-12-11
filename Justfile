@@ -141,6 +141,13 @@ build:
 test:
     mvn -B test
 
+# Run the tests with JaCoCo coverage, enforce the minimum and open the report.
+coverage:
+    mvn -B verify
+    @echo
+    @echo "report: target/site/jacoco/index.html"
+    @command -v xdg-open >/dev/null 2>&1 && xdg-open target/site/jacoco/index.html || true
+
 # Compile the application without packaging.
 compile:
     mvn -B -q compile
