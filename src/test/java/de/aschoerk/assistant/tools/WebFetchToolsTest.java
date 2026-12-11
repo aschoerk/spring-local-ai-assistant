@@ -6,8 +6,20 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -326,5 +338,296 @@ class WebFetchToolsTest {
             settings());
 
         assertThat(out).contains("just a paragraph");
+    }
+
+    // ---------------------------------------------------------------- redirects
+
+    /**
+     * A {@link WebFetchTools} whose DNS resolution and transport are stubbed, so the
+     * redirect loop in {@link WebFetchTools#fetchUrl(String)} can be exercised without
+     * touching the network. Each requested URI is recorded and answered from a script.
+     */
+    private static final class StubFetch extends WebFetchTools {
+        /** URI -> response (or exception) to return for that hop. */
+        private final Map<String, Object> script = new LinkedHashMap<>();
+        private final List<String> requested = new ArrayList<>();
+        private final List<String> resolved = new ArrayList<>();
+        private String blockedHost;
+
+        StubFetch(AppProperties props) {
+            super(props);
+        }
+
+        StubFetch respond(String uri, int status, String location, String contentType, String body) {
+            Map<String, List<String>> headers = new LinkedHashMap<>();
+            if (location != null) {
+                headers.put("location", List.of(location));
+            }
+            if (contentType != null) {
+                headers.put("content-type", List.of(contentType));
+            }
+            script.put(uri, new FetchResponse(status, headers,
+                body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8)));
+            return this;
+        }
+
+        StubFetch fail(String uri, IOException error) {
+            script.put(uri, error);
+            return this;
+        }
+
+        StubFetch blockHost(String host) {
+            this.blockedHost = host;
+            return this;
+        }
+
+        @Override
+        Target resolve(URI uri, AppProperties.Fetch settings) {
+            resolved.add(uri.toString());
+            if (blockedHost != null && blockedHost.equals(uri.getHost())) {
+                return new Target(null, "Fetch refused: " + uri.getHost() + " is on the deny list.");
+            }
+            try {
+                return new Target(InetAddress.getByName("93.184.216.34"), null);
+            } catch (Exception e) {
+                return new Target(null, "Fetch failed: could not resolve host.");
+            }
+        }
+
+        @Override
+        FetchResponse send(URI uri, InetAddress ip, AppProperties.Fetch settings) throws IOException {
+            requested.add(uri.toString());
+            Object answer = script.get(uri.toString());
+            if (answer == null) {
+                throw new IOException("no stub for " + uri);
+            }
+            if (answer instanceof IOException error) {
+                throw error;
+            }
+            return (FetchResponse) answer;
+        }
+    }
+
+    private static StubFetch stub() {
+        return new StubFetch(new AppProperties());
+    }
+
+    @Test
+    void followsARedirectToTheFinalPage() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/old", 301, "http://example.org/new", null, null)
+            .respond("http://example.org/new", 200, null, "text/plain", "final body");
+
+        String out = fetch.fetchUrl("http://example.org/old");
+
+        assertThat(out).contains("final body");
+        assertThat(fetch.requested).containsExactly(
+            "http://example.org/old", "http://example.org/new");
+        // Every hop is validated again before it is fetched.
+        assertThat(fetch.resolved).containsExactly(
+            "http://example.org/old", "http://example.org/new");
+    }
+
+    @Test
+    void resolvesARelativeLocationAgainstTheCurrentUrl() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/a/b", 302, "/c/d", null, null)
+            .respond("http://example.org/c/d", 200, null, "text/plain", "relative ok");
+
+        String out = fetch.fetchUrl("http://example.org/a/b");
+
+        assertThat(out).contains("relative ok");
+        assertThat(fetch.requested).containsExactly(
+            "http://example.org/a/b", "http://example.org/c/d");
+    }
+
+    @Test
+    void followsUpToThreeRedirects() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/0", 302, "http://example.org/1", null, null)
+            .respond("http://example.org/1", 302, "http://example.org/2", null, null)
+            .respond("http://example.org/2", 302, "http://example.org/3", null, null)
+            .respond("http://example.org/3", 200, null, "text/plain", "made it");
+
+        assertThat(fetch.fetchUrl("http://example.org/0")).contains("made it");
+        assertThat(fetch.requested).hasSize(4);
+    }
+
+    @Test
+    void refusesMoreThanThreeRedirects() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/0", 302, "http://example.org/1", null, null)
+            .respond("http://example.org/1", 302, "http://example.org/2", null, null)
+            .respond("http://example.org/2", 302, "http://example.org/3", null, null)
+            .respond("http://example.org/3", 302, "http://example.org/4", null, null);
+
+        String out = fetch.fetchUrl("http://example.org/0");
+
+        assertThat(out).contains("too many redirects");
+        // The fourth hop is never fetched.
+        assertThat(fetch.requested).doesNotContain("http://example.org/4");
+    }
+
+    @Test
+    void reportsARedirectWithoutALocationHeader() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/old", 302, null, null, null);
+
+        assertThat(fetch.fetchUrl("http://example.org/old"))
+            .contains("HTTP 302 without a Location header");
+    }
+
+    @Test
+    void revalidatesTheRedirectTargetAndRefusesABlockedHost() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/old", 302, "http://evil.example/", null, null)
+            .blockHost("evil.example");
+
+        String out = fetch.fetchUrl("http://example.org/old");
+
+        assertThat(out).contains("deny list");
+        // The blocked target is never fetched.
+        assertThat(fetch.requested).containsExactly("http://example.org/old");
+    }
+
+    @Test
+    void reportsANonSuccessStatus() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/missing", 404, null, "text/plain", "nope");
+
+        assertThat(fetch.fetchUrl("http://example.org/missing"))
+            .contains("Fetch failed: HTTP 404");
+    }
+
+    @Test
+    void reportsATimeout() {
+        StubFetch fetch = stub()
+            .fail("http://example.org/slow", new SocketTimeoutException("read timed out"));
+
+        assertThat(fetch.fetchUrl("http://example.org/slow"))
+            .contains("timed out after");
+    }
+
+    @Test
+    void reportsATransportError() {
+        StubFetch fetch = stub()
+            .fail("http://example.org/broken", new IOException("connection reset"));
+
+        assertThat(fetch.fetchUrl("http://example.org/broken"))
+            .contains("Fetch failed")
+            .contains("connection reset");
+    }
+
+    @Test
+    void extractsTheFinalPageAfterARedirect() {
+        StubFetch fetch = stub()
+            .respond("http://example.org/old", 308, "http://example.org/new", null, null)
+            .respond("http://example.org/new", 200, null, "text/html",
+                "<html><body><main><p>redirected html</p></main></body></html>");
+
+        String out = fetch.fetchUrl("http://example.org/old");
+
+        assertThat(out).contains("redirected html");
+        // The reported URL is the final one, not the original.
+        assertThat(out).contains("http://example.org/new");
+    }
+
+    // ---------------------------------------------------------------- real transport
+
+    /**
+     * A one-shot HTTP server on loopback. It records the raw request it received and
+     * answers with a canned response, so the real {@link WebFetchTools#send} can be
+     * exercised without leaving the machine.
+     */
+    private static final class OneShotServer implements AutoCloseable {
+        private final ServerSocket server;
+        private final CompletableFuture<String> request = new CompletableFuture<>();
+        private final Thread thread;
+
+        OneShotServer(String rawResponse) throws IOException {
+            this.server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+            this.thread = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    InputStream in = socket.getInputStream();
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    int b;
+                    while ((b = in.read()) != -1) {
+                        buffer.write(b);
+                        byte[] bytes = buffer.toByteArray();
+                        int n = bytes.length;
+                        if (n >= 4 && bytes[n - 4] == '\r' && bytes[n - 3] == '\n'
+                            && bytes[n - 2] == '\r' && bytes[n - 1] == '\n') {
+                            break;
+                        }
+                    }
+                    request.complete(buffer.toString(StandardCharsets.ISO_8859_1));
+                    OutputStream out = socket.getOutputStream();
+                    out.write(rawResponse.getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (IOException ignored) {
+                    // The client may close early; the test asserts on the request instead.
+                }
+            });
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        String awaitRequest() throws Exception {
+            return request.get(5, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    @Test
+    void sendSpeaksHttp11ToTheGivenAddress() throws Exception {
+        String raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi";
+        try (OneShotServer server = new OneShotServer(raw)) {
+            WebFetchTools.FetchResponse response = tools().send(
+                URI.create("http://127.0.0.1:" + server.port() + "/a/b?x=1"),
+                InetAddress.getLoopbackAddress(), settings());
+
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8)).isEqualTo("hi");
+
+            String request = server.awaitRequest();
+            assertThat(request).startsWith("GET /a/b?x=1 HTTP/1.1\r\n");
+            assertThat(request).contains("Host: 127.0.0.1:" + server.port());
+            assertThat(request).contains("Connection: close");
+            assertThat(request).contains("User-Agent: spring-local-ai-assistant");
+        }
+    }
+
+    @Test
+    void sendUsesSlashWhenTheUrlHasNoPath() throws Exception {
+        String raw = "HTTP/1.1 204 No Content\r\n\r\n";
+        try (OneShotServer server = new OneShotServer(raw)) {
+            WebFetchTools.FetchResponse response = tools().send(
+                URI.create("http://127.0.0.1:" + server.port()),
+                InetAddress.getLoopbackAddress(), settings());
+
+            assertThat(response.status()).isEqualTo(204);
+            assertThat(server.awaitRequest()).startsWith("GET / HTTP/1.1\r\n");
+        }
+    }
+
+    @Test
+    void sendPropagatesAConnectionFailure() throws Exception {
+        int closedPort;
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = probe.getLocalPort();
+        }
+
+        assertThatThrownBy(() -> tools().send(
+            URI.create("http://127.0.0.1:" + closedPort + "/"),
+            InetAddress.getLoopbackAddress(), settings()))
+            .isInstanceOf(IOException.class);
     }
 }

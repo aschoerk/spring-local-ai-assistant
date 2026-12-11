@@ -250,8 +250,11 @@ public class WebFetchTools {
      * Connects to the already-validated IP (never re-resolves the host) and speaks HTTP/1.1
      * directly, so the {@code Host} header and TLS SNI carry the original hostname while the
      * socket goes to the checked address. This closes the DNS-rebinding window.
+     *
+     * <p>Package-private so tests can stub the transport and exercise the redirect loop
+     * without touching the network.</p>
      */
-    private FetchResponse send(URI uri, InetAddress ip, AppProperties.Fetch settings) throws IOException {
+    FetchResponse send(URI uri, InetAddress ip, AppProperties.Fetch settings) throws IOException {
         boolean https = "https".equalsIgnoreCase(uri.getScheme());
         String host = uri.getHost();
         int port = uri.getPort() != -1 ? uri.getPort() : (https ? 443 : 80);
