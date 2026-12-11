@@ -134,4 +134,68 @@ class ShellCommandTest {
         assertThat(ShellCommand.matches("mvn test -DskipTests", prefixes.get(0))).isTrue();
         assertThat(ShellCommand.matches("git status --short", prefixes.get(1))).isTrue();
     }
+
+    // ------------------------------------------------------- legacy fallback splitter
+
+    @Test
+    void legacySplitterHandlesPipelinesAndChains() {
+        assertThat(ShellCommand.legacySegments("cat foo | grep bar"))
+            .containsExactly(new ShellCommand.Segment("cat foo", "|"),
+                             new ShellCommand.Segment("grep bar", ""));
+        assertThat(ShellCommand.legacySegments("a && b || c ; d"))
+            .containsExactly(new ShellCommand.Segment("a", "&&"),
+                             new ShellCommand.Segment("b", "||"),
+                             new ShellCommand.Segment("c", ";"),
+                             new ShellCommand.Segment("d", ""));
+        // A lone '&' backgrounds the command, which the legacy splitter refuses.
+        assertThat(ShellCommand.legacySegments("sleep 5 &")).isNull();
+    }
+
+    @Test
+    void legacySplitterKeepsQuotedOperatorsInsideThePart() {
+        assertThat(ShellCommand.legacySegments("echo 'a | b'"))
+            .containsExactly(new ShellCommand.Segment("echo 'a | b'", ""));
+        assertThat(ShellCommand.legacySegments("git commit -m \"fix: a && b\""))
+            .containsExactly(new ShellCommand.Segment("git commit -m \"fix: a && b\"", ""));
+        // A backslash-escaped operator is literal text, not a separator.
+        assertThat(ShellCommand.legacySegments("echo a\\|b"))
+            .containsExactly(new ShellCommand.Segment("echo a\\|b", ""));
+    }
+
+    @Test
+    void legacySplitterRejectsSubstitutionsAndRedirections() {
+        assertThat(ShellCommand.legacySegments("echo $(id)")).isNull();
+        assertThat(ShellCommand.legacySegments("echo `id`")).isNull();
+        assertThat(ShellCommand.legacySegments("echo \"$HOME\"")).isNull();
+        assertThat(ShellCommand.legacySegments("echo hi > out.txt")).isNull();
+        assertThat(ShellCommand.legacySegments("cat < in.txt")).isNull();
+        assertThat(ShellCommand.legacySegments("(cd /tmp && ls)")).isNull();
+        assertThat(ShellCommand.legacySegments("echo a\nb")).isNull();
+    }
+
+    @Test
+    void legacySplitterRejectsMalformedInput() {
+        assertThat(ShellCommand.legacySegments(null)).isNull();
+        assertThat(ShellCommand.legacySegments("   ")).isNull();
+        assertThat(ShellCommand.legacySegments("| leading")).isNull();
+        assertThat(ShellCommand.legacySegments("a ||| b")).isNull();
+        assertThat(ShellCommand.legacySegments("echo 'unbalanced")).isNull();
+        assertThat(ShellCommand.legacySegments("echo \"unbalanced")).isNull();
+        assertThat(ShellCommand.legacySegments("echo trailing\\")).isNull();
+    }
+
+    @Test
+    void legacySplitterTrimsWhitespaceAroundParts() {
+        assertThat(ShellCommand.legacySegments("  git status   &&   echo ok  "))
+            .containsExactly(new ShellCommand.Segment("git status", "&&"),
+                             new ShellCommand.Segment("echo ok", ""));
+    }
+
+    @Test
+    void segmentsFallsBackToTheLegacySplitterForATrailingOperator() {
+        // The grammar rejects a dangling operator, so the fallback must handle it.
+        assertThat(ShellCommand.segments("git status &&"))
+            .containsExactly(new ShellCommand.Segment("git status", "&&"));
+        assertThat(ShellCommand.normalizePrefix("git status &&")).isEqualTo("git status");
+    }
 }

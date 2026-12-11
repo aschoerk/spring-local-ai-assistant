@@ -299,7 +299,8 @@ public class WebFetchTools {
         }
     }
 
-    private static FetchResponse readResponse(InputStream in, int maxBytes) throws IOException {
+    /** Package-private for tests: parses a raw HTTP/1.1 response (headers, chunked, gzip). */
+    static FetchResponse readResponse(InputStream in, int maxBytes) throws IOException {
         String statusLine = readLine(in);
         if (statusLine == null || statusLine.isBlank()) {
             throw new IOException("empty response");

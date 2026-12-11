@@ -152,8 +152,10 @@ public final class ShellCommand {
      * {@code |}, {@code ||}, {@code &&} and {@code ;}, and rejects command substitutions,
      * redirections and parentheses. It is kept as a fallback for inputs the grammar
      * rejects, such as legacy allowlist entries with a trailing operator.
+     *
+     * <p>Package-private so the fallback can be tested directly.</p>
      */
-    private static List<Segment> legacySegments(String command) {
+    static List<Segment> legacySegments(String command) {
         if (command == null || command.isBlank()) {
             return null;
         }
