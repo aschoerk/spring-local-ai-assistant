@@ -3,10 +3,12 @@ package de.aschoerk.assistant.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -22,6 +24,7 @@ import java.util.Objects;
  * Talks to the provider's {@code /models} and {@code /responses} endpoints for the
  * settings page: list models, test the endpoint, test the model.
  */
+@Service
 public class ProviderProbeService {
 
     private final ObjectMapper mapper = new ObjectMapper();
@@ -29,10 +32,10 @@ public class ProviderProbeService {
     private final ProviderHttp http;
     private final int testTimeoutSeconds;
 
-    public ProviderProbeService(LlmSettingsService settings, ProviderHttp http, int testTimeoutSeconds) {
+    public ProviderProbeService(LlmSettingsService settings, ProviderHttp http, AppProperties props) {
         this.settings = settings;
         this.http = http;
-        this.testTimeoutSeconds = testTimeoutSeconds;
+        this.testTimeoutSeconds = props.getAi().getTestTimeoutSeconds();
     }
 
     /** Lists every model id the provider offers, for the model picker. */

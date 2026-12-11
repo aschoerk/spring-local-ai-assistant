@@ -1,8 +1,10 @@
 package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.config.AppProperties;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.util.LinkedHashMap;
@@ -13,6 +15,7 @@ import java.util.Map;
  * Provider-agnostic HTTP concerns: OpenRouter attribution headers, the masked header
  * view for the browser-side communication log, and the response headers worth keeping.
  */
+@Component
 public final class ProviderHttp {
 
     /**
@@ -24,9 +27,10 @@ public final class ProviderHttp {
     private final String attributionTitle;
     private final String attributionReferer;
 
-    public ProviderHttp(String attributionTitle, String attributionReferer) {
-        this.attributionTitle = attributionTitle;
-        this.attributionReferer = attributionReferer;
+    public ProviderHttp(AppProperties props) {
+        AppProperties.Ai ai = props.getAi();
+        this.attributionTitle = ai.getAttributionTitle();
+        this.attributionReferer = ai.getAttributionReferer();
     }
 
     /** OpenRouter accepts extra request fields (such as the actual usage cost) that other APIs reject. */

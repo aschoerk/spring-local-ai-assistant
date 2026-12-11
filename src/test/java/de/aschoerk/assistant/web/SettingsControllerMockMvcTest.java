@@ -1,7 +1,8 @@
 package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.config.AppProperties;
-import de.aschoerk.assistant.service.AiClientService;
+import de.aschoerk.assistant.service.LlmSettingsService;
+import de.aschoerk.assistant.service.ProviderProbeService;
 import de.aschoerk.assistant.service.ToolSettingsService;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import org.junit.jupiter.api.Test;
@@ -36,7 +37,10 @@ class SettingsControllerMockMvcTest {
     private MockMvc mockMvc;
 
     @MockitoBean
-    private AiClientService ai;
+    private LlmSettingsService settings;
+
+    @MockitoBean
+    private ProviderProbeService probe;
 
     @MockitoBean
     private ToolSettingsService toolSettings;
@@ -54,7 +58,7 @@ class SettingsControllerMockMvcTest {
         view.put("model", "anthropic/claude-3.5-sonnet");
         view.put("apiKeyConfigured", true);
         view.put("apiKeyMasked", "sk-or-...abcd");
-        when(ai.currentView()).thenReturn(view);
+        when(settings.currentView()).thenReturn(view);
 
         mockMvc.perform(get("/api/settings"))
             .andExpect(status().isOk())
@@ -70,7 +74,7 @@ class SettingsControllerMockMvcTest {
         Map<String, Object> applied = new LinkedHashMap<>();
         applied.put("provider", "ollama");
         applied.put("model", "llama3.2");
-        when(ai.updateSettings(any(SettingsRequest.class))).thenReturn(applied);
+        when(settings.updateSettings(any(SettingsRequest.class))).thenReturn(applied);
 
         mockMvc.perform(put("/api/settings")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -85,7 +89,7 @@ class SettingsControllerMockMvcTest {
     @SuppressWarnings("null")
     @Test
     void putSettingsTurnsValidationFailuresIntoBadRequest() throws Exception {
-        when(ai.updateSettings(any(SettingsRequest.class)))
+        when(settings.updateSettings(any(SettingsRequest.class)))
             .thenThrow(new IllegalArgumentException("Unknown provider 'nope'."));
 
         mockMvc.perform(put("/api/settings")
@@ -98,7 +102,7 @@ class SettingsControllerMockMvcTest {
     @SuppressWarnings("null")
     @Test
     void testProviderPassesTheRequestThrough() throws Exception {
-        when(ai.testProvider(any(SettingsRequest.class)))
+        when(probe.testProvider(any(SettingsRequest.class)))
             .thenReturn(Map.of("ok", true, "modelCount", 3, "latencyMs", 12));
 
         mockMvc.perform(post("/api/settings/test-provider")
@@ -208,7 +212,7 @@ class SettingsControllerMockMvcTest {
 
     @Test
     void providersListsTheKnownPresets() throws Exception {
-        when(ai.providerPresets()).thenReturn(List.of(
+        when(settings.providerPresets()).thenReturn(List.of(
             Map.of("id", "openrouter", "label", "OpenRouter"),
             Map.of("id", "ollama", "label", "Ollama (local)")));
 

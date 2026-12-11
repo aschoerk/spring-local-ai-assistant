@@ -1,9 +1,10 @@
 package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.history.ChatHistoryService;
-import de.aschoerk.assistant.service.AiClientService;
 import de.aschoerk.assistant.service.ChatAnswer;
 import de.aschoerk.assistant.service.ChatEventListener;
+import de.aschoerk.assistant.service.ChatService;
+import de.aschoerk.assistant.service.LlmSettingsService;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +44,8 @@ public class ChatController {
 
     private static final Logger LOG = LoggerFactory.getLogger(ChatController.class);
 
-    private final AiClientService ai;
+    private final ChatService chat;
+    private final LlmSettingsService settings;
     private final ChatHistoryService history;
     private final Duration heartbeatInterval;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -55,9 +57,10 @@ public class ChatController {
         return thread;
     });
 
-    public ChatController(AiClientService ai, ChatHistoryService history,
+    public ChatController(ChatService chat, LlmSettingsService settings, ChatHistoryService history,
                           @Value("${app.sse-heartbeat:15s}") Duration heartbeatInterval) {
-        this.ai = ai;
+        this.chat = chat;
+        this.settings = settings;
         this.history = history;
         this.heartbeatInterval = heartbeatInterval == null ? Duration.ZERO : heartbeatInterval;
     }
@@ -80,10 +83,10 @@ public class ChatController {
 
         ChatAnswer answer;
         try {
-            answer = ai.chat(prepared.turns(), message);
+            answer = chat.chat(prepared.turns(), message);
         } catch (Exception e) {
-            String reply = "Error calling model (" + ai.describeCurrent() + "): " + e.getMessage();
-            answer = new ChatAnswer(reply, ai.currentModel(), null, null, null);
+            String reply = "Error calling model (" + settings.describeCurrent() + "): " + e.getMessage();
+            answer = new ChatAnswer(reply, settings.currentModel(), null, null, null);
         }
         Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
             answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
@@ -125,7 +128,7 @@ public class ChatController {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("conversationId", prepared.conversationId());
         meta.put("title", history.titleOf(prepared.conversationId()));
-        meta.put("model", ai.currentModel());
+        meta.put("model", settings.currentModel());
         stream.send("meta", meta);
 
         streamExecutor.execute(() -> {
@@ -134,7 +137,7 @@ public class ChatController {
                 // interactive() to true, which is what makes the shell approval question
                 // reach the browser. A method reference would fall back to the default
                 // (non-interactive) and silently skip every approval.
-                ChatAnswer answer = ai.streamChat(prepared.turns(), message, stream);
+                ChatAnswer answer = chat.streamChat(prepared.turns(), message, stream);
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
@@ -144,7 +147,7 @@ public class ChatController {
                 String error = errorMessage(e);
                 try {
                     history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
-                        "Error calling model: " + error, ai.currentModel());
+                        "Error calling model: " + error, settings.currentModel());
                 } catch (RuntimeException ignored) {
                     // history persistence must not keep the emitter open
                 }

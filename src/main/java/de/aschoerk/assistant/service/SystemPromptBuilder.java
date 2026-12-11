@@ -3,6 +3,7 @@ package de.aschoerk.assistant.service;
 import de.aschoerk.assistant.config.AppProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +14,7 @@ import java.nio.file.Paths;
  * Builds the system prompt from the capabilities that are actually enabled, and loads
  * the optional persona file.
  */
+@Component
 public class SystemPromptBuilder {
 
     private static final Logger LOG = LoggerFactory.getLogger(SystemPromptBuilder.class);

@@ -1,0 +1,80 @@
+package de.aschoerk.assistant.service;
+
+import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.tools.FileTools;
+import de.aschoerk.assistant.tools.ShellTools;
+import de.aschoerk.assistant.tools.SystemTools;
+import de.aschoerk.assistant.tools.WebFetchTools;
+import de.aschoerk.assistant.tools.WebSearchTools;
+import de.aschoerk.assistant.web.SettingsRequest;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Test-only wiring of the LLM services, replacing the former {@code AiClientService}
+ * facade so the WireMock tests can drive the real beans without a Spring context.
+ */
+final class LlmHarness {
+
+    private final LlmSettingsService settings;
+    private final ProviderProbeService probe;
+    private final ModelPricingService pricing;
+    private final ChatService chat;
+
+    LlmHarness(AppProperties props,
+               WebSearchTools webSearchTools,
+               WebFetchTools webFetchTools,
+               SystemTools systemTools,
+               FileTools fileTools,
+               ShellTools shellTools) {
+        this.settings = new LlmSettingsService(props);
+        ProviderHttp http = new ProviderHttp(props);
+        this.probe = new ProviderProbeService(settings, http, props);
+        this.pricing = new ModelPricingService(probe);
+        ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
+            systemTools, fileTools, shellTools);
+        SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
+        this.chat = new ChatService(settings, pricing, tools, prompts, http, props);
+    }
+
+    AiSettings current() {
+        return settings.current();
+    }
+
+    Map<String, Object> updateSettings(SettingsRequest request) {
+        return settings.updateSettings(request);
+    }
+
+    Map<String, Object> listModels(SettingsRequest request) {
+        return probe.listModels(request);
+    }
+
+    Map<String, Object> testProvider(SettingsRequest request) {
+        return probe.testProvider(request);
+    }
+
+    Map<String, Object> testModel(SettingsRequest request) {
+        return probe.testModel(request);
+    }
+
+    Optional<ModelPricing> pricingFor(AiSettings candidate, String modelId) {
+        return pricing.pricingFor(candidate, modelId);
+    }
+
+    ChatAnswer chat(String message) {
+        return chat.chat(message);
+    }
+
+    ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message) {
+        return chat.chat(history, message);
+    }
+
+    ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                          ChatEventListener listener) {
+        return chat.streamChat(history, message, listener);
+    }
+}

@@ -8,6 +8,7 @@ import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -23,10 +24,10 @@ import java.util.Map;
  * Owns the active LLM connection settings: merge, validate, persist and expose them.
  * The only place that reads or writes {@code ai-settings.json}.
  */
+@Service
 public class LlmSettingsService {
 
     private static final Logger LOG = LoggerFactory.getLogger(LlmSettingsService.class);
-
     private final ObjectMapper mapper = new ObjectMapper();
     private final Path settingsFile;
 

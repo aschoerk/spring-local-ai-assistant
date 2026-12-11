@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import de.aschoerk.assistant.config.AiSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -14,6 +15,7 @@ import java.util.Optional;
 /**
  * Price list from the provider's {@code /models} endpoint, cached for a few minutes.
  */
+@Service
 public class ModelPricingService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ModelPricingService.class);

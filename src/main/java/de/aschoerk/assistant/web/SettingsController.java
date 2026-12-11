@@ -1,7 +1,8 @@
 package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.config.AppProperties;
-import de.aschoerk.assistant.service.AiClientService;
+import de.aschoerk.assistant.service.LlmSettingsService;
+import de.aschoerk.assistant.service.ProviderProbeService;
 import de.aschoerk.assistant.service.ToolSettingsService;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import org.springframework.http.ResponseEntity;
@@ -29,24 +30,27 @@ import java.util.Map;
 @RequestMapping("/api/settings")
 public class SettingsController {
 
-    private final AiClientService ai;
+    private final LlmSettingsService settings;
+    private final ProviderProbeService probe;
     private final ToolSettingsService toolSettings;
     private final WebSearchTools webSearchTools;
 
-    public SettingsController(AiClientService ai, ToolSettingsService toolSettings, WebSearchTools webSearchTools) {
-        this.ai = ai;
+    public SettingsController(LlmSettingsService settings, ProviderProbeService probe,
+                              ToolSettingsService toolSettings, WebSearchTools webSearchTools) {
+        this.settings = settings;
+        this.probe = probe;
         this.toolSettings = toolSettings;
         this.webSearchTools = webSearchTools;
     }
 
     @GetMapping
     public Map<String, Object> get() {
-        return ai.currentView();
+        return settings.currentView();
     }
 
     @GetMapping("/providers")
     public List<Map<String, Object>> providers() {
-        return ai.providerPresets();
+        return settings.providerPresets();
     }
 
     @PutMapping
@@ -55,7 +59,7 @@ public class SettingsController {
             return ResponseEntity.badRequest().body(Map.of("error", "Request body required."));
         }
         try {
-            return ResponseEntity.ok(ai.updateSettings(request));
+            return ResponseEntity.ok(settings.updateSettings(request));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -63,17 +67,17 @@ public class SettingsController {
 
     @PostMapping("/test-provider")
     public Map<String, Object> testProvider(@RequestBody(required = false) SettingsRequest request) {
-        return ai.testProvider(request);
+        return probe.testProvider(request);
     }
 
     @PostMapping("/models")
     public Map<String, Object> models(@RequestBody(required = false) SettingsRequest request) {
-        return ai.listModels(request);
+        return probe.listModels(request);
     }
 
     @PostMapping("/test-model")
     public Map<String, Object> testModel(@RequestBody(required = false) SettingsRequest request) {
-        return ai.testModel(request);
+        return probe.testModel(request);
     }
 
     // ------------------------------------------------------------ tool settings

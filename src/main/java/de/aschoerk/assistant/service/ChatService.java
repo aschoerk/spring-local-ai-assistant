@@ -1,9 +1,11 @@
 package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
+import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +23,7 @@ import java.util.Map;
  * tools, {@link ConversationItems} builds the {@code input[]} items and
  * {@link CostEstimator} prices the answer.</p>
  */
+@Service
 public class ChatService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ChatService.class);
@@ -40,12 +43,12 @@ public class ChatService {
                        ToolRegistry tools,
                        SystemPromptBuilder prompts,
                        ProviderHttp http,
-                       int streamIdleTimeoutSeconds) {
+                       AppProperties props) {
         this.settings = settings;
         this.tools = tools;
         this.prompts = prompts;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
-            streamIdleTimeoutSeconds);
+            props.getAi().getStreamIdleTimeoutSeconds());
         this.toolExecutor = new ToolCallExecutor(tools);
         this.costEstimator = new CostEstimator(pricing);
     }
