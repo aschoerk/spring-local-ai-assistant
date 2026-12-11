@@ -1,0 +1,77 @@
+package de.aschoerk.assistant.service;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Builds and trims the {@code input[]} items of a Responses request: assistant text,
+ * echoed function calls, and the elision of old tool outputs.
+ */
+final class ConversationItems {
+
+    /**
+     * Tool outputs from earlier rounds are cut down to this many characters (half from
+     * the start, half from the end) so they do not crowd out the current round's results.
+     */
+    private static final int TOOL_OUTPUT_KEEP_CHARS = 8000;
+
+    /** Marks an output that was already elided, so it is not truncated twice. */
+    private static final String TRUNCATION_MARKER = "[... truncated, ";
+
+    private ConversationItems() {
+    }
+
+    /** An assistant message item, used to keep intermediate text in the conversation. */
+    static Map<String, Object> assistantTextItem(String text) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("type", "message");
+        message.put("role", "assistant");
+        message.put("content", List.of(Map.of("type", "output_text", "text", text)));
+        return message;
+    }
+
+    /** Echoes one tool call back to the model as a {@code function_call} input item. */
+    static Map<String, Object> functionCallItem(ToolCallDraft draft) {
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("type", "function_call");
+        call.put("call_id", draft.resolvedId());
+        call.put("name", draft.name);
+        call.put("arguments", draft.arguments.isEmpty() ? "{}" : draft.arguments.toString());
+        return call;
+    }
+
+    /**
+     * Truncates {@code function_call_output} items to {@link #TOOL_OUTPUT_KEEP_CHARS},
+     * keeping the first and last half and noting how much was dropped in between.
+     * Already truncated outputs are left alone.
+     *
+     * @return the number of characters removed
+     */
+    static int elidePreviousToolOutputs(List<Map<String, Object>> input) {
+        int elided = 0;
+        for (int i = 0; i < input.size(); i++) {
+            Map<String, Object> item = input.get(i);
+            if (!"function_call_output".equals(item.get("type"))) {
+                continue;
+            }
+            if (!(item.get("output") instanceof String content)
+                    || content.length() <= TOOL_OUTPUT_KEEP_CHARS
+                    || content.contains(TRUNCATION_MARKER)) {
+                continue;
+            }
+            int head = TOOL_OUTPUT_KEEP_CHARS / 2;
+            int tail = TOOL_OUTPUT_KEEP_CHARS - head;
+            int omitted = content.length() - head - tail;
+            String truncated = content.substring(0, head)
+                + "\n" + TRUNCATION_MARKER + omitted
+                + " chars omitted — re-read with offset if needed]"
+                + content.substring(content.length() - tail);
+            Map<String, Object> copy = new LinkedHashMap<>(item);
+            copy.put("output", truncated);
+            input.set(i, copy);
+            elided += omitted;
+        }
+        return elided;
+    }
+}
