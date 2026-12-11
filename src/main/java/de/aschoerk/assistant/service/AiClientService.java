@@ -54,36 +54,14 @@ public class AiClientService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AiClientService.class);
 
-    private static final String SYSTEM_PROMPT_BASE =
-        "You are a helpful local assistant running on the user's machine as a non-privileged user. " +
-        "You can inspect the system and work with files under the allowed base directory. " +
-        "Be concise and practical. When using tools, summarize the results clearly. " +
-        "The chat UI renders GitHub-flavoured Markdown: use fenced code blocks for commands and, " +
-        "if you show tabular data, emit a real GFM table with one row per line and a |---|---| separator row.";
-
-    private static final String SYSTEM_PROMPT_SEARCH =
-        " You can search the web when needed; cite the URLs you used.";
-
-    private static final String SYSTEM_PROMPT_FETCH =
-        " You can fetch a web page and read its full text with the fetchUrl tool. Prefer fetching " +
-        "a page over guessing from a search snippet, and only fetch URLs that came from a search " +
-        "result or from the user.";
-
-    private static final String SYSTEM_PROMPT_SHELL =
-        " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
-        "simple operations and use the shell only when it is the right tool (git, process inspection, " +
-        "scripts, text processing). Shell commands run non-interactively and are killed after a timeout, " +
-        "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
-        "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
-
     /** Provider HTTP concerns: OpenRouter attribution and the masked header view. */
     private final ProviderHttp http;
 
     private final ObjectMapper mapper = new ObjectMapper();
     /** The tools offered to the model. */
     private final ToolRegistry tools;
-    /** Live tool settings; read on every request so a settings change applies immediately. */
-    private final AppProperties props;
+    /** Builds the system prompt and loads the optional persona. */
+    private final SystemPromptBuilder prompts;
     private final Path settingsFile;
     private final int testTimeoutSeconds;
     private final int streamIdleTimeoutSeconds;
@@ -129,7 +107,7 @@ public class AiClientService {
                            ShellTools shellTools) {
         this.tools = new ToolRegistry(props, webSearchTools, webFetchTools,
             systemTools, fileTools, shellTools);
-        this.props = props;
+        this.prompts = new SystemPromptBuilder(props, tools);
 
         AppProperties.Ai aiProps = props.getAi();
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
@@ -479,9 +457,9 @@ public class AiClientService {
         }
         ChatEventListener events = listener == null ? ChatEventListener.NOOP : listener;
 
-        // Read the persona once per answer: systemPrompt() runs on every stream round, so
+        // Read the persona once per answer: the prompt is rebuilt on every stream round, so
         // a mid-answer edit of the file must not change the instructions between rounds.
-        String persona = loadPersona();
+        String persona = prompts.loadPersona();
 
         // The system prompt travels in "instructions"; "input" holds the conversation.
         List<Map<String, Object>> input = new ArrayList<>();
@@ -597,7 +575,7 @@ public class AiClientService {
                                     String persona) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", active.model());
-        body.put("instructions", systemPrompt(persona));
+        body.put("instructions", prompts.build(persona));
         body.put("input", input);
         body.put("stream", true);
         // Nothing is kept provider-side: every round carries the whole conversation, so no
@@ -996,60 +974,6 @@ public class AiClientService {
         output.put("call_id", id);
         output.put("output", content);
         input.add(output);
-    }
-
-    /**
-     * The system prompt only mentions the capabilities that are actually available, so a
-     * disabled shell or web search is not advertised to the model. The optional persona
-     * text is appended last, after the static capability blocks, so the static prefix
-     * stays byte-stable for prompt caching.
-     */
-    private String systemPrompt(String persona) {
-        StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
-        if (tools.isEnabled("webSearch")) {
-            prompt.append(SYSTEM_PROMPT_SEARCH);
-        }
-        if (tools.isEnabled("fetchUrl")) {
-            prompt.append(SYSTEM_PROMPT_FETCH);
-        }
-        if (tools.isEnabled("runShellCommand")) {
-            prompt.append(SYSTEM_PROMPT_SHELL);
-        }
-        if (persona != null && !persona.isBlank()) {
-            prompt.append("\n\n").append(persona);
-        }
-        return prompt.toString();
-    }
-
-    /**
-     * Reads the optional persona file once per answer. A missing or unreadable file is
-     * not an error: the assistant simply runs without extra instructions. The text is
-     * hard-capped so a runaway file cannot blow up the prompt.
-     */
-    private String loadPersona() {
-        String configured = props.getPersonaFile();
-        if (configured == null || configured.isBlank()) {
-            return null;
-        }
-        Path dir = props.configDirectory();
-        Path file = dir != null ? dir.resolve(configured) : Paths.get(configured);
-        try {
-            if (!Files.isRegularFile(file)) {
-                LOG.debug("Persona file {} not found, continuing without it", file);
-                return null;
-            }
-            String text = Files.readString(file);
-            int max = props.getPersonaMaxChars();
-            if (text.length() > max) {
-                LOG.warn("Persona file {} is {} chars, truncating to {}",
-                    file, text.length(), max);
-                text = text.substring(0, max);
-            }
-            return text.isBlank() ? null : text;
-        } catch (IOException e) {
-            LOG.debug("Could not read persona file {}, continuing without it: {}", file, e.toString());
-            return null;
-        }
     }
 
     /** Token usage summed over all model rounds of one answer. */
