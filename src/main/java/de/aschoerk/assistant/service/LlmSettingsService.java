@@ -39,16 +39,18 @@ public class LlmSettingsService {
 
         AiSettings initial = loadPersisted();
         if (initial == null) {
+            String model = Texts.blankToNull(aiProps.getModel()) != null
+                ? aiProps.getModel()
+                : AiProvider.from(aiProps.getProvider()).defaultModel();
             initial = new AiSettings(
                 AiProvider.from(aiProps.getProvider()),
                 Texts.blankToNull(aiProps.getBaseUrl()) != null
                     ? aiProps.getBaseUrl()
                     : AiProvider.from(aiProps.getProvider()).defaultBaseUrl(),
                 aiProps.getApiKey(),
-                Texts.blankToNull(aiProps.getModel()) != null
-                    ? aiProps.getModel()
-                    : AiProvider.from(aiProps.getProvider()).defaultModel(),
-                aiProps.getTemperature());
+                model,
+                aiProps.getTemperature(),
+                Texts.blankToNull(model) != null ? List.of(model) : List.of());
         }
         this.settings = initial;
         String problem = validate(initial);
@@ -89,6 +91,34 @@ public class LlmSettingsService {
     /** Model id of the active connection, stored alongside assistant answers. */
     public String currentModel() {
         return settings.model();
+    }
+
+    /** Models the chat page may offer (the ones selected on the settings page). */
+    public List<String> availableModels() {
+        return settings.availableModels();
+    }
+
+    /**
+     * Switches the active model to one of the available models. Used by the chat page's
+     * model selector; it never changes the provider, base URL or API key.
+     */
+    public synchronized Map<String, Object> selectModel(String model) {
+        String candidate = model == null ? "" : model.trim();
+        if (candidate.isEmpty()) {
+            throw new IllegalArgumentException("No model selected.");
+        }
+        if (!settings.availableModels().contains(candidate)) {
+            throw new IllegalArgumentException(
+                "Model '" + candidate + "' is not in the list of available models.");
+        }
+        if (candidate.equals(settings.model())) {
+            return settings.toView();
+        }
+        AiSettings updated = settings.withModel(candidate);
+        this.settings = updated;
+        persist(updated);
+        LOG.info("Active model changed to {}", candidate);
+        return updated.toView();
     }
 
     // ------------------------------------------------------------------ write
@@ -191,8 +221,22 @@ public class LlmSettingsService {
             model = base.model();
         }
 
+        // The model list is replaced only when the request carries one; the active model
+        // is always part of it so the chat page can select it.
+        List<String> models;
+        if (req.models() != null) {
+            models = new ArrayList<>(req.models());
+        } else if (providerChanged) {
+            models = new ArrayList<>();
+        } else {
+            models = base.modelsCopy();
+        }
+        if (Texts.hasText(model) && !models.contains(model)) {
+            models.add(0, model);
+        }
+
         double temperature = req.temperature() != null ? req.temperature() : base.temperature();
-        return new AiSettings(provider, baseUrl, apiKey, model, temperature);
+        return new AiSettings(provider, baseUrl, apiKey, model, temperature, models);
     }
 
     // ------------------------------------------------------------- persistence
@@ -205,12 +249,26 @@ public class LlmSettingsService {
             JsonNode root = mapper.readTree(Files.readString(settingsFile));
             AiProvider provider = AiProvider.from(root.path("provider").asText(""));
             double temperature = root.path("temperature").asDouble(0.7);
+            List<String> models = new ArrayList<>();
+            JsonNode modelsNode = root.path("models");
+            if (modelsNode.isArray()) {
+                for (JsonNode m : modelsNode) {
+                    if (m.isTextual() && !m.asText().isBlank()) {
+                        models.add(m.asText().trim());
+                    }
+                }
+            }
+            String model = Texts.firstNonBlank(root.path("model").asText(""), provider.defaultModel());
+            if (models.isEmpty() && Texts.hasText(model)) {
+                models.add(model);
+            }
             AiSettings loaded = new AiSettings(
                 provider,
                 Texts.firstNonBlank(root.path("baseUrl").asText(""), provider.defaultBaseUrl()),
                 root.path("apiKey").asText(""),
-                Texts.firstNonBlank(root.path("model").asText(""), provider.defaultModel()),
-                temperature);
+                model,
+                temperature,
+                models);
             LOG.info("Loaded persisted LLM settings from {}: {}", settingsFile, describe(loaded));
             return loaded;
         } catch (Exception e) {
@@ -230,6 +288,7 @@ public class LlmSettingsService {
             data.put("baseUrl", s.baseUrl());
             data.put("apiKey", s.apiKey());
             data.put("model", s.model());
+            data.put("models", s.availableModels());
             data.put("temperature", s.temperature());
             Files.writeString(settingsFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));
             try {

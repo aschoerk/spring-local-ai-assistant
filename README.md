@@ -228,8 +228,10 @@ As `llmuser` you can run it directly (no sudo needed).
 Open http://localhost:4300/settings.html (also reachable via **⚙ Settings** in the chat header).
 It changes and persists the following without restarting the application:
 
-- **LLM connection** – provider, base URL, API key, model (searchable picker) and temperature,
-  with *Test provider* and *Test model* buttons.
+- **LLM connection** – provider, base URL, API key, temperature and the list of **available
+  models** (searchable picker; add as many as you like, remove with ×, pick the active one with
+  the radio button), with *Test provider* and *Test model* buttons. Only the models in this
+  list are offered on the chat page.
 - **Web search (SearXNG)** – base URL, language, categories, result count, timeout and output
   limit, plus a *Test search* box. An empty base URL disables web search.
 - **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.

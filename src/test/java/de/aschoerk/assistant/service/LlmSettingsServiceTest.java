@@ -368,4 +368,86 @@ class LlmSettingsServiceTest {
             .containsExactlyInAnyOrder(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
                 java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
     }
+
+    // ------------------------------------------------------- multiple models
+
+    @Test
+    void theModelListIsPersistedAndReloaded(@TempDir Path dir) throws Exception {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        service.updateSettings(new SettingsRequest("openai", "http://x/v1", "k", "gpt-4o", null,
+            List.of("gpt-4o", "gpt-4o-mini", "o3")));
+
+        assertThat(service.availableModels()).containsExactly("gpt-4o", "gpt-4o-mini", "o3");
+
+        LlmSettingsService reloaded = new LlmSettingsService(props(dir));
+        assertThat(reloaded.availableModels()).containsExactly("gpt-4o", "gpt-4o-mini", "o3");
+        assertThat(reloaded.currentModel()).isEqualTo("gpt-4o");
+    }
+
+    @Test
+    void theActiveModelIsAddedToTheListWhenMissing(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        service.updateSettings(new SettingsRequest("openai", "http://x/v1", "k", "gpt-4o", null,
+            List.of("gpt-4o-mini")));
+
+        assertThat(service.availableModels()).containsExactly("gpt-4o", "gpt-4o-mini");
+        assertThat(service.currentModel()).isEqualTo("gpt-4o");
+    }
+
+    @Test
+    void theModelListIsDeduplicatedAndTrimmed(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        service.updateSettings(new SettingsRequest("openai", "http://x/v1", "k", "gpt-4o", null,
+            List.of(" gpt-4o ", "gpt-4o", "", "o3")));
+
+        assertThat(service.availableModels()).containsExactly("gpt-4o", "o3");
+    }
+
+    @Test
+    void selectModelSwitchesTheActiveModelAndPersistsIt(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.updateSettings(new SettingsRequest("openai", "http://x/v1", "k", "gpt-4o", null,
+            List.of("gpt-4o", "o3")));
+
+        Map<String, Object> view = service.selectModel("o3");
+
+        assertThat(view.get("model")).isEqualTo("o3");
+        assertThat(service.currentModel()).isEqualTo("o3");
+        assertThat(new LlmSettingsService(props(dir)).currentModel()).isEqualTo("o3");
+    }
+
+    @Test
+    void selectModelRejectsAModelThatIsNotAvailable(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.updateSettings(new SettingsRequest("openai", "http://x/v1", "k", "gpt-4o", null,
+            List.of("gpt-4o")));
+
+        assertThatThrownBy(() -> service.selectModel("not-in-the-list"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("not in the list of available models");
+        assertThat(service.currentModel()).isEqualTo("gpt-4o");
+    }
+
+    @Test
+    void selectModelRejectsABlankModel(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        assertThatThrownBy(() -> service.selectModel("  "))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("No model selected");
+    }
+
+    @Test
+    void aLegacyFileWithoutAModelListFallsBackToTheActiveModel(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("ai-settings.json"), """
+            { "provider": "openai", "baseUrl": "http://x/v1", "apiKey": "k", "model": "gpt-4o" }
+            """);
+
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        assertThat(service.availableModels()).containsExactly("gpt-4o");
+    }
 }

@@ -45,13 +45,16 @@
           </select>
         </label>
 
-        <div class="flex flex-col gap-1" @click.outside="modelOpen = false">
-          <span class="text-gray-600">Model</span>
+        <div class="flex flex-col gap-1 md:col-span-2" @click.outside="modelOpen = false">
+          <span class="text-gray-600 flex items-center justify-between">
+            <span>Available models</span>
+            <span class="text-xs text-gray-400" x-show="modelInfo" x-text="modelInfo"></span>
+          </span>
+
           <div class="flex gap-1">
             <button type="button" @click="toggleModelList()"
-                    class="border rounded px-2 py-1.5 flex-1 bg-white text-left truncate"
-                    :class="llmForm.model ? 'text-gray-900' : 'text-gray-400'">
-              <span x-text="llmForm.model || '(select a model)'"></span>
+                    class="border rounded px-2 py-1.5 flex-1 bg-white text-left text-gray-500">
+              <span>+ Add a model…</span>
               <span class="float-right text-gray-400" x-text="modelOpen ? '▲' : '▼'"></span>
             </button>
             <button type="button" @click="loadModels(true)" :disabled="busy" title="Reload model list"
@@ -69,23 +72,46 @@
             </div>
             <div class="max-h-64 overflow-y-auto">
               <template x-for="m in filteredModels()" :key="m">
-                <button type="button" @click="chooseModel(m)"
+                <button type="button" @click="addModel(m)"
                         class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 truncate"
-                        :class="m === llmForm.model ? 'bg-blue-100 font-medium' : ''"
-                        x-text="m"></button>
+                        :class="llmForm.models.includes(m) ? 'bg-blue-100 font-medium' : ''">
+                  <span x-text="m"></span>
+                  <span x-show="llmForm.models.includes(m)" class="float-right text-blue-600">✓</span>
+                </button>
               </template>
               <div x-show="filteredModels().length === 0" class="px-3 py-2 text-xs text-gray-500">
                 No models match.
               </div>
               <button type="button"
                       x-show="modelFilter.trim() && !filteredModels().includes(modelFilter.trim())"
-                      @click="chooseModel(modelFilter.trim())"
+                      @click="addModel(modelFilter.trim())"
                       class="block w-full text-left px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50 border-t">
-                Use custom id “<span x-text="modelFilter.trim()"></span>”
+                Add custom id “<span x-text="modelFilter.trim()"></span>”
               </button>
             </div>
           </div>
           <span class="text-xs text-red-600" x-show="modelError" x-text="modelError"></span>
+
+          <!-- the models offered on the chat page -->
+          <ul class="mt-1 space-y-1">
+            <template x-for="m in llmForm.models" :key="'sel-' + m">
+              <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+                <input type="radio" name="active-model" :value="m" x-model="llmForm.model"
+                       class="accent-blue-600" :title="'Use ' + m + ' for new messages'"/>
+                <code class="flex-1 text-xs truncate" x-text="m"></code>
+                <span class="text-xs text-gray-400" x-show="m === llmForm.model">active</span>
+                <button type="button" @click="removeModel(m)" title="Remove from the list"
+                        class="text-gray-400 hover:text-red-600">×</button>
+              </li>
+            </template>
+            <li x-show="llmForm.models.length === 0" class="text-xs text-gray-400">
+              No models selected — add at least one.
+            </li>
+          </ul>
+          <span class="text-xs text-gray-500">
+            Only these models are offered in the chat page's model list. The radio button marks
+            the model used for new messages.
+          </span>
         </div>
 
         <label class="flex flex-col gap-1 md:col-span-2">
@@ -450,13 +476,14 @@
 
         // LLM
         providers: [],
-        llm: { provider: '', providerLabel: '', baseUrl: '', model: '', temperature: 0.7,
+        llm: { provider: '', providerLabel: '', baseUrl: '', model: '', models: [], temperature: 0.7,
                apiKeyConfigured: false, apiKeyMasked: '', apiKeyRequired: true },
-        llmForm: { provider: '', baseUrl: '', apiKey: '', model: '', temperature: 0.7 },
+        llmForm: { provider: '', baseUrl: '', apiKey: '', model: '', models: [], temperature: 0.7 },
         modelList: [],
         modelFilter: '',
         modelOpen: false,
         modelError: '',
+        modelInfo: '',
         loadingModels: false,
 
         // Tools / search
@@ -555,6 +582,7 @@
           this.llmForm.provider = s.provider;
           this.llmForm.baseUrl = s.baseUrl;
           this.llmForm.model = s.model;
+          this.llmForm.models = (s.models || (s.model ? [s.model] : [])).slice();
           this.llmForm.temperature = s.temperature;
           this.llmForm.apiKey = '';
         },
@@ -564,6 +592,7 @@
             provider: this.llmForm.provider,
             baseUrl: this.llmForm.baseUrl,
             model: this.llmForm.model,
+            models: this.llmForm.models,
             temperature: this.llmForm.temperature
           };
           if (this.llmForm.apiKey && this.llmForm.apiKey.trim()) {
@@ -577,6 +606,7 @@
           if (!preset) return;
           this.llmForm.baseUrl = preset.baseUrl;
           this.llmForm.model = preset.defaultModel || '';
+          this.llmForm.models = preset.defaultModel ? [preset.defaultModel] : [];
           this.modelList = [];
           this.modelError = '';
           await this.loadModels(false);
@@ -597,25 +627,40 @@
           }
         },
 
-        chooseModel(id) {
-          this.llmForm.model = id || '';
+        /** Adds a model to the available list (and makes it active when it is the first). */
+        addModel(id) {
+          const model = (id || '').trim();
           this.modelOpen = false;
           this.modelFilter = '';
+          if (!model) return;
+          if (!this.llmForm.models.includes(model)) {
+            this.llmForm.models.push(model);
+          }
+          if (!this.llmForm.model) {
+            this.llmForm.model = model;
+          }
+        },
+
+        removeModel(id) {
+          this.llmForm.models = this.llmForm.models.filter(m => m !== id);
+          if (this.llmForm.model === id) {
+            this.llmForm.model = this.llmForm.models[0] || '';
+          }
         },
 
         pickFirstMatch() {
           const typed = (this.modelFilter || '').trim();
           const matches = this.filteredModels();
           if (matches.length > 0) {
-            this.chooseModel(matches[0]);
+            this.addModel(matches[0]);
           } else if (typed) {
-            this.chooseModel(typed);
+            this.addModel(typed);
           }
         },
 
         async loadModels(announce) {
           if (!this.llmForm.apiKey && this.llm.apiKeyRequired && !this.llm.apiKeyConfigured) {
-            this.modelList = this.llmForm.model ? [this.llmForm.model] : [];
+            this.modelList = this.llmForm.models.slice();
             this.modelError = '';
             return;
           }
@@ -632,10 +677,13 @@
               return;
             }
             const list = (data.models || []).slice();
-            if (this.llmForm.model && !list.includes(this.llmForm.model)) {
-              list.unshift(this.llmForm.model);
+            for (const m of this.llmForm.models) {
+              if (!list.includes(m)) {
+                list.unshift(m);
+              }
             }
             this.modelList = list;
+            this.modelInfo = `${data.modelCount} models`;
             if (announce) {
               this.setStatus(`Loaded ${data.modelCount} models from ${data.baseUrl} (${data.latencyMs} ms)`, true);
             }

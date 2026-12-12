@@ -65,6 +65,17 @@ public class SettingsController {
         }
     }
 
+    /** Switches the active model to one of the models selected on the settings page. */
+    @PutMapping("/model")
+    public ResponseEntity<?> selectModel(@RequestBody(required = false) Map<String, String> body) {
+        String model = body == null ? null : body.get("model");
+        try {
+            return ResponseEntity.ok(settings.selectModel(model));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
     @PostMapping("/test-provider")
     public Map<String, Object> testProvider(@RequestBody(required = false) SettingsRequest request) {
         return probe.testProvider(request);

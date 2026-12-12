@@ -101,6 +101,47 @@ class SettingsControllerMockMvcTest {
 
     @SuppressWarnings("null")
     @Test
+    void putSettingsAcceptsAModelList() throws Exception {
+        Map<String, Object> applied = new LinkedHashMap<>();
+        applied.put("model", "gpt-4o");
+        applied.put("models", List.of("gpt-4o", "o3"));
+        when(settings.updateSettings(any(SettingsRequest.class))).thenReturn(applied);
+
+        mockMvc.perform(put("/api/settings")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"provider":"openai","model":"gpt-4o","models":["gpt-4o","o3"]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.models[0]").value("gpt-4o"))
+            .andExpect(jsonPath("$.models[1]").value("o3"));
+    }
+
+    @Test
+    void putModelSwitchesTheActiveModel() throws Exception {
+        when(settings.selectModel("o3")).thenReturn(Map.of("model", "o3"));
+
+        mockMvc.perform(put("/api/settings/model")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"o3\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.model").value("o3"));
+    }
+
+    @Test
+    void putModelRejectsAnUnavailableModel() throws Exception {
+        when(settings.selectModel("nope"))
+            .thenThrow(new IllegalArgumentException("Model 'nope' is not in the list of available models."));
+
+        mockMvc.perform(put("/api/settings/model")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"model\":\"nope\"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(containsString("not in the list")));
+    }
+
+    @SuppressWarnings("null")
+    @Test
     void testProviderPassesTheRequestThrough() throws Exception {
         when(probe.testProvider(any(SettingsRequest.class)))
             .thenReturn(Map.of("ok", true, "modelCount", 3, "latencyMs", 12));
