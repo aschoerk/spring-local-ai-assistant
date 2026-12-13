@@ -55,12 +55,15 @@ class ChatControllerMockMvcTest {
     @MockitoBean
     private ChatHistoryService history;
 
+    @MockitoBean
+    private de.aschoerk.assistant.service.ModelCapabilityService capabilities;
+
     @SuppressWarnings("null")
     @Test
     void chatWithoutConversationIdStartsANewConversation() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello there");
         when(history.createConversation("hello there")).thenReturn("new-id");
-        when(chat.chat(anyList(), eq("hello there")))
+        when(chat.chat(anyList(), eq("hello there"), anyList()))
             .thenReturn(new ChatAnswer("hi!", "mock-model", 12, 34, new java.math.BigDecimal("0.000123")));
 
         mockMvc.perform(post("/api/chat")
@@ -89,7 +92,7 @@ class ChatControllerMockMvcTest {
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
             new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
         when(history.turnsForLlm("old-id")).thenReturn(turns);
-        when(chat.chat(turns, "follow up")).thenReturn(new ChatAnswer("second answer", "mock-model", 5, 6, null));
+        when(chat.chat(eq(turns), eq("follow up"), anyList())).thenReturn(new ChatAnswer("second answer", "mock-model", 5, 6, null));
 
         mockMvc.perform(post("/api/chat")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -99,7 +102,7 @@ class ChatControllerMockMvcTest {
             .andExpect(jsonPath("$.conversationId").value("old-id"));
 
         verify(history, never()).createConversation(any());
-        verify(chat).chat(turns, "follow up");
+        verify(chat).chat(turns, "follow up", List.of());
     }
 
     @SuppressWarnings("null")
@@ -107,7 +110,7 @@ class ChatControllerMockMvcTest {
     void unknownConversationIdFallsBackToANewConversation() throws Exception {
         when(history.titleOf("gone")).thenReturn(null);
         when(history.createConversation("hello")).thenReturn("fresh");
-        when(chat.chat(anyList(), eq("hello"))).thenReturn(new ChatAnswer("hi", "mock-model", 1, 1, null));
+        when(chat.chat(anyList(), eq("hello"), anyList())).thenReturn(new ChatAnswer("hi", "mock-model", 1, 1, null));
         when(history.titleOf("fresh")).thenReturn("hello");
 
         mockMvc.perform(post("/api/chat")
@@ -188,7 +191,7 @@ class ChatControllerMockMvcTest {
             listener.onEvent("delta", Map.of("text", "hi!"));
             return new ChatAnswer("hi!", "mock-model", 1200, 34, new java.math.BigDecimal("0.00143"),
                 1024, null, ChatAnswer.COST_ESTIMATED, null);
-        }).when(chat).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class), any());
+        }).when(chat).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class), any(), anyList());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -235,7 +238,7 @@ class ChatControllerMockMvcTest {
                 .as("the chat stream must let the shell tool ask for approval")
                 .isTrue();
             return new ChatAnswer("ok", "mock-model", 1, 1, null);
-        }).when(chat).streamChat(anyList(), eq("run it"), any(ChatEventListener.class), any());
+        }).when(chat).streamChat(anyList(), eq("run it"), any(ChatEventListener.class), any(), anyList());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -252,7 +255,7 @@ class ChatControllerMockMvcTest {
     void streamEndpointReportsModelErrors() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello");
         when(history.createConversation("hello")).thenReturn("new-id");
-        when(chat.streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any()))
+        when(chat.streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any(), anyList()))
             .thenThrow(new IllegalStateException("no provider configured"));
 
         @SuppressWarnings("null")
@@ -291,7 +294,7 @@ class ChatControllerMockMvcTest {
             ChatEventListener listener = invocation.getArgument(2);
             listener.onEvent("delta", Map.of("text", "late answer"));
             return new ChatAnswer("late answer", "mock-model", 1, 1, null);
-        }).when(chat).streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any());
+        }).when(chat).streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any(), anyList());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -326,7 +329,7 @@ class ChatControllerMockMvcTest {
                 "chars", 24, "result", "cpuModel=Mock CPU", "truncated", false));
             listener.onEvent("delta", Map.of("text", "You have 8 cores."));
             return new ChatAnswer("You have 8 cores.", "mock-model", 10, 6, null);
-        }).when(chat).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class), any());
+        }).when(chat).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class), any(), anyList());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -363,7 +366,7 @@ class ChatControllerMockMvcTest {
         when(history.attachmentTexts(7L)).thenReturn(List.of(
             new de.aschoerk.assistant.history.AttachmentService.AttachmentText(
                 "notes.md", "text/markdown", "# Title\nbody")));
-        when(chat.chat(anyList(), org.mockito.ArgumentMatchers.contains("--- Attachment: notes.md")))
+        when(chat.chat(anyList(), org.mockito.ArgumentMatchers.contains("--- Attachment: notes.md"), anyList()))
             .thenReturn(new ChatAnswer("done", "mock-model", 1, 1, null));
 
         mockMvc.perform(post("/api/chat")
@@ -374,5 +377,57 @@ class ChatControllerMockMvcTest {
 
         verify(history).append("new-id", ChatHistoryService.ROLE_USER, "summarise", null,
             null, null, null, null, null, null, List.of("att-1"));
+    }
+
+    /**
+     * Images are only forwarded to the model when it is known to accept image input;
+     * a text-only model must not receive them (it would reject the request).
+     */
+    @SuppressWarnings("null")
+    @Test
+    void imagesAreForwardedOnlyWhenTheModelSupportsThem() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("look");
+        when(history.createConversation("look")).thenReturn("new-id");
+        when(history.append("new-id", ChatHistoryService.ROLE_USER, "look", null,
+            null, null, null, null, null, null, List.of("img-1"))).thenReturn(9L);
+        when(history.attachmentTexts(9L)).thenReturn(List.of());
+        when(settings.currentModel()).thenReturn("vision-model");
+        when(capabilities.supportsImages(any(), eq("vision-model"))).thenReturn(true);
+        when(history.attachmentImages(9L)).thenReturn(List.of(
+            new de.aschoerk.assistant.history.AttachmentService.AttachmentImage(
+                "shot.png", "image/png", "QUJD")));
+        when(chat.chat(anyList(), any(), anyList()))
+            .thenReturn(new ChatAnswer("a cat", "vision-model", 1, 1, null));
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"look\",\"attachmentIds\":[\"img-1\"]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply").value("a cat"));
+
+        verify(chat).chat(anyList(), any(),
+            org.mockito.ArgumentMatchers.argThat(list -> list != null && list.size() == 1));
+    }
+
+    @SuppressWarnings("null")
+    @Test
+    void imagesAreNotForwardedToATextOnlyModel() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("look");
+        when(history.createConversation("look")).thenReturn("new-id");
+        when(history.append("new-id", ChatHistoryService.ROLE_USER, "look", null,
+            null, null, null, null, null, null, List.of("img-1"))).thenReturn(9L);
+        when(history.attachmentTexts(9L)).thenReturn(List.of());
+        when(settings.currentModel()).thenReturn("text-model");
+        when(capabilities.supportsImages(any(), eq("text-model"))).thenReturn(false);
+        when(chat.chat(anyList(), any(), anyList()))
+            .thenReturn(new ChatAnswer("cannot see it", "text-model", 1, 1, null));
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"look\",\"attachmentIds\":[\"img-1\"]}"))
+            .andExpect(status().isOk());
+
+        verify(chat).chat(anyList(), any(), eq(List.of()));
+        verify(history, never()).attachmentImages(9L);
     }
 }

@@ -150,4 +150,40 @@ class AttachmentServiceTest {
     void unknownAttachmentReadsAsNull() throws Exception {
         assertThat(service.read("does-not-exist")).isNull();
     }
+
+    @Test
+    void imagesForMessageReturnsBase64EncodedImagesOnly() throws Exception {
+        String png = (String) service.store(new MockMultipartFile("file", "shot.png",
+            "image/png", new byte[] {(byte) 0x89, 'P', 'N', 'G'})).get("id");
+        String txt = (String) service.store(new MockMultipartFile("file", "notes.txt",
+            "text/plain", "hello".getBytes(StandardCharsets.UTF_8))).get("id");
+        service.linkToMessage(List.of(png, txt), "conv-1", 5L);
+
+        List<AttachmentService.AttachmentImage> images = service.imagesForMessage(5L);
+
+        assertThat(images).hasSize(1);
+        assertThat(images.get(0).filename()).isEqualTo("shot.png");
+        assertThat(images.get(0).mimeType()).isEqualTo("image/png");
+        assertThat(images.get(0).base64()).isEqualTo(
+            java.util.Base64.getEncoder().encodeToString(new byte[] {(byte) 0x89, 'P', 'N', 'G'}));
+    }
+
+    @Test
+    void imagesLargerThanTheLimitAreSkipped() throws Exception {
+        props.getAttachments().setMaxImageBytes(2);
+        String png = (String) service.store(new MockMultipartFile("file", "big.png",
+            "image/png", new byte[] {(byte) 0x89, 'P', 'N', 'G'})).get("id");
+        service.linkToMessage(List.of(png), "conv-1", 6L);
+
+        assertThat(service.imagesForMessage(6L)).isEmpty();
+    }
+
+    @Test
+    void isImageRecognizesTheSupportedTypes() {
+        assertThat(AttachmentService.isImage("image/png")).isTrue();
+        assertThat(AttachmentService.isImage("image/jpeg")).isTrue();
+        assertThat(AttachmentService.isImage("image/webp")).isTrue();
+        assertThat(AttachmentService.isImage("text/plain")).isFalse();
+        assertThat(AttachmentService.isImage(null)).isFalse();
+    }
 }

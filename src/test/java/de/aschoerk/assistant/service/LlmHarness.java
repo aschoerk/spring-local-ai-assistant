@@ -86,4 +86,10 @@ final class LlmHarness {
                           ChatEventListener listener, String conversationId) {
         return chat.streamChat(history, message, listener, conversationId);
     }
+
+    ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                          ChatEventListener listener, String conversationId,
+                          List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images) {
+        return chat.streamChat(history, message, listener, conversationId, images);
+    }
 }

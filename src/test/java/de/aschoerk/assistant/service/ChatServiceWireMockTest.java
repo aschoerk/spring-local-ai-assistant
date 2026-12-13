@@ -454,6 +454,30 @@ class ChatServiceWireMockTest {
     }
 
     /**
+     * Images attached to the current message are sent as multimodal {@code input_image}
+     * parts, so a vision-capable model actually sees them instead of only their names.
+     */
+    @Test
+    void imagesAreSentAsMultimodalInput(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images = List.of(
+            new de.aschoerk.assistant.history.AttachmentService.AttachmentImage(
+                "shot.png", "image/png", "QUJD"));
+
+        assertThat(service.streamChat(List.of(), "what is in this picture?", (type, data) -> { },
+            "conv-1", images).content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"input_image\""))
+            .withRequestBody(containing("data:image/png;base64,QUJD"))
+            .withRequestBody(containing("\"type\":\"input_text\"")));
+    }
+
+    /**
      * A model that never stops calling tools must not fail the whole answer: after the
      * round limit the tools are withheld and one final round asks for a summary.
      */

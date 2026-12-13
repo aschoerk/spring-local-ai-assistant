@@ -44,7 +44,9 @@ public class SystemPromptBuilder {
     private static final String SYSTEM_PROMPT_ATTACHMENTS =
         " The user can attach files to a message. Use listAttachments to see them, readAttachment " +
         "to read text files, and convertAttachment to extract text from PDFs, Office documents and " +
-        "images (OCR) before answering questions about them.";
+        "images (OCR) before answering questions about them. When the active model can read images, " +
+        "attached pictures are sent to you directly as image input — describe and reason about them " +
+        "from what you see rather than from their file names.";
 
     private final AppProperties props;
     private final ToolRegistry tools;

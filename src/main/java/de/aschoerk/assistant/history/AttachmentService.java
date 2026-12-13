@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -161,6 +162,52 @@ public class AttachmentService {
         return result;
     }
 
+    /**
+     * Image attachments of a message, base64-encoded so they can be sent to a
+     * multimodal model as {@code input_image} parts. Images larger than
+     * {@code app.attachments.max-image-bytes} are skipped (the model is told so).
+     */
+    @Transactional(readOnly = true)
+    public List<AttachmentImage> imagesForMessage(Long messageId) {
+        List<AttachmentImage> result = new ArrayList<>();
+        if (messageId == null) {
+            return result;
+        }
+        long max = props.getAttachments().getMaxImageBytes();
+        Path dir = props.getAttachments().directory();
+        for (AttachmentEntity a : attachments.findByMessageIdOrderByCreatedAtAsc(messageId)) {
+            if (!isImage(a.getMimeType())) {
+                continue;
+            }
+            if (max > 0 && a.getSizeBytes() > max) {
+                LOG.info("Skipping image attachment {} ({} bytes > {} byte limit)",
+                    a.getFilename(), a.getSizeBytes(), max);
+                continue;
+            }
+            Path file = dir.resolve(a.getStoredPath()).normalize();
+            if (!file.startsWith(dir) || !Files.isRegularFile(file)) {
+                continue;
+            }
+            try {
+                result.add(new AttachmentImage(a.getFilename(), a.getMimeType(),
+                    Base64.getEncoder().encodeToString(Files.readAllBytes(file))));
+            } catch (IOException e) {
+                LOG.warn("Could not read image attachment {}: {}", a.getFilename(), e.getMessage());
+            }
+        }
+        return result;
+    }
+
+    /** True for MIME types a multimodal model can accept as an image. */
+    public static boolean isImage(String mimeType) {
+        if (mimeType == null) {
+            return false;
+        }
+        String m = mimeType.toLowerCase(Locale.ROOT);
+        return m.equals("image/png") || m.equals("image/jpeg") || m.equals("image/jpg")
+            || m.equals("image/gif") || m.equals("image/webp");
+    }
+
     /** The stored bytes of an attachment, or {@code null} when the id is unknown. */
     @Transactional(readOnly = true)
     public StoredFile read(String id) throws IOException {
@@ -231,6 +278,10 @@ public class AttachmentService {
 
     /** Text of one attachment, as handed to the model. */
     public record AttachmentText(String filename, String mimeType, String text) {
+    }
+
+    /** One image attachment, base64-encoded for a multimodal model. */
+    public record AttachmentImage(String filename, String mimeType, String base64) {
     }
 
     /** Bytes of one attachment, for the download endpoint. */

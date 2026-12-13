@@ -5,6 +5,7 @@ import de.aschoerk.assistant.service.ChatAnswer;
 import de.aschoerk.assistant.service.ChatEventListener;
 import de.aschoerk.assistant.service.ChatService;
 import de.aschoerk.assistant.service.LlmSettingsService;
+import de.aschoerk.assistant.service.ModelCapabilityService;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +48,7 @@ public class ChatController {
     private final ChatService chat;
     private final LlmSettingsService settings;
     private final ChatHistoryService history;
+    private final ModelCapabilityService capabilities;
     private final Duration heartbeatInterval;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -58,10 +60,12 @@ public class ChatController {
     });
 
     public ChatController(ChatService chat, LlmSettingsService settings, ChatHistoryService history,
+                          ModelCapabilityService capabilities,
                           @Value("${app.sse-heartbeat:15s}") Duration heartbeatInterval) {
         this.chat = chat;
         this.settings = settings;
         this.history = history;
+        this.capabilities = capabilities;
         this.heartbeatInterval = heartbeatInterval == null ? Duration.ZERO : heartbeatInterval;
     }
 
@@ -86,7 +90,7 @@ public class ChatController {
 
         ChatAnswer answer;
         try {
-            answer = chat.chat(prepared.turns(), prepared.modelMessage());
+            answer = chat.chat(prepared.turns(), prepared.modelMessage(), prepared.images());
         } catch (Exception e) {
             String reply = "Error calling model (" + settings.describeCurrent() + "): " + e.getMessage();
             answer = new ChatAnswer(reply, settings.currentModel(), null, null, null);
@@ -144,7 +148,7 @@ public class ChatController {
                 // reach the browser. A method reference would fall back to the default
                 // (non-interactive) and silently skip every approval.
                 ChatAnswer answer = chat.streamChat(prepared.turns(), prepared.modelMessage(), stream,
-                    prepared.conversationId());
+                    prepared.conversationId(), prepared.images());
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
@@ -243,7 +247,13 @@ public class ChatController {
         // extracted text of the attachments of this turn.
         String modelMessage = ChatService.withAttachments(message,
             history.attachmentTexts(userMessageId));
-        return new PreparedChat(conversationId, turns, modelMessage);
+        // Images are only sent when the active model can actually read them; otherwise the
+        // model would reject the request. The text extraction above still applies.
+        List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images =
+            capabilities.supportsImages(settings.current(), settings.currentModel())
+                ? history.attachmentImages(userMessageId)
+                : List.of();
+        return new PreparedChat(conversationId, turns, modelMessage, images);
     }
 
     /** The payload both chat endpoints return/report once the answer is complete. */
@@ -367,8 +377,8 @@ public class ChatController {
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
-
     private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns,
-                                String modelMessage) {
+                                String modelMessage,
+                                List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images) {
     }
 }

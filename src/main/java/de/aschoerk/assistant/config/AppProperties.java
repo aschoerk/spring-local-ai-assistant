@@ -262,6 +262,11 @@ public class AppProperties {
         private int maxTextChars = 100_000;
         /** Attachments allowed on a single message. */
         private int maxPerMessage = 10;
+        /**
+         * Largest image sent to a multimodal model as {@code input_image}. Larger images
+         * are skipped (the model is told so) to keep the request size sane.
+         */
+        private long maxImageBytes = 5L * 1024 * 1024;
 
         public String getDir() { return dir; }
         public void setDir(String dir) { this.dir = dir; }
@@ -271,6 +276,8 @@ public class AppProperties {
         public void setMaxTextChars(int maxTextChars) { this.maxTextChars = maxTextChars; }
         public int getMaxPerMessage() { return maxPerMessage; }
         public void setMaxPerMessage(int maxPerMessage) { this.maxPerMessage = maxPerMessage; }
+        public long getMaxImageBytes() { return maxImageBytes; }
+        public void setMaxImageBytes(long maxImageBytes) { this.maxImageBytes = maxImageBytes; }
 
         /** Absolute, normalized storage directory. */
         public Path directory() {

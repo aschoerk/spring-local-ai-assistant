@@ -67,6 +67,12 @@ public class ChatService {
         return streamChat(history, message, ChatEventListener.NOOP);
     }
 
+    /** Blocking variant that also sends the images of the current message. */
+    public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message,
+                           List<AttachmentService.AttachmentImage> images) {
+        return streamChat(history, message, ChatEventListener.NOOP, null, images);
+    }
+
     /**
      * Streams an answer while executing the tools the model asks for. The method blocks
      * until the answer is complete and reports progress through {@code listener}:
@@ -79,7 +85,7 @@ public class ChatService {
      */
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener) {
-        return streamChat(history, message, listener, null);
+        return streamChat(history, message, listener, null, List.of());
     }
 
     /**
@@ -88,6 +94,17 @@ public class ChatService {
      */
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener, String conversationId) {
+        return streamChat(history, message, listener, conversationId, List.of());
+    }
+
+    /**
+     * Streaming variant that additionally sends the images attached to the current
+     * message as multimodal {@code input_image} parts, so a vision-capable model can
+     * actually see them.
+     */
+    public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                                 ChatEventListener listener, String conversationId,
+                                 List<AttachmentService.AttachmentImage> images) {
         AiSettings active = settings.current();
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
         String validation = settings.validate(active);
@@ -101,7 +118,7 @@ public class ChatService {
         String persona = prompts.loadPersona();
         String systemPrompt = prompts.build(persona);
 
-        List<Map<String, Object>> input = conversationInput(history, message);
+        List<Map<String, Object>> input = conversationInput(history, message, images);
         List<Map<String, Object>> toolSchemas = tools.schemas();
         StringBuilder answer = new StringBuilder();
         UsageTotals totals = new UsageTotals();
@@ -166,18 +183,23 @@ public class ChatService {
 
     /** Builds the {@code input[]} array from the history plus the new user message. */
     private static List<Map<String, Object>> conversationInput(
-            List<ChatHistoryService.ChatTurn> history, String message) {
+            List<ChatHistoryService.ChatTurn> history, String message,
+            List<AttachmentService.AttachmentImage> images) {
         List<Map<String, Object>> input = new ArrayList<>();
         if (history != null) {
             for (ChatHistoryService.ChatTurn turn : history) {
                 if (turn.content() == null || turn.content().isBlank()) {
                     continue;
                 }
-                input.add(Map.of("role", turn.isUser() ? "user" : "assistant",
-                    "content", withAttachments(turn.content(), turn.attachments())));
+                String content = withAttachments(turn.content(), turn.attachments());
+                if (turn.isUser()) {
+                    input.add(ConversationItems.userMessageItem(content, turn.images()));
+                } else {
+                    input.add(Map.of("role", "assistant", "content", content));
+                }
             }
         }
-        input.add(Map.of("role", "user", "content", message));
+        input.add(ConversationItems.userMessageItem(message, images));
         return input;
     }
 

@@ -32,9 +32,15 @@ public class ChatHistoryService {
     public static final String ROLE_ASSISTANT = "assistant";
 
     /** A stored message reduced to what the LLM client needs. */
-    public record ChatTurn(String role, String content, List<AttachmentService.AttachmentText> attachments) {
+    public record ChatTurn(String role, String content,
+                           List<AttachmentService.AttachmentText> attachments,
+                           List<AttachmentService.AttachmentImage> images) {
         public ChatTurn(String role, String content) {
-            this(role, content, List.of());
+            this(role, content, List.of(), List.of());
+        }
+
+        public ChatTurn(String role, String content, List<AttachmentService.AttachmentText> attachments) {
+            this(role, content, attachments, List.of());
         }
 
         public boolean isUser() {
@@ -189,7 +195,9 @@ public class ChatHistoryService {
                 break;
             }
             chars += length;
-            turns.add(new ChatTurn(m.getRole(), m.getContent(), attachments.textsForMessage(m.getId())));
+            turns.add(new ChatTurn(m.getRole(), m.getContent(),
+                attachments.textsForMessage(m.getId()),
+                attachments.imagesForMessage(m.getId())));
         }
         Collections.reverse(turns);
         return turns;
@@ -199,6 +207,12 @@ public class ChatHistoryService {
     @Transactional(readOnly = true)
     public List<AttachmentService.AttachmentText> attachmentTexts(Long messageId) {
         return messageId == null ? List.of() : attachments.textsForMessage(messageId);
+    }
+
+    /** Image attachments of one stored message, base64-encoded for a multimodal model. */
+    @Transactional(readOnly = true)
+    public List<AttachmentService.AttachmentImage> attachmentImages(Long messageId) {
+        return messageId == null ? List.of() : attachments.imagesForMessage(messageId);
     }
 
     // ------------------------------------------------------------------ mutations

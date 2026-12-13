@@ -82,6 +82,8 @@ app:
     max-file-bytes: ${ATTACHMENTS_MAX_FILE_BYTES:20971520}
     max-text-chars: ${ATTACHMENTS_MAX_TEXT_CHARS:100000}
     max-per-message: ${ATTACHMENTS_MAX_PER_MESSAGE:10}
+    # Largest image sent to a multimodal model as input_image (larger ones are skipped).
+    max-image-bytes: ${ATTACHMENTS_MAX_IMAGE_BYTES:5242880}
   # Local SearXNG instance. It must expose the JSON API:
   # add `json` to search.formats in its settings.yml and restart searxng.
   search:

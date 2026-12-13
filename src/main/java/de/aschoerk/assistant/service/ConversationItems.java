@@ -1,5 +1,8 @@
 package de.aschoerk.assistant.service;
 
+import de.aschoerk.assistant.history.AttachmentService;
+
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +31,33 @@ final class ConversationItems {
         message.put("type", "message");
         message.put("role", "assistant");
         message.put("content", List.of(Map.of("type", "output_text", "text", text)));
+        return message;
+    }
+
+    /**
+     * A user message item. When {@code images} is non-empty the content becomes a list of
+     * parts — the text plus one {@code input_image} per image — so a multimodal model
+     * actually sees the pictures instead of only their file names.
+     */
+    static Map<String, Object> userMessageItem(String text,
+                                               List<AttachmentService.AttachmentImage> images) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("type", "message");
+        message.put("role", "user");
+        if (images == null || images.isEmpty()) {
+            message.put("content", text);
+            return message;
+        }
+        List<Map<String, Object>> parts = new ArrayList<>();
+        if (text != null && !text.isBlank()) {
+            parts.add(Map.of("type", "input_text", "text", text));
+        }
+        for (AttachmentService.AttachmentImage image : images) {
+            parts.add(Map.of(
+                "type", "input_image",
+                "image_url", "data:" + image.mimeType() + ";base64," + image.base64()));
+        }
+        message.put("content", parts);
         return message;
     }
 

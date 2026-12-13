@@ -290,9 +290,15 @@ downloaded again from the message bubble.
 | `ATTACHMENTS_MAX_FILE_BYTES`   | `20971520`    | largest accepted upload (20 MB)                |
 | `ATTACHMENTS_MAX_TEXT_CHARS`   | `100000`      | characters of extracted text handed to the model |
 | `ATTACHMENTS_MAX_PER_MESSAGE`  | `10`          | attachments allowed on one message             |
+| `ATTACHMENTS_MAX_IMAGE_BYTES`  | `5242880`     | largest image sent to a multimodal model (5 MB) |
 
-Text-like files are decoded once and their text is added to the model input. For files
-the model cannot read directly it can call the attachment tools:
+Text-like files are decoded once and their text is added to the model input. **Images**
+(png, jpeg, gif, webp) are sent to the model as real multimodal `input_image` parts, so a
+vision-capable model sees the picture itself. This only happens when the provider's
+`/models` list reports image input for the active model (`architecture.input_modalities`
+or `input_modalities` containing `image`); a text-only model never receives images, and
+the file is still available through the tools below. For files the model cannot read
+directly it can call the attachment tools:
 
 | Tool                | Purpose                                                              |
 |---------------------|----------------------------------------------------------------------|
