@@ -14,6 +14,7 @@ import de.aschoerk.assistant.service.ChatEventListener;
 public final class ToolInvocationContext {
 
     private static final ThreadLocal<ChatEventListener> LISTENER = new ThreadLocal<>();
+    private static final ThreadLocal<String> CONVERSATION = new ThreadLocal<>();
 
     private ToolInvocationContext() {
     }
@@ -21,6 +22,11 @@ public final class ToolInvocationContext {
     /** The listener of the current tool call, or {@code null} outside a chat turn. */
     public static ChatEventListener listener() {
         return LISTENER.get();
+    }
+
+    /** The conversation the current tool call belongs to, or {@code null} outside a chat turn. */
+    public static String conversationId() {
+        return CONVERSATION.get();
     }
 
     /** Runs {@code action} with {@code listener} visible to the tools it calls. */
@@ -38,6 +44,28 @@ public final class ToolInvocationContext {
                 LISTENER.remove();
             } else {
                 LISTENER.set(previous);
+            }
+        }
+    }
+
+    /**
+     * Runs {@code action} with {@code conversationId} visible to the tools it calls, so
+     * the attachment tools can list and read the files of the current chat.
+     */
+    public static <T> T withConversation(String conversationId, java.util.function.Supplier<T> action) {
+        String previous = CONVERSATION.get();
+        if (conversationId == null) {
+            CONVERSATION.remove();
+        } else {
+            CONVERSATION.set(conversationId);
+        }
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                CONVERSATION.remove();
+            } else {
+                CONVERSATION.set(previous);
             }
         }
     }

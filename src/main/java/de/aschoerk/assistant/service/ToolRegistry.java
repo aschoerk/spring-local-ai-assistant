@@ -2,6 +2,7 @@ package de.aschoerk.assistant.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.ShellTools;
@@ -39,9 +40,11 @@ public class ToolRegistry {
                         WebFetchTools webFetchTools,
                         SystemTools systemTools,
                         FileTools fileTools,
-                        ShellTools shellTools) {
+                        ShellTools shellTools,
+                        AttachmentTools attachmentTools) {
         ToolCallback[] found = MethodToolCallbackProvider.builder()
-            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, shellTools)
+            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, shellTools,
+                attachmentTools)
             .build()
             .getToolCallbacks();
         this.toolCallbacks = new ToolCallback[found.length];

@@ -32,7 +32,11 @@ public class ChatHistoryService {
     public static final String ROLE_ASSISTANT = "assistant";
 
     /** A stored message reduced to what the LLM client needs. */
-    public record ChatTurn(String role, String content) {
+    public record ChatTurn(String role, String content, List<AttachmentService.AttachmentText> attachments) {
+        public ChatTurn(String role, String content) {
+            this(role, content, List.of());
+        }
+
         public boolean isUser() {
             return ROLE_USER.equals(role);
         }
@@ -40,14 +44,17 @@ public class ChatHistoryService {
 
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
+    private final AttachmentService attachments;
     private final int maxHistoryMessages;
     private final int maxHistoryChars;
 
     public ChatHistoryService(ConversationRepository conversations,
                               ChatMessageRepository messages,
+                              AttachmentService attachments,
                               AppProperties props) {
         this.conversations = conversations;
         this.messages = messages;
+        this.attachments = attachments;
         this.maxHistoryMessages = Math.max(2, props.getChatHistory().getMaxHistoryMessages());
         this.maxHistoryChars = Math.max(1, props.getChatHistory().getMaxHistoryChars());
     }
@@ -120,6 +127,7 @@ public class ChatHistoryService {
             turn.put("avgPromptTokens", m.getAvgPromptTokens());
             turn.put("medianPromptTokens", m.getMedianPromptTokens());
             turn.put("createdAt", m.getCreatedAt());
+            turn.put("attachments", attachments.forMessage(m.getId()));
             turns.add(turn);
 
             if (m.getPromptTokens() != null) {
@@ -181,10 +189,16 @@ public class ChatHistoryService {
                 break;
             }
             chars += length;
-            turns.add(new ChatTurn(m.getRole(), m.getContent()));
+            turns.add(new ChatTurn(m.getRole(), m.getContent(), attachments.textsForMessage(m.getId())));
         }
         Collections.reverse(turns);
         return turns;
+    }
+
+    /** Attachments of one stored message reduced to what the model needs. */
+    @Transactional(readOnly = true)
+    public List<AttachmentService.AttachmentText> attachmentTexts(Long messageId) {
+        return messageId == null ? List.of() : attachments.textsForMessage(messageId);
     }
 
     // ------------------------------------------------------------------ mutations
@@ -234,6 +248,20 @@ public class ChatHistoryService {
                        Integer promptTokens, Integer completionTokens,
                        Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd,
                        ChatAnswer.RoundStats rounds) {
+        return append(conversationId, role, content, model, promptTokens, completionTokens,
+            cacheReadTokens, cacheWriteTokens, costUsd, rounds, null);
+    }
+
+    /**
+     * Appends a turn and links the given uploaded attachments to the stored message.
+     *
+     * @return id of the stored message, or {@code null} when the conversation is unknown
+     */
+    @Transactional
+    public Long append(String conversationId, String role, String content, String model,
+                       Integer promptTokens, Integer completionTokens,
+                       Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd,
+                       ChatAnswer.RoundStats rounds, List<String> attachmentIds) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
             return null;
@@ -248,6 +276,10 @@ public class ChatHistoryService {
             rounds == null ? null : rounds.avgPromptTokens(),
             rounds == null ? null : rounds.medianPromptTokens(), now));
 
+        if (attachmentIds != null && !attachmentIds.isEmpty()) {
+            attachments.linkToMessage(attachmentIds, conversationId, saved.getId());
+        }
+
         Conversation c = found.get();
         c.touch(now);
         conversations.save(c);
@@ -259,6 +291,7 @@ public class ChatHistoryService {
         if (!conversations.existsById(id)) {
             return false;
         }
+        attachments.deleteForConversation(id);
         messages.deleteByConversationId(id);
         conversations.deleteById(id);
         return true;
@@ -306,7 +339,7 @@ public class ChatHistoryService {
     }
 
     /** One stored message as the UI sees it. */
-    private static Map<String, Object> messageView(ChatMessageEntity m) {
+    private Map<String, Object> messageView(ChatMessageEntity m) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", m.getId());
         view.put("role", m.getRole());
@@ -320,6 +353,7 @@ public class ChatHistoryService {
         view.put("avgPromptTokens", m.getAvgPromptTokens());
         view.put("medianPromptTokens", m.getMedianPromptTokens());
         view.put("createdAt", m.getCreatedAt());
+        view.put("attachments", attachments.forMessage(m.getId()));
         return view;
     }
 

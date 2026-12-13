@@ -29,7 +29,7 @@ final class ToolCallExecutor {
 
     /** Runs one tool, reports it to the UI and appends its result to the conversation. */
     void execute(ToolCallDraft draft, List<Map<String, Object>> input,
-                 ChatEventListener listener, int[] fetchCalls) {
+                 ChatEventListener listener, int[] fetchCalls, String conversationId) {
         String id = draft.resolvedId();
         String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
 
@@ -52,9 +52,11 @@ final class ToolCallExecutor {
             }
             try {
                 // Tools that need to talk to the UI (the shell approval question) read the
-                // listener from here; Spring AI cannot pass it as a tool argument.
-                result = ToolInvocationContext.withListener(listener,
-                    () -> tools.execute(draft.name, arguments));
+                // listener from here; Spring AI cannot pass it as a tool argument. The
+                // conversation id lets the attachment tools find the current chat's files.
+                result = ToolInvocationContext.withConversation(conversationId,
+                    () -> ToolInvocationContext.withListener(listener,
+                        () -> tools.execute(draft.name, arguments)));
             } catch (RuntimeException | Error e) {
                 ok = false;
                 result = "Tool '" + draft.name + "' failed: " + Texts.rootMessage(e);

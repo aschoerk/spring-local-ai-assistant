@@ -75,7 +75,8 @@ class ChatControllerMockMvcTest {
             .andExpect(jsonPath("$.completionTokens").value(34))
             .andExpect(jsonPath("$.costUsd").value(0.000123));
 
-        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
+        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null,
+            null, null, null, null, null, null, List.of());
         verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model",
             12, 34, null, null, new java.math.BigDecimal("0.000123"), null);
     }
@@ -187,7 +188,7 @@ class ChatControllerMockMvcTest {
             listener.onEvent("delta", Map.of("text", "hi!"));
             return new ChatAnswer("hi!", "mock-model", 1200, 34, new java.math.BigDecimal("0.00143"),
                 1024, null, ChatAnswer.COST_ESTIMATED, null);
-        }).when(chat).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class));
+        }).when(chat).streamChat(anyList(), eq("hello there"), any(ChatEventListener.class), any());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -212,7 +213,8 @@ class ChatControllerMockMvcTest {
             .contains("\"cacheReadTokens\":1024")
             .contains("\"costSource\":\"estimated\"");
 
-        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null);
+        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "hello there", null,
+            null, null, null, null, null, null, List.of());
         verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "hi!", "mock-model",
             1200, 34, 1024, null, new java.math.BigDecimal("0.00143"), null);
     }
@@ -233,7 +235,7 @@ class ChatControllerMockMvcTest {
                 .as("the chat stream must let the shell tool ask for approval")
                 .isTrue();
             return new ChatAnswer("ok", "mock-model", 1, 1, null);
-        }).when(chat).streamChat(anyList(), eq("run it"), any(ChatEventListener.class));
+        }).when(chat).streamChat(anyList(), eq("run it"), any(ChatEventListener.class), any());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -250,7 +252,7 @@ class ChatControllerMockMvcTest {
     void streamEndpointReportsModelErrors() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello");
         when(history.createConversation("hello")).thenReturn("new-id");
-        when(chat.streamChat(anyList(), eq("hello"), any(ChatEventListener.class)))
+        when(chat.streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any()))
             .thenThrow(new IllegalStateException("no provider configured"));
 
         @SuppressWarnings("null")
@@ -289,7 +291,7 @@ class ChatControllerMockMvcTest {
             ChatEventListener listener = invocation.getArgument(2);
             listener.onEvent("delta", Map.of("text", "late answer"));
             return new ChatAnswer("late answer", "mock-model", 1, 1, null);
-        }).when(chat).streamChat(anyList(), eq("hello"), any(ChatEventListener.class));
+        }).when(chat).streamChat(anyList(), eq("hello"), any(ChatEventListener.class), any());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -324,7 +326,7 @@ class ChatControllerMockMvcTest {
                 "chars", 24, "result", "cpuModel=Mock CPU", "truncated", false));
             listener.onEvent("delta", Map.of("text", "You have 8 cores."));
             return new ChatAnswer("You have 8 cores.", "mock-model", 10, 6, null);
-        }).when(chat).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class));
+        }).when(chat).streamChat(anyList(), eq("which cpu?"), any(ChatEventListener.class), any());
 
         @SuppressWarnings("null")
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
@@ -345,5 +347,32 @@ class ChatControllerMockMvcTest {
             .contains("\"ok\":true")
             .contains("\"result\":\"cpuModel=Mock CPU\"")
             .contains("You have 8 cores.");
+    }
+
+    /**
+     * Attachments uploaded beforehand are linked to the stored user message and their
+     * extracted text is added to the message the model receives.
+     */
+    @SuppressWarnings("null")
+    @Test
+    void chatLinksAttachmentsAndAddsTheirTextToTheModelInput() throws Exception {
+        when(history.titleOf("new-id")).thenReturn("summarise");
+        when(history.createConversation("summarise")).thenReturn("new-id");
+        when(history.append("new-id", ChatHistoryService.ROLE_USER, "summarise", null,
+            null, null, null, null, null, null, List.of("att-1"))).thenReturn(7L);
+        when(history.attachmentTexts(7L)).thenReturn(List.of(
+            new de.aschoerk.assistant.history.AttachmentService.AttachmentText(
+                "notes.md", "text/markdown", "# Title\nbody")));
+        when(chat.chat(anyList(), org.mockito.ArgumentMatchers.contains("--- Attachment: notes.md")))
+            .thenReturn(new ChatAnswer("done", "mock-model", 1, 1, null));
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"summarise\",\"attachmentIds\":[\"att-1\"]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply").value("done"));
+
+        verify(history).append("new-id", ChatHistoryService.ROLE_USER, "summarise", null,
+            null, null, null, null, null, null, List.of("att-1"));
     }
 }

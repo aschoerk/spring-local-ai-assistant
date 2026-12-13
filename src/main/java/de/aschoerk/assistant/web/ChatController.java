@@ -75,15 +75,18 @@ public class ChatController {
     public Map<String, Object> chat(@RequestBody(required = false) ChatRequest body) {
         ChatRequest request = body == null ? new ChatRequest("", null) : body;
         String message = request.message() == null ? "" : request.message().trim();
-        if (message.isBlank()) {
+        if (message.isBlank() && request.attachmentIds().isEmpty()) {
             return Map.of("reply", "Please send a message.");
         }
+        if (message.isBlank()) {
+            message = "(see attached files)";
+        }
 
-        PreparedChat prepared = prepareChat(request.conversationId(), message);
+        PreparedChat prepared = prepareChat(request.conversationId(), message, request.attachmentIds());
 
         ChatAnswer answer;
         try {
-            answer = chat.chat(prepared.turns(), message);
+            answer = chat.chat(prepared.turns(), prepared.modelMessage());
         } catch (Exception e) {
             String reply = "Error calling model (" + settings.describeCurrent() + "): " + e.getMessage();
             answer = new ChatAnswer(reply, settings.currentModel(), null, null, null);
@@ -110,15 +113,18 @@ public class ChatController {
         SseEmitter emitter = new SseEmitter(0L);
         SseStream stream = new SseStream(emitter);
 
-        if (message.isBlank()) {
+        if (message.isBlank() && request.attachmentIds().isEmpty()) {
             stream.send("error", Map.of("message", "Please send a message."));
             emitter.complete();
             return emitter;
         }
+        if (message.isBlank()) {
+            message = "(see attached files)";
+        }
 
         PreparedChat prepared;
         try {
-            prepared = prepareChat(request.conversationId(), message);
+            prepared = prepareChat(request.conversationId(), message, request.attachmentIds());
         } catch (RuntimeException e) {
             stream.send("error", Map.of("message", errorMessage(e)));
             emitter.complete();
@@ -137,7 +143,8 @@ public class ChatController {
                 // interactive() to true, which is what makes the shell approval question
                 // reach the browser. A method reference would fall back to the default
                 // (non-interactive) and silently skip every approval.
-                ChatAnswer answer = chat.streamChat(prepared.turns(), message, stream);
+                ChatAnswer answer = chat.streamChat(prepared.turns(), prepared.modelMessage(), stream,
+                    prepared.conversationId());
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
@@ -216,10 +223,11 @@ public class ChatController {
     // -------------------------------------------------------------------- helpers
 
     /**
-     * Resolves or starts the conversation, records the user message and returns the
-     * id plus the previous turns that go into the model context.
+     * Resolves or starts the conversation, records the user message (with its
+     * attachments) and returns the id plus the previous turns that go into the model
+     * context.
      */
-    private PreparedChat prepareChat(String requestedId, String message) {
+    private PreparedChat prepareChat(String requestedId, String message, List<String> attachmentIds) {
         String conversationId;
         List<ChatHistoryService.ChatTurn> turns;
         if (requestedId != null && !requestedId.isBlank() && history.titleOf(requestedId) != null) {
@@ -229,8 +237,13 @@ public class ChatController {
             conversationId = history.createConversation(message);
             turns = List.of();
         }
-        history.append(conversationId, ChatHistoryService.ROLE_USER, message, null);
-        return new PreparedChat(conversationId, turns);
+        Long userMessageId = history.append(conversationId, ChatHistoryService.ROLE_USER, message, null,
+            null, null, null, null, null, null, attachmentIds);
+        // The stored content stays the plain message; the model additionally receives the
+        // extracted text of the attachments of this turn.
+        String modelMessage = ChatService.withAttachments(message,
+            history.attachmentTexts(userMessageId));
+        return new PreparedChat(conversationId, turns, modelMessage);
     }
 
     /** The payload both chat endpoints return/report once the answer is complete. */
@@ -355,6 +368,7 @@ public class ChatController {
     }
 
 
-    private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns) {
+    private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns,
+                                String modelMessage) {
     }
 }

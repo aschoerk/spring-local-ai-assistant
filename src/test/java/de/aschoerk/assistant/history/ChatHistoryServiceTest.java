@@ -25,11 +25,15 @@ class ChatHistoryServiceTest {
     @Autowired
     private ChatMessageRepository messages;
 
+    @Autowired
+    private AttachmentRepository attachmentRepository;
+
     private ChatHistoryService history;
 
     @BeforeEach
     void setUp() {
-        history = new ChatHistoryService(conversations, messages, new AppProperties());
+        history = new ChatHistoryService(conversations, messages,
+            new AttachmentService(attachmentRepository, new AppProperties()), new AppProperties());
     }
 
     @SuppressWarnings("null")
@@ -94,7 +98,8 @@ class ChatHistoryServiceTest {
     void historyWindowIsLimited() {
         AppProperties props = new AppProperties();
         props.getChatHistory().setMaxHistoryMessages(2);
-        ChatHistoryService limited = new ChatHistoryService(conversations, messages, props);
+        ChatHistoryService limited = new ChatHistoryService(conversations, messages,
+            new AttachmentService(attachmentRepository, props), props);
         String id = limited.createConversation("long chat");
         for (int i = 0; i < 6; i++) {
             limited.append(id, ChatHistoryService.ROLE_USER, "message " + i, null);

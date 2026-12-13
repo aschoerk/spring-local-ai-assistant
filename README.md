@@ -16,6 +16,8 @@ Designed to run as a non-privileged user (`llmuser`) on Linux (tested concepts f
 - Configurable model and API key via environment variables
 - Web UI with a settings page for the LLM connection, web search and tool limits
 - Persistent chat history in a local H2 database, so old chats can be resumed after a restart
+- File attachments (drag & drop or file picker) with MIME type, stored on disk and referenced in the history
+- Tools that let the model list, read and convert attachments (PDF, Office, images via OCR)
 - Token usage and estimated cost per answer and per chat
 - Tool calling so the LLM can search the web, inspect the system, or work with files when needed
 - Secure-ish file operations limited to a configurable base path (prevents path traversal)
@@ -274,6 +276,39 @@ Endpoints used by the UI:
 
 The Docker stack stores the database in the `app-data` volume (`/data/chat-history`),
 and `just run-as` creates it in the run directory next to the settings files.
+
+### Attachments
+
+Files can be attached to a message by dragging them onto the input box or with the
+"📎 Attach files" picker. Each attachment is stored on disk (the bytes) and in the chat
+database (name, MIME type, size, SHA-256), so it stays findable in the history and can be
+downloaded again from the message bubble.
+
+| Variable                       | Default       | Purpose                                        |
+|--------------------------------|---------------|------------------------------------------------|
+| `ATTACHMENTS_DIR`              | `attachments` | directory the attachment bytes are written to  |
+| `ATTACHMENTS_MAX_FILE_BYTES`   | `20971520`    | largest accepted upload (20 MB)                |
+| `ATTACHMENTS_MAX_TEXT_CHARS`   | `100000`      | characters of extracted text handed to the model |
+| `ATTACHMENTS_MAX_PER_MESSAGE`  | `10`          | attachments allowed on one message             |
+
+Text-like files are decoded once and their text is added to the model input. For files
+the model cannot read directly it can call the attachment tools:
+
+| Tool                | Purpose                                                              |
+|---------------------|----------------------------------------------------------------------|
+| `listAttachments`   | list the files of the current conversation (id, name, MIME, size)    |
+| `readAttachment`    | read the stored text of an attachment by id                          |
+| `convertAttachment` | extract text from PDF (`pdftotext`), images (OCR via `tesseract`), Office documents (`libreoffice`) or other documents (`pandoc`) |
+
+The converters are the command-line tools installed on the machine; when one is missing
+the tool says so instead of failing. Endpoints:
+
+| Method & path                          | Purpose                                        |
+|----------------------------------------|------------------------------------------------|
+| `POST /api/attachments`                | upload one file (multipart `file`)             |
+| `GET /api/attachments/{id}`            | download the stored bytes                      |
+| `GET /api/attachments?conversationId=…`| attachments of a conversation                  |
+| `DELETE /api/attachments/{id}`         | remove an attachment                           |
 
 ### Live progress while the assistant works
 

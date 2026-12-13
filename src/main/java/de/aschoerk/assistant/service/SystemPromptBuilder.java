@@ -41,6 +41,11 @@ public class SystemPromptBuilder {
         "so pass flags like -y or --no-pager and avoid commands that wait for input. Privileged commands " +
         "(sudo, su, doas, pkexec) are not allowed; if a task needs root, explain what the user should run.";
 
+    private static final String SYSTEM_PROMPT_ATTACHMENTS =
+        " The user can attach files to a message. Use listAttachments to see them, readAttachment " +
+        "to read text files, and convertAttachment to extract text from PDFs, Office documents and " +
+        "images (OCR) before answering questions about them.";
+
     private final AppProperties props;
     private final ToolRegistry tools;
 
@@ -65,6 +70,9 @@ public class SystemPromptBuilder {
         }
         if (tools.isEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);
+        }
+        if (tools.isEnabled("listAttachments")) {
+            prompt.append(SYSTEM_PROMPT_ATTACHMENTS);
         }
         if (persona != null && !persona.isBlank()) {
             prompt.append("\n\n").append(persona);

@@ -2,6 +2,7 @@ package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.AttachmentService;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,15 @@ public class ChatService {
      */
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener) {
+        return streamChat(history, message, listener, null);
+    }
+
+    /**
+     * Streaming variant that also knows the conversation id, so the attachment tools can
+     * list and read the files of the current chat.
+     */
+    public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                                 ChatEventListener listener, String conversationId) {
         AiSettings active = settings.current();
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
         String validation = settings.validate(active);
@@ -121,7 +131,7 @@ public class ChatService {
             for (ToolCallDraft call : round.toolCalls.values()) {
                 // A function call and its output belong together, in that order.
                 input.add(ConversationItems.functionCallItem(call));
-                toolExecutor.execute(call, input, events, fetchCalls);
+                toolExecutor.execute(call, input, events, fetchCalls, conversationId);
             }
         }
 
@@ -164,11 +174,32 @@ public class ChatService {
                     continue;
                 }
                 input.add(Map.of("role", turn.isUser() ? "user" : "assistant",
-                    "content", turn.content()));
+                    "content", withAttachments(turn.content(), turn.attachments())));
             }
         }
         input.add(Map.of("role", "user", "content", message));
         return input;
+    }
+
+    /**
+     * Appends the extracted text of a turn's attachments to its content, so the model
+     * sees the file contents inline. Binary attachments without text are named only.
+     */
+    public static String withAttachments(String content, List<AttachmentService.AttachmentText> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return content;
+        }
+        StringBuilder out = new StringBuilder(content);
+        for (AttachmentService.AttachmentText a : attachments) {
+            out.append("\n\n--- Attachment: ").append(a.filename())
+                .append(" (").append(a.mimeType()).append(") ---\n");
+            if (a.text() == null || a.text().isBlank()) {
+                out.append("(binary file, contents not shown)");
+            } else {
+                out.append(a.text());
+            }
+        }
+        return out.toString();
     }
 
     /** Sends one round and logs its outcome. */

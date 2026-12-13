@@ -3,6 +3,9 @@ package de.aschoerk.assistant.service;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.AttachmentService;
+import de.aschoerk.assistant.tools.AttachmentConverter;
+import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -90,7 +93,10 @@ final class LlmTestSupport {
             new WebFetchTools(props),
             new SystemTools(),
             new FileTools(props),
-            new ShellTools(props));
+            new ShellTools(props),
+            new AttachmentTools(new AttachmentService(
+                org.mockito.Mockito.mock(de.aschoerk.assistant.history.AttachmentRepository.class), props),
+                new AttachmentConverter(props), props));
     }
 
     static SettingsRequest request(WireMockRuntimeInfo wm, String model) {

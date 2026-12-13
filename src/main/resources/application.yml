@@ -20,6 +20,11 @@ spring:
       ddl-auto: update
     properties:
       hibernate.jdbc.time_zone: UTC
+  # Attachment uploads are multipart requests; the default 1 MB limit is too small.
+  servlet:
+    multipart:
+      max-file-size: ${ATTACHMENTS_MAX_FILE_BYTES:20MB}
+      max-request-size: ${ATTACHMENTS_MAX_REQUEST_BYTES:25MB}
   ai:
     openai:
       api-key: ${OPENROUTER_API_KEY:sk-or-v1-placeholder}
@@ -70,6 +75,13 @@ app:
     max-history-messages: ${CHAT_HISTORY_MAX_MESSAGES:40}
     # Character budget for the replayed history (~4 chars per token, so 200000 ≈ 55K tokens).
     max-history-chars: ${CHAT_HISTORY_MAX_CHARS:200000}
+  # Files attached to a chat message (drag & drop or file picker). The bytes are stored
+  # on disk, the metadata in the chat database, so attachments stay findable later.
+  attachments:
+    dir: ${ATTACHMENTS_DIR:attachments}
+    max-file-bytes: ${ATTACHMENTS_MAX_FILE_BYTES:20971520}
+    max-text-chars: ${ATTACHMENTS_MAX_TEXT_CHARS:100000}
+    max-per-message: ${ATTACHMENTS_MAX_PER_MESSAGE:10}
   # Local SearXNG instance. It must expose the JSON API:
   # add `json` to search.formats in its settings.yml and restart searxng.
   search:

@@ -96,6 +96,7 @@ public class AppProperties {
     private final Search search = new Search();
     private final Fetch fetch = new Fetch();
     private final ChatHistory chatHistory = new ChatHistory();
+    private final Attachments attachments = new Attachments();
 
     public String getAllowedBasePath() { return allowedBasePath; }
     public void setAllowedBasePath(String allowedBasePath) { this.allowedBasePath = allowedBasePath; }
@@ -245,6 +246,38 @@ public class AppProperties {
     public Search getSearch() { return search; }
     public Fetch getFetch() { return fetch; }
     public ChatHistory getChatHistory() { return chatHistory; }
+    public Attachments getAttachments() { return attachments; }
+
+    /**
+     * Files the user attaches to a chat message. The bytes are stored on disk, the
+     * metadata (name, MIME type, size, checksum) in the chat database, so an attachment
+     * stays findable after a restart.
+     */
+    public static class Attachments {
+        /** Directory the attachment bytes are written to. */
+        private String dir = "attachments";
+        /** Largest accepted upload. */
+        private long maxFileBytes = 20L * 1024 * 1024;
+        /** Characters of extracted text handed to the model per attachment. */
+        private int maxTextChars = 100_000;
+        /** Attachments allowed on a single message. */
+        private int maxPerMessage = 10;
+
+        public String getDir() { return dir; }
+        public void setDir(String dir) { this.dir = dir; }
+        public long getMaxFileBytes() { return maxFileBytes; }
+        public void setMaxFileBytes(long maxFileBytes) { this.maxFileBytes = maxFileBytes; }
+        public int getMaxTextChars() { return maxTextChars; }
+        public void setMaxTextChars(int maxTextChars) { this.maxTextChars = maxTextChars; }
+        public int getMaxPerMessage() { return maxPerMessage; }
+        public void setMaxPerMessage(int maxPerMessage) { this.maxPerMessage = maxPerMessage; }
+
+        /** Absolute, normalized storage directory. */
+        public Path directory() {
+            String value = dir == null || dir.isBlank() ? "attachments" : dir.trim();
+            return Paths.get(value).toAbsolutePath().normalize();
+        }
+    }
 
     /**
      * Chat history is kept in a local H2 database (see {@code spring.datasource}).

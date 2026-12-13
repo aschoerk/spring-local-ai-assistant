@@ -2,7 +2,10 @@ package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.history.AttachmentService;
 import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.tools.AttachmentConverter;
+import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -30,13 +33,14 @@ final class LlmHarness {
                WebFetchTools webFetchTools,
                SystemTools systemTools,
                FileTools fileTools,
-               ShellTools shellTools) {
+               ShellTools shellTools,
+               AttachmentTools attachmentTools) {
         this.settings = new LlmSettingsService(props);
         ProviderHttp http = new ProviderHttp(props);
         this.probe = new ProviderProbeService(settings, http, props);
         this.pricing = new ModelPricingService(probe);
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
-            systemTools, fileTools, shellTools);
+            systemTools, fileTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props);
     }
@@ -76,5 +80,10 @@ final class LlmHarness {
     ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                           ChatEventListener listener) {
         return chat.streamChat(history, message, listener);
+    }
+
+    ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                          ChatEventListener listener, String conversationId) {
+        return chat.streamChat(history, message, listener, conversationId);
     }
 }

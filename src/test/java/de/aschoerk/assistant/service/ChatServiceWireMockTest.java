@@ -128,6 +128,23 @@ class ChatServiceWireMockTest {
             .withRequestBody(containing("\"name\":\"webSearch\"")));
     }
 
+    /** The attachment tools are always offered and advertised in the system prompt. */
+    @Test
+    void attachmentToolsAreOfferedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"listAttachments\""))
+            .withRequestBody(containing("\"name\":\"readAttachment\""))
+            .withRequestBody(containing("\"name\":\"convertAttachment\""))
+            .withRequestBody(containing("convertAttachment to extract text")));
+    }
+
     @Test
     void chatReportsTokenUsageAndEstimatedCost(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
@@ -393,6 +410,47 @@ class ChatServiceWireMockTest {
         verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
             .withRequestBody(containing("\"call_id\":\"call_1\""))
             .withRequestBody(containing("\"call_id\":\"call_2\"")));
+    }
+
+    /**
+     * The attachment tools read the conversation id from the invocation context, so the
+     * model can list the files of the current chat without knowing its id.
+     */
+    @Test
+    void attachmentToolsSeeTheConversationId(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"listAttachments\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_att","call_id":"call_att","name":"listAttachments","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-att","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_att\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"no files"}
+
+                data: {"type":"response.completed","response":{"id":"resp-att2","status":"completed","usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<Map<String, Object>> toolResults = new ArrayList<>();
+        ChatAnswer answer = service.streamChat(List.of(), "what did I attach?", (type, data) -> {
+            if ("tool-result".equals(type)) {
+                toolResults.add(data);
+            }
+        }, "conv-42");
+
+        assertThat(answer.content()).isEqualTo("no files");
+        assertThat(toolResults).hasSize(1);
+        // The tool found the conversation (no "No conversation is active" message).
+        assertThat(String.valueOf(toolResults.get(0).get("result")))
+            .doesNotContain("No conversation")
+            .contains("no attachments");
     }
 
     /**

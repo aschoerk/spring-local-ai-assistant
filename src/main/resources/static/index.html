@@ -171,6 +171,19 @@
           <span x-show="msg.role === 'user'"
                 class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full"
                 x-text="msg.content"></span>
+          <!-- attachments of a user message -->
+          <div x-show="msg.role === 'user' && msg.attachments && msg.attachments.length"
+               class="mt-1 flex flex-wrap gap-1 justify-end">
+            <template x-for="a in (msg.attachments || [])" :key="a.id">
+              <a :href="a.url" target="_blank" rel="noopener"
+                 class="inline-flex items-center gap-1 bg-white border rounded px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-50"
+                 :title="a.filename + ' (' + a.mimeType + ')'">
+                <span x-text="attachmentIcon(a.mimeType)"></span>
+                <span class="max-w-[14rem] truncate" x-text="a.filename"></span>
+                <span class="text-gray-400" x-text="formatBytes(a.sizeBytes)"></span>
+              </a>
+            </template>
+          </div>
           <!-- assistant messages: tool activity, thinking and streamed Markdown -->
           <div x-show="msg.role !== 'user'" class="text-left max-w-full">
 
@@ -223,18 +236,48 @@
       </template>
     </div>
 
-    <div class="flex gap-2 items-start">
+    <div class="flex gap-2 items-start"
+         @dragover.prevent="dragOver = true"
+         @dragleave.prevent="dragOver = false"
+         @drop.prevent="onDrop($event)">
       <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to resize the box.
            The textarea lives in a block wrapper because a flex-1 item with flex-basis:0
            would ignore the width set by the resize handle. -->
       <div class="flex-1 min-w-0">
-        <textarea x-model="input" rows="4"
-                  @keydown.enter="if ($event.isComposing) return; if (!$event.shiftKey) { $event.preventDefault(); send(); }"
-                  class="w-full border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
-                  style="min-height: 6.5rem;"
-                  placeholder="Ask something... (Enter to send, Shift+Enter for a new line)"></textarea>
+        <!-- attachments staged for the next message -->
+        <div x-show="pendingAttachments.length || uploading" class="flex flex-wrap gap-1 mb-1">
+          <template x-for="a in pendingAttachments" :key="a.id">
+            <span class="inline-flex items-center gap-1 bg-gray-200 rounded px-2 py-0.5 text-xs">
+              <span x-text="attachmentIcon(a.mimeType)"></span>
+              <span class="max-w-[12rem] truncate" :title="a.filename" x-text="a.filename"></span>
+              <span class="text-gray-500" x-text="formatBytes(a.sizeBytes)"></span>
+              <button type="button" @click="removePendingAttachment(a.id)"
+                      class="text-gray-500 hover:text-red-600" title="Remove">×</button>
+            </span>
+          </template>
+          <span x-show="uploading" class="text-xs text-gray-500">uploading…</span>
+        </div>
+        <div class="relative">
+          <textarea x-model="input" rows="4"
+                    @keydown.enter="if ($event.isComposing) return; if (!$event.shiftKey) { $event.preventDefault(); send(); }"
+                    class="w-full border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
+                    style="min-height: 6.5rem;"
+                    :class="dragOver ? 'ring-2 ring-blue-400' : ''"
+                    placeholder="Ask something... (Enter to send, Shift+Enter for a new line, drop files to attach)"></textarea>
+          <div x-show="dragOver" x-cloak
+               class="absolute inset-0 flex items-center justify-center bg-blue-50/80 rounded pointer-events-none text-sm text-blue-700">
+            Drop files to attach
+          </div>
+        </div>
+        <div class="flex items-center gap-2 mt-1">
+          <label class="text-xs text-blue-600 cursor-pointer hover:underline">
+            📎 Attach files
+            <input type="file" multiple class="hidden" @change="onPickFiles($event)">
+          </label>
+          <span class="text-xs text-gray-400">or drag &amp; drop onto the box</span>
+        </div>
       </div>
-      <button @click="send()" :disabled="streaming"
+      <button @click="send()" :disabled="streaming || uploading"
               class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">Send</button>
       <button x-show="streaming" @click="stop()"
               class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">Stop</button>
@@ -384,6 +427,9 @@
                     prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
                     help: { open: false, loading: false, text: '', via: '', name: '' } },
         editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
+        pendingAttachments: [],
+        uploading: false,
+        dragOver: false,
         _scrollTimer: null,
         _lastScrollAt: 0,
 
@@ -604,6 +650,7 @@
           this.chatTotals = '';
           this.messages = [];
           this.input = '';
+          this.pendingAttachments = [];
           localStorage.removeItem('activeConversationId');
         },
 
@@ -622,7 +669,8 @@
               id: this.nextId++, dbId: m.id, role: m.role, content: m.content,
               thinking: '', tools: [], streaming: false, done: true, edited: false, model: m.model,
               promptTokens: m.promptTokens, completionTokens: m.completionTokens,
-              cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd
+              cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd,
+              attachments: m.attachments || []
             }));
             this.scrollToBottom();
           } catch (e) {
@@ -674,10 +722,13 @@
         /** Sends the input and consumes /api/chat/stream (Server-Sent Events). */
         async send() {
           const text = this.input.trim();
-          if (!text || this.streaming) return;
+          const attachments = this.pendingAttachments.slice();
+          if ((!text && !attachments.length) || this.streaming || this.uploading) return;
 
-          this.messages.push({ id: this.nextId++, role: 'user', content: text });
+          this.messages.push({ id: this.nextId++, role: 'user', content: text,
+                               attachments: attachments.slice() });
           this.input = '';
+          this.pendingAttachments = [];
           this.messages.push({
             id: this.nextId++, dbId: null, role: 'assistant', content: '', thinking: '', tools: [],
             requests: [], responseMeta: null, rawResponses: [],
@@ -711,6 +762,9 @@
             const body = { message: text };
             if (this.activeConversationId) {
               body.conversationId = this.activeConversationId;
+            }
+            if (attachments.length) {
+              body.attachmentIds = attachments.map(a => a.id);
             }
             logEntry.request = Object.assign({}, body);
             logEntry.request.method = 'POST';
@@ -994,6 +1048,75 @@
             });
           } catch (e) {
             this.setStatus('Could not send the approval: ' + e.message, false);
+          }
+        },
+
+        // ------------------------------------------------------------- attachments
+
+        /** Icon for an attachment based on its MIME type. */
+        attachmentIcon(mimeType) {
+          const m = (mimeType || '').toLowerCase();
+          if (m.startsWith('image/')) return '🖼️';
+          if (m.startsWith('audio/')) return '🎵';
+          if (m.startsWith('video/')) return '🎬';
+          if (m.includes('pdf')) return '📕';
+          if (m.includes('json') || m.includes('xml') || m.includes('yaml')) return '🧾';
+          if (m.startsWith('text/') || m.includes('javascript') || m.includes('sql')) return '📄';
+          if (m.includes('zip') || m.includes('tar') || m.includes('gzip')) return '🗜️';
+          return '📎';
+        },
+
+        /** 1536 -> "1.5 KB". */
+        formatBytes(bytes) {
+          const n = Number(bytes) || 0;
+          if (n < 1024) return n + ' B';
+          if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+          return (n / (1024 * 1024)).toFixed(1) + ' MB';
+        },
+
+        /** Uploads the given File objects and stages them for the next message. */
+        async uploadFiles(files) {
+          if (!files || !files.length) return;
+          this.uploading = true;
+          try {
+            for (const file of files) {
+              const form = new FormData();
+              form.append('file', file);
+              const res = await this.apiFetch('/api/attachments', { method: 'POST', body: form });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                this.setStatus('Upload failed for ' + file.name + ': ' +
+                  (data.error || ('HTTP ' + res.status)), false);
+                continue;
+              }
+              this.pendingAttachments.push(data);
+            }
+          } catch (e) {
+            this.setStatus('Upload failed: ' + e.message, false);
+          } finally {
+            this.uploading = false;
+          }
+        },
+
+        onPickFiles(event) {
+          const files = Array.from(event.target.files || []);
+          event.target.value = '';
+          this.uploadFiles(files);
+        },
+
+        onDrop(event) {
+          this.dragOver = false;
+          const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
+          this.uploadFiles(files);
+        },
+
+        /** Removes a staged attachment (also deletes the uploaded file server-side). */
+        async removePendingAttachment(id) {
+          this.pendingAttachments = this.pendingAttachments.filter(a => a.id !== id);
+          try {
+            await this.apiFetch('/api/attachments/' + encodeURIComponent(id), { method: 'DELETE' });
+          } catch (e) {
+            // best effort — the file is orphaned but harmless
           }
         },
 
