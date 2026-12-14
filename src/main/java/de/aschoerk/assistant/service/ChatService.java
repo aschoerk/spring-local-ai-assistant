@@ -38,18 +38,21 @@ public class ChatService {
     private final ResponsesStreamClient streamClient;
     private final ToolCallExecutor toolExecutor;
     private final CostEstimator costEstimator;
+    private final ModelCapabilityService capabilities;
 
     public ChatService(LlmSettingsService settings,
                        ModelPricingService pricing,
                        ToolRegistry tools,
                        SystemPromptBuilder prompts,
                        ProviderHttp http,
-                       AppProperties props) {
+                       AppProperties props,
+                       ModelCapabilityService capabilities) {
         this.settings = settings;
         this.tools = tools;
         this.prompts = prompts;
+        this.capabilities = capabilities;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
-            props.getAi().getStreamIdleTimeoutSeconds());
+            props.getAi().getStreamIdleTimeoutSeconds(), props.getAi().getStreamMaxBufferBytes());
         this.toolExecutor = new ToolCallExecutor(tools);
         this.costEstimator = new CostEstimator(pricing);
     }
@@ -71,6 +74,15 @@ public class ChatService {
     public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message,
                            List<AttachmentService.AttachmentImage> images) {
         return streamChat(history, message, ChatEventListener.NOOP, null, images);
+    }
+
+    /**
+     * Blocking variant with a per-message model override, so a single message can be sent
+     * to another model (e.g. an image-generation model) without changing the active one.
+     */
+    public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message,
+                           List<AttachmentService.AttachmentImage> images, String modelOverride) {
+        return streamChat(history, message, ChatEventListener.NOOP, null, images, modelOverride);
     }
 
     /**
@@ -105,7 +117,19 @@ public class ChatService {
     public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
                                  ChatEventListener listener, String conversationId,
                                  List<AttachmentService.AttachmentImage> images) {
-        AiSettings active = settings.current();
+        return streamChat(history, message, listener, conversationId, images, null);
+    }
+
+    /**
+     * Streaming variant with a per-message model override. The override only applies to
+     * this answer; the persisted active model is left untouched. It must be one of the
+     * models offered by the settings page.
+     */
+    public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                                 ChatEventListener listener, String conversationId,
+                                 List<AttachmentService.AttachmentImage> images,
+                                 String modelOverride) {
+        AiSettings active = activeSettings(modelOverride);
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
         String validation = settings.validate(active);
         if (validation != null) {
@@ -116,11 +140,20 @@ public class ChatService {
         // Read the persona once per answer: the prompt is rebuilt on every stream round, so
         // a mid-answer edit of the file must not change the instructions between rounds.
         String persona = prompts.loadPersona();
-        String systemPrompt = prompts.build(persona);
 
         List<Map<String, Object>> input = conversationInput(history, message, images);
-        List<Map<String, Object>> toolSchemas = tools.schemas();
+        // An image-generation model produces pictures natively (OpenRouter) or through the
+        // provider's hosted image tool (OpenAI); the produced media is attached to the answer.
+        boolean imageGeneration = capabilities.producesImages(active, active.model());
+        // Image-generation models generally do not support function calling. Offering the
+        // chat tools makes OpenRouter reject the request outright ("No endpoints found that
+        // support tool use"), so no tools are sent to them.
+        List<Map<String, Object>> toolSchemas = imageGeneration ? List.of() : tools.schemas();
+        String systemPrompt = imageGeneration
+            ? prompts.buildForImageGeneration(persona)
+            : prompts.build(persona);
         StringBuilder answer = new StringBuilder();
+        List<GeneratedMedia> media = new ArrayList<>();
         UsageTotals totals = new UsageTotals();
         boolean toolLimitReached = true;
         int[] fetchCalls = {0};
@@ -133,9 +166,11 @@ public class ChatService {
             if (elided > 0) {
                 LOG.info("Round {}: elided {} char(s) from earlier tool outputs", step + 1, elided);
             }
-            StreamRound round = runRound(endpoint, active, input, toolSchemas, events, step, systemPrompt);
+            StreamRound round = runRound(endpoint, active, input, toolSchemas, events, step,
+                systemPrompt, imageGeneration);
             totals.add(round);
             answer.append(round.text);
+            media.addAll(round.media);
 
             if (round.toolCalls.isEmpty()) {
                 toolLimitReached = false;
@@ -160,12 +195,13 @@ public class ChatService {
             input.add(Map.of("role", "user", "content",
                 "Stop using tools. Summarize what you found and answer the question now."));
             StreamRound finalRound = runRound(endpoint, active, input, List.of(), events,
-                MAX_STREAM_STEPS, systemPrompt);
+                MAX_STREAM_STEPS, systemPrompt, imageGeneration);
             totals.add(finalRound);
             answer.append(finalRound.text);
+            media.addAll(finalRound.media);
         }
 
-        if (answer.isEmpty()) {
+        if (answer.isEmpty() && media.isEmpty()) {
             // Reasoning models can spend the whole output budget on their chain of thought.
             // An empty bubble would look like a hang, so say what happened instead.
             throw new IllegalStateException(toolLimitReached
@@ -178,7 +214,26 @@ public class ChatService {
 
         CostEstimator.CostEstimate cost = costEstimator.estimate(active, totals);
         return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
-            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats());
+            cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats(),
+            List.copyOf(media));
+    }
+
+    /**
+     * The settings to use for one answer: the active ones, or a copy with the requested
+     * per-message model. An unknown model is rejected instead of being sent to the
+     * provider, so a typo cannot silently switch to a model the user never configured.
+     */
+    private AiSettings activeSettings(String modelOverride) {
+        AiSettings active = settings.current();
+        if (!Texts.hasText(modelOverride)) {
+            return active;
+        }
+        String candidate = modelOverride.trim();
+        if (!settings.availableModels().contains(candidate)) {
+            throw new IllegalStateException("Model '" + candidate
+                + "' is not in the list of available models.");
+        }
+        return active.withModel(candidate);
     }
 
     /** Builds the {@code input[]} array from the history plus the new user message. */
@@ -228,14 +283,16 @@ public class ChatService {
     private StreamRound runRound(ProviderEndpoint endpoint, AiSettings active,
                                  List<Map<String, Object>> input,
                                  List<Map<String, Object>> toolSchemas,
-                                 ChatEventListener events, int step, String systemPrompt) {
+                                 ChatEventListener events, int step, String systemPrompt,
+                                 boolean imageGeneration) {
         StreamRound round = new StreamRound();
         long roundStart = System.nanoTime();
-        streamClient.post(endpoint, active, input, toolSchemas, round, events, step, systemPrompt);
+        streamClient.post(endpoint, active, input, toolSchemas, round, events, step, systemPrompt,
+            imageGeneration);
         LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
-                + "{} tool call(s) ({} ms)",
+                + "{} tool call(s), {} media item(s) ({} ms)",
             step + 1, round.chunks, round.finishReason, round.text.length(),
-            round.toolCalls.size(), Texts.elapsedMillis(roundStart));
+            round.toolCalls.size(), round.media.size(), Texts.elapsedMillis(roundStart));
         return round;
     }
 }

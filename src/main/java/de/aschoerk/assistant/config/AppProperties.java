@@ -389,6 +389,12 @@ public class AppProperties {
          */
         private int streamIdleTimeoutSeconds = 180;
         /**
+         * Largest single stream payload accepted. WebClient's default is 256 KB, which a
+         * generated image (base64 in one SSE event) exceeds by far, so the stream failed
+         * with {@code DataBufferLimitException}. 32 MB covers a few full-size images.
+         */
+        private int streamMaxBufferBytes = 32 * 1024 * 1024;
+        /**
          * Name of this app in OpenRouter's activity list and rankings
          * ({@code X-OpenRouter-Title}).
          */
@@ -418,6 +424,10 @@ public class AppProperties {
         public int getStreamIdleTimeoutSeconds() { return streamIdleTimeoutSeconds; }
         public void setStreamIdleTimeoutSeconds(int streamIdleTimeoutSeconds) {
             this.streamIdleTimeoutSeconds = streamIdleTimeoutSeconds;
+        }
+        public int getStreamMaxBufferBytes() { return streamMaxBufferBytes; }
+        public void setStreamMaxBufferBytes(int streamMaxBufferBytes) {
+            this.streamMaxBufferBytes = streamMaxBufferBytes;
         }
         public String getAttributionTitle() { return attributionTitle; }
         public void setAttributionTitle(String attributionTitle) { this.attributionTitle = attributionTitle; }

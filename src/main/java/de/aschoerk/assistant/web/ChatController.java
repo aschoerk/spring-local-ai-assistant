@@ -49,6 +49,7 @@ public class ChatController {
     private final LlmSettingsService settings;
     private final ChatHistoryService history;
     private final ModelCapabilityService capabilities;
+    private final de.aschoerk.assistant.history.AttachmentService attachments;
     private final Duration heartbeatInterval;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -61,11 +62,13 @@ public class ChatController {
 
     public ChatController(ChatService chat, LlmSettingsService settings, ChatHistoryService history,
                           ModelCapabilityService capabilities,
+                          de.aschoerk.assistant.history.AttachmentService attachments,
                           @Value("${app.sse-heartbeat:15s}") Duration heartbeatInterval) {
         this.chat = chat;
         this.settings = settings;
         this.history = history;
         this.capabilities = capabilities;
+        this.attachments = attachments;
         this.heartbeatInterval = heartbeatInterval == null ? Duration.ZERO : heartbeatInterval;
     }
 
@@ -86,11 +89,13 @@ public class ChatController {
             message = "(see attached files)";
         }
 
-        PreparedChat prepared = prepareChat(request.conversationId(), message, request.attachmentIds());
+        PreparedChat prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
+            request.modelOverride());
 
         ChatAnswer answer;
         try {
-            answer = chat.chat(prepared.turns(), prepared.modelMessage(), prepared.images());
+            answer = chat.chat(prepared.turns(), prepared.modelMessage(), prepared.images(),
+                prepared.modelOverride());
         } catch (Exception e) {
             String reply = "Error calling model (" + settings.describeCurrent() + "): " + e.getMessage();
             answer = new ChatAnswer(reply, settings.currentModel(), null, null, null);
@@ -98,6 +103,7 @@ public class ChatController {
         Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
             answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
             answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
+        storeGeneratedMedia(prepared.conversationId(), messageId, answer);
         return answerView(prepared.conversationId(), answer, messageId);
     }
 
@@ -128,7 +134,8 @@ public class ChatController {
 
         PreparedChat prepared;
         try {
-            prepared = prepareChat(request.conversationId(), message, request.attachmentIds());
+            prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
+                request.modelOverride());
         } catch (RuntimeException e) {
             stream.send("error", Map.of("message", errorMessage(e)));
             emitter.complete();
@@ -138,7 +145,8 @@ public class ChatController {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("conversationId", prepared.conversationId());
         meta.put("title", history.titleOf(prepared.conversationId()));
-        meta.put("model", settings.currentModel());
+        meta.put("model", prepared.modelOverride() != null
+            ? prepared.modelOverride() : settings.currentModel());
         stream.send("meta", meta);
 
         streamExecutor.execute(() -> {
@@ -148,10 +156,11 @@ public class ChatController {
                 // reach the browser. A method reference would fall back to the default
                 // (non-interactive) and silently skip every approval.
                 ChatAnswer answer = chat.streamChat(prepared.turns(), prepared.modelMessage(), stream,
-                    prepared.conversationId(), prepared.images());
+                    prepared.conversationId(), prepared.images(), prepared.modelOverride());
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
+                storeGeneratedMedia(prepared.conversationId(), messageId, answer);
                 stream.send("done", answerView(prepared.conversationId(), answer, messageId));
                 emitter.complete();
             } catch (Exception e) {
@@ -231,7 +240,8 @@ public class ChatController {
      * attachments) and returns the id plus the previous turns that go into the model
      * context.
      */
-    private PreparedChat prepareChat(String requestedId, String message, List<String> attachmentIds) {
+    private PreparedChat prepareChat(String requestedId, String message, List<String> attachmentIds,
+                                     String modelOverride) {
         String conversationId;
         List<ChatHistoryService.ChatTurn> turns;
         if (requestedId != null && !requestedId.isBlank() && history.titleOf(requestedId) != null) {
@@ -247,13 +257,15 @@ public class ChatController {
         // extracted text of the attachments of this turn.
         String modelMessage = ChatService.withAttachments(message,
             history.attachmentTexts(userMessageId));
-        // Images are only sent when the active model can actually read them; otherwise the
-        // model would reject the request. The text extraction above still applies.
+        // Images are only sent when the model that will answer can actually read them;
+        // otherwise the model would reject the request. A per-message model override is
+        // checked instead of the active model, so the override decides.
+        String effectiveModel = modelOverride != null ? modelOverride : settings.currentModel();
         List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images =
-            capabilities.supportsImages(settings.current(), settings.currentModel())
+            capabilities.supportsImages(settings.current(), effectiveModel)
                 ? history.attachmentImages(userMessageId)
                 : List.of();
-        return new PreparedChat(conversationId, turns, modelMessage, images);
+        return new PreparedChat(conversationId, turns, modelMessage, images, modelOverride);
     }
 
     /** The payload both chat endpoints return/report once the answer is complete. */
@@ -270,6 +282,8 @@ public class ChatController {
         out.put("cacheWriteTokens", answer.cacheWriteTokens());
         out.put("costUsd", answer.costUsd());
         out.put("costSource", answer.costSource());
+        // Images, audio and video the model produced, as stored attachments.
+        out.put("media", history.attachmentsForMessage(messageId));
         ChatAnswer.RoundStats rs = answer.rounds();
         out.put("requestCount", rs == null ? null : rs.count());
         out.put("lastPromptTokens", rs == null ? null : rs.lastPromptTokens());
@@ -286,6 +300,28 @@ public class ChatController {
             out.put("chatAvgPromptTokens", conversation.get("avgPromptTokens"));
         }
         return out;
+    }
+
+    /**
+     * Stores the images, audio clips and videos the model produced as attachments of the
+     * answer, so they survive a reload and can be viewed or played in the chat. A storage
+     * failure must not lose the answer, so it is only logged.
+     */
+    private void storeGeneratedMedia(String conversationId, Long messageId, ChatAnswer answer) {
+        if (answer.media() == null || answer.media().isEmpty() || messageId == null) {
+            return;
+        }
+        int index = 0;
+        for (de.aschoerk.assistant.service.GeneratedMedia media : answer.media()) {
+            index++;
+            String name = "generated-" + messageId + "-" + index + media.extension();
+            try {
+                attachments.storeGenerated(name, media.mimeType(), media.bytes(),
+                    conversationId, messageId);
+            } catch (Exception e) {
+                LOG.warn("Could not store generated {}: {}", media.mimeType(), errorMessage(e));
+            }
+        }
     }
 
     /**
@@ -379,6 +415,7 @@ public class ChatController {
 
     private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns,
                                 String modelMessage,
-                                List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images) {
+                                List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images,
+                                String modelOverride) {
     }
 }

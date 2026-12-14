@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.service;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * One model answer together with its token usage and the price of the call.
@@ -20,6 +21,10 @@ import java.math.BigDecimal;
  * individual requests that made up the answer: how many there were and how large
  * their prompts were. {@code lastPromptTokens} is the prompt size of the final
  * round — the actual context the model saw.</p>
+ *
+ * <p>{@code media} holds the images, audio clips and videos the model produced while
+ * answering (image generation, speech output). They are stored as attachments of the
+ * answer so the user can view or play them.</p>
  */
 public record ChatAnswer(String content,
                          String model,
@@ -29,7 +34,17 @@ public record ChatAnswer(String content,
                          Integer cacheReadTokens,
                          Integer cacheWriteTokens,
                          String costSource,
-                         RoundStats rounds) {
+                         RoundStats rounds,
+                         List<GeneratedMedia> media) {
+
+    /** Answer without generated media. */
+    public ChatAnswer(String content, String model, Integer promptTokens,
+                      Integer completionTokens, BigDecimal costUsd,
+                      Integer cacheReadTokens, Integer cacheWriteTokens,
+                      String costSource, RoundStats rounds) {
+        this(content, model, promptTokens, completionTokens, costUsd, cacheReadTokens,
+            cacheWriteTokens, costSource, rounds, List.of());
+    }
 
     /**
      * Prompt-size statistics over the model rounds of one answer.

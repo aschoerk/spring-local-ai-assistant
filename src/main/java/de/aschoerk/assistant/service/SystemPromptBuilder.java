@@ -48,6 +48,14 @@ public class SystemPromptBuilder {
         "attached pictures are sent to you directly as image input — describe and reason about them " +
         "from what you see rather than from their file names.";
 
+    /**
+     * Prompt for an image-generation model. No tools are offered to such a model (they
+     * reject tool use), so the capability blocks above would only mislead it.
+     */
+    private static final String SYSTEM_PROMPT_IMAGE_GENERATION =
+        "You are an image-generation model. Turn the user's request into the image they " +
+        "describe and return it. Keep any accompanying text short; the image is the answer.";
+
     private final AppProperties props;
     private final ToolRegistry tools;
 
@@ -76,6 +84,18 @@ public class SystemPromptBuilder {
         if (tools.isEnabled("listAttachments")) {
             prompt.append(SYSTEM_PROMPT_ATTACHMENTS);
         }
+        if (persona != null && !persona.isBlank()) {
+            prompt.append("\n\n").append(persona);
+        }
+        return prompt.toString();
+    }
+
+    /**
+     * Prompt for an image-generation model: no tool capabilities are advertised, because
+     * none are offered to it.
+     */
+    public String buildForImageGeneration(String persona) {
+        StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_IMAGE_GENERATION);
         if (persona != null && !persona.isBlank()) {
             prompt.append("\n\n").append(persona);
         }

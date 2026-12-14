@@ -9,15 +9,30 @@ import java.util.List;
  * <p>{@code attachmentIds} references files uploaded via {@code POST /api/attachments};
  * they are linked to the stored user message and their extracted text is added to the
  * model input.</p>
+ *
+ * <p>{@code model} is an optional <em>per-message</em> model override: the chat page's
+ * composer can pick another model for a single message (e.g. an image-generation model)
+ * without changing the active model of the connection. It must be one of the models
+ * offered by the settings page; blank means "use the active model".</p>
  */
-public record ChatRequest(String message, String conversationId, List<String> attachmentIds) {
+public record ChatRequest(String message, String conversationId, List<String> attachmentIds,
+                          String model) {
 
     public ChatRequest(String message, String conversationId) {
-        this(message, conversationId, List.of());
+        this(message, conversationId, List.of(), null);
+    }
+
+    public ChatRequest(String message, String conversationId, List<String> attachmentIds) {
+        this(message, conversationId, attachmentIds, null);
     }
 
     @Override
     public List<String> attachmentIds() {
         return attachmentIds == null ? List.of() : attachmentIds;
+    }
+
+    /** The requested model, or {@code null} when the active model should be used. */
+    public String modelOverride() {
+        return model == null || model.isBlank() ? null : model.trim();
     }
 }

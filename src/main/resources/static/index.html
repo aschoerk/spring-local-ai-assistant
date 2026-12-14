@@ -223,6 +223,42 @@
                  x-html="renderMarkdown(msg.content)"></div>
             <div class="text-xs text-amber-600 mt-0.5" x-show="msg.edited">edited by you</div>
 
+            <!-- images, audio and video the model produced -->
+            <div x-show="mediaOf(msg).length" class="mt-1 space-y-1">
+              <template x-for="a in mediaOf(msg)" :key="a.id">
+                <div class="border border-gray-300 rounded bg-white p-1 max-w-full">
+                  <template x-if="a.mimeType && a.mimeType.startsWith('image/')">
+                    <a :href="mediaSrc(a)" target="_blank" rel="noopener" :title="a.filename">
+                      <img :src="mediaSrc(a)" :alt="a.filename"
+                           class="max-w-full max-h-96 rounded cursor-zoom-in">
+                    </a>
+                  </template>
+                  <template x-if="a.mimeType && a.mimeType.startsWith('audio/')">
+                    <div>
+                      <audio :src="mediaSrc(a)" controls class="w-full"></audio>
+                      <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
+                        <span>🎵</span>
+                        <span class="truncate" x-text="a.filename"></span>
+                        <a :href="mediaSrc(a)" :download="a.filename"
+                           class="text-blue-600 hover:underline">download</a>
+                      </div>
+                    </div>
+                  </template>
+                  <template x-if="a.mimeType && a.mimeType.startsWith('video/')">
+                    <div>
+                      <video :src="mediaSrc(a)" controls class="max-w-full max-h-96 rounded"></video>
+                      <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
+                        <span>🎬</span>
+                        <span class="truncate" x-text="a.filename"></span>
+                        <a :href="mediaSrc(a)" :download="a.filename"
+                           class="text-blue-600 hover:underline">download</a>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+
             <!-- what the assistant is doing right now -->
             <div x-show="msg.streaming" class="text-xs text-gray-500 mt-1 flex items-center gap-1">
               <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
@@ -269,12 +305,24 @@
             Drop files to attach
           </div>
         </div>
-        <div class="flex items-center gap-2 mt-1">
+        <div class="flex items-center gap-2 mt-1 flex-wrap">
           <label class="text-xs text-blue-600 cursor-pointer hover:underline">
             📎 Attach files
             <input type="file" multiple class="hidden" @change="onPickFiles($event)">
           </label>
           <span class="text-xs text-gray-400">or drag &amp; drop onto the box</span>
+          <!-- Per-message model: only this message uses it, the active model is unchanged. -->
+          <label class="ml-auto flex items-center gap-1 text-xs text-gray-600"
+                 title="Use another model for this message only (e.g. an image-generation model). The active model stays unchanged.">
+            <span>Model</span>
+            <select x-model="form.messageModel" :disabled="streaming || uploading"
+                    class="border rounded px-1.5 py-0.5 bg-white text-xs disabled:opacity-50 max-w-[16rem]">
+              <option value="" x-text="'active — ' + (form.model || 'default')"></option>
+              <template x-for="m in availableModels" :key="m">
+                <option :value="m" x-text="m"></option>
+              </template>
+            </select>
+          </label>
         </div>
       </div>
       <button @click="send()" :disabled="streaming || uploading"
@@ -392,7 +440,7 @@
       <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
         <span class="text-red-600" x-show="editor.error" x-text="editor.error"></span>
         <span class="text-gray-500" x-show="!editor.error"
-              x-text="editor.dbId ? 'Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved'"></span>
+              x-text="editor.dbId ? 'Edit in the upper textarea · Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved'"></span>
         <div class="flex gap-2 text-sm">
           <button @click="closeEditor()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
           <button @click="saveEditor()" :disabled="editor.saving || !editor.dbId"
@@ -420,7 +468,7 @@
         statusOk: true,
         settings: {},
         availableModels: [],
-        form: { model: '' },
+        form: { model: '', messageModel: '' },
         streaming: false,
         abortController: null,
         approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
@@ -731,7 +779,7 @@
           this.pendingAttachments = [];
           this.messages.push({
             id: this.nextId++, dbId: null, role: 'assistant', content: '', thinking: '', tools: [],
-            requests: [], responseMeta: null, rawResponses: [],
+            requests: [], responseMeta: null, rawResponses: [], attachments: [],
             streaming: true, done: false, edited: false, model: null, promptTokens: null,
             completionTokens: null, cacheReadTokens: null, costUsd: null, costSource: null
           });
@@ -749,7 +797,7 @@
             status: 'running',
             durationMs: null,
             conversationId: this.activeConversationId,
-            model: this.form.model || this.settings.model || null,
+            model: this.form.messageModel || this.form.model || this.settings.model || null,
             provider: this.settings.provider || null,
             baseUrl: this.settings.baseUrl || null,
             temperature: this.settings.temperature,
@@ -765,6 +813,10 @@
             }
             if (attachments.length) {
               body.attachmentIds = attachments.map(a => a.id);
+            }
+            // Per-message model override; the active model on the server is not changed.
+            if (this.form.messageModel) {
+              body.model = this.form.messageModel;
             }
             logEntry.request = Object.assign({}, body);
             logEntry.request.method = 'POST';
@@ -942,6 +994,8 @@
               msg.done = true;
               if (payload.reply && !msg.content) msg.content = payload.reply;
               msg.dbId = payload.messageId;
+              // Images, audio and video the model produced are stored as attachments.
+              if (payload.media && payload.media.length) msg.attachments = payload.media;
               msg.promptTokens = payload.promptTokens;
               msg.completionTokens = payload.completionTokens;
               msg.cacheReadTokens = payload.cacheReadTokens;
@@ -1053,6 +1107,41 @@
 
         // ------------------------------------------------------------- attachments
 
+        /** Attachments of an assistant message that are images, audio or video. */
+        mediaOf(msg) {
+          if (!msg || !msg.attachments) return [];
+          return msg.attachments.filter(a => {
+            const m = (a.mimeType || '').toLowerCase();
+            return m.startsWith('image/') || m.startsWith('audio/') || m.startsWith('video/');
+          });
+        },
+
+        /**
+         * A URL the browser can render for an attachment. The download endpoint needs the
+         * bearer token, which <img>/<audio>/<video> cannot send, so the bytes are fetched
+         * once with apiFetch and exposed as a blob URL (cached on the attachment).
+         */
+        mediaSrc(a) {
+          if (!a) return '';
+          if (a._blobUrl) return a._blobUrl;
+          if (a._loading) return '';
+          a._loading = true;
+          this.apiFetch(a.url)
+            .then(res => {
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              return res.blob();
+            })
+            .then(blob => {
+              a._blobUrl = URL.createObjectURL(blob);
+            })
+            .catch(e => {
+              a._error = e.message;
+              this.setStatus('Could not load ' + a.filename + ': ' + e.message, false);
+            })
+            .finally(() => { a._loading = false; });
+          return '';
+        },
+
         /** Icon for an attachment based on its MIME type. */
         attachmentIcon(mimeType) {
           const m = (mimeType || '').toLowerCase();
@@ -1130,6 +1219,7 @@
             msgId: msg.id,
             dbId: msg.dbId || null,
             text: msg.content || '',
+            original: msg.content || '',
             tokens: (msg.promptTokens == null && msg.completionTokens == null)
               ? '' : this.tokenSummary(msg),
             model: msg.model || '',
@@ -1163,6 +1253,21 @@
           if (!text.trim()) {
             this.editor.error = 'Content must not be empty.';
             return;
+          }
+          if (text === this.editor.original) {
+            const ok = confirm(
+              'The text is unchanged.\n\n' +
+              'Editing has to be done in the upper textarea (the Markdown source), ' +
+              'not in the preview or the chat input box.\n\n' +
+              'Save anyway?');
+            if (!ok) {
+              this.editor.preview = false;
+              this.$nextTick(() => {
+                const el = this.$refs.editorText;
+                if (el) el.focus();
+              });
+              return;
+            }
           }
           this.editor.saving = true;
           this.editor.error = '';

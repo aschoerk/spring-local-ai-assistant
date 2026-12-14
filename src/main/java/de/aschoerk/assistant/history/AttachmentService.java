@@ -8,11 +8,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -84,8 +82,41 @@ public class AttachmentService {
         String filename = sanitizeFilename(file.getOriginalFilename());
         String mimeType = detectMimeType(filename, file.getContentType());
         byte[] bytes = file.getBytes();
-        String sha256 = sha256(bytes);
+        AttachmentEntity saved = storeBytes(filename, mimeType, bytes, null, null);
+        LOG.info("Stored attachment {} ({} bytes, {})", filename, bytes.length, mimeType);
+        return view(saved);
+    }
 
+    /**
+     * Stores bytes the model produced (a generated image, an audio clip or a video) and
+     * links them to the answer, so the UI can show or play them like any other
+     * attachment. The size limit is the upload limit; oversized artifacts are skipped
+     * with a log line instead of failing the whole answer.
+     *
+     * @return the stored attachment view, or {@code null} when it was too large
+     */
+    @Transactional
+    public Map<String, Object> storeGenerated(String filename, String mimeType, byte[] bytes,
+                                              String conversationId, Long messageId)
+            throws IOException {
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        long max = props.getAttachments().getMaxFileBytes();
+        if (max > 0 && bytes.length > max) {
+            LOG.warn("Skipping generated {} ({} bytes > {} byte limit)", mimeType, bytes.length, max);
+            return null;
+        }
+        String name = sanitizeFilename(filename);
+        AttachmentEntity saved = storeBytes(name, mimeType, bytes, conversationId, messageId);
+        LOG.info("Stored generated {} ({} bytes, {})", name, bytes.length, mimeType);
+        return view(saved);
+    }
+
+    /** Writes the bytes to disk and the metadata to the database. */
+    private AttachmentEntity storeBytes(String filename, String mimeType, byte[] bytes,
+                                        String conversationId, Long messageId) throws IOException {
+        String sha256 = sha256(bytes);
         String id = UUID.randomUUID().toString();
         String storedPath = id + extensionSuffix(filename);
         Path dir = props.getAttachments().directory();
@@ -94,15 +125,14 @@ public class AttachmentService {
         if (!target.startsWith(dir)) {
             throw new IllegalArgumentException("Invalid file name.");
         }
-        try (InputStream in = file.getInputStream()) {
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-        }
+        Files.write(target, bytes);
 
         String text = isTextual(mimeType) ? decodeText(bytes) : null;
-        AttachmentEntity saved = attachments.save(new AttachmentEntity(
-            id, null, filename, mimeType, bytes.length, sha256, storedPath, text, Instant.now()));
-        LOG.info("Stored attachment {} ({} bytes, {})", filename, bytes.length, mimeType);
-        return view(saved);
+        AttachmentEntity entity = new AttachmentEntity(
+            id, conversationId, filename, mimeType, bytes.length, sha256, storedPath, text,
+            Instant.now());
+        entity.setMessageId(messageId);
+        return attachments.save(entity);
     }
 
     // ------------------------------------------------------------------ linking

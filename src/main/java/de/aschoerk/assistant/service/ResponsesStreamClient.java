@@ -3,10 +3,12 @@ package de.aschoerk.assistant.service;
 import de.aschoerk.assistant.config.AiSettings;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,11 +27,19 @@ final class ResponsesStreamClient {
     private final ProviderHttp http;
     private final StreamEventParser parser;
     private final int streamIdleTimeoutSeconds;
+    /**
+     * Largest single SSE payload accepted. A generated image is delivered as one base64
+     * event, which is far above WebClient's 256 KB default and made the stream fail with
+     * {@code DataBufferLimitException}.
+     */
+    private final int maxBufferBytes;
 
-    ResponsesStreamClient(ProviderHttp http, StreamEventParser parser, int streamIdleTimeoutSeconds) {
+    ResponsesStreamClient(ProviderHttp http, StreamEventParser parser, int streamIdleTimeoutSeconds,
+                          int maxBufferBytes) {
         this.http = http;
         this.parser = parser;
         this.streamIdleTimeoutSeconds = streamIdleTimeoutSeconds;
+        this.maxBufferBytes = maxBufferBytes > 0 ? maxBufferBytes : 32 * 1024 * 1024;
     }
 
     /** Sends one streaming round and forwards its events to the listener. */
@@ -39,6 +49,25 @@ final class ResponsesStreamClient {
               List<Map<String, Object>> tools,
               StreamRound round, ChatEventListener listener, int step,
               String systemPrompt) {
+        post(endpoint, active, input, tools, round, listener, step, systemPrompt, false);
+    }
+
+    /**
+     * Sends one streaming round. When {@code imageGeneration} is set, the provider's
+     * hosted {@code image_generation} tool is offered as well, so an image model can
+     * actually produce pictures instead of only describing them.
+     *
+     * <p>The hosted tool is an OpenAI Responses feature. OpenRouter does not route it:
+     * sending it makes the request fail with "No endpoints found that support tool use".
+     * OpenRouter's image models (e.g. {@code google/gemini-2.5-flash-image}) produce
+     * images natively, so no tool is needed there.</p>
+     */
+    @SuppressWarnings("null")
+    void post(ProviderEndpoint endpoint, AiSettings active,
+              List<Map<String, Object>> input,
+              List<Map<String, Object>> tools,
+              StreamRound round, ChatEventListener listener, int step,
+              String systemPrompt, boolean imageGeneration) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", active.model());
         body.put("instructions", systemPrompt);
@@ -53,8 +82,12 @@ final class ResponsesStreamClient {
         if (http.isOpenRouter(endpoint.baseUrl())) {
             body.put("usage", Map.of("include", true));
         }
-        if (!tools.isEmpty()) {
-            body.put("tools", tools);
+        List<Map<String, Object>> allTools = new ArrayList<>(tools);
+        if (imageGeneration && !http.isOpenRouter(endpoint.baseUrl())) {
+            allTools.add(Map.of("type", "image_generation"));
+        }
+        if (!allTools.isEmpty()) {
+            body.put("tools", allTools);
             body.put("tool_choice", "auto");
         }
 
@@ -68,7 +101,11 @@ final class ResponsesStreamClient {
         requestEvent.put("body", body);
         listener.onEvent("request", requestEvent);
 
-        WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()));
+        WebClient.Builder builder = WebClient.builder().baseUrl(Objects.requireNonNull(endpoint.baseUrl()))
+            // The default 256 KB codec buffer is smaller than one base64 image event.
+            .exchangeStrategies(ExchangeStrategies.builder()
+                .codecs(c -> c.defaultCodecs().maxInMemorySize(maxBufferBytes))
+                .build());
         if (active.hasApiKey()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + active.apiKey());
         }

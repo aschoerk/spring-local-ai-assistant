@@ -33,6 +33,11 @@ public class ModelCapabilityService {
     private volatile String cacheKey;
     private volatile long cacheAt;
 
+    /** Same as {@link #cache}, but for the models' <em>output</em> modalities. */
+    private volatile Map<String, Boolean> outputCache;
+    private volatile String outputCacheKey;
+    private volatile long outputCacheAt;
+
     public ModelCapabilityService(ProviderProbeService probe) {
         this.probe = probe;
     }
@@ -45,11 +50,33 @@ public class ModelCapabilityService {
         return Boolean.TRUE.equals(load(candidate).get(modelId));
     }
 
+    /**
+     * True when the model is known to produce images (an image-generation model). Such a
+     * model gets the hosted {@code image_generation} tool, and the images it produces are
+     * attached to the answer.
+     */
+    public boolean producesImages(AiSettings candidate, String modelId) {
+        if (modelId == null || modelId.isBlank()) {
+            return false;
+        }
+        return Boolean.TRUE.equals(loadOutputs(candidate).get(modelId));
+    }
+
     private Map<String, Boolean> load(AiSettings candidate) {
-        String key = ProviderEndpoint.resolve(candidate.baseUrl()).baseUrl();
+        return load(candidate, false);
+    }
+
+    private Map<String, Boolean> loadOutputs(AiSettings candidate) {
+        return load(candidate, true);
+    }
+
+    private Map<String, Boolean> load(AiSettings candidate, boolean outputs) {
+        String key = ProviderEndpoint.resolve(candidate.baseUrl()).baseUrl() + (outputs ? "|out" : "|in");
         long now = System.nanoTime();
-        Map<String, Boolean> cached = cache;
-        if (cached != null && key.equals(cacheKey) && now - cacheAt < TTL.toNanos()) {
+        Map<String, Boolean> cached = outputs ? outputCache : cache;
+        String cachedKey = outputs ? outputCacheKey : cacheKey;
+        long cachedAt = outputs ? outputCacheAt : cacheAt;
+        if (cached != null && key.equals(cachedKey) && now - cachedAt < TTL.toNanos()) {
             return cached;
         }
 
@@ -60,16 +87,23 @@ public class ModelCapabilityService {
                 if (id.isBlank()) {
                     continue;
                 }
-                capabilities.put(id, readsImages(item));
+                capabilities.put(id, outputs ? writesImages(item) : readsImages(item));
             }
-            LOG.debug("Loaded image capability for {} models from {}", capabilities.size(), key);
+            LOG.debug("Loaded {} capability for {} models from {}",
+                outputs ? "image output" : "image input", capabilities.size(), key);
         } catch (Exception e) {
             LOG.debug("Could not load model capabilities from {}: {}", key, e.toString());
         }
 
-        cacheKey = key;
-        cacheAt = now;
-        cache = capabilities;
+        if (outputs) {
+            outputCacheKey = key;
+            outputCacheAt = now;
+            outputCache = capabilities;
+        } else {
+            cacheKey = key;
+            cacheAt = now;
+            cache = capabilities;
+        }
         return capabilities;
     }
 
@@ -84,6 +118,23 @@ public class ModelCapabilityService {
             return true;
         }
         return containsImage(item.path("architecture").path("modality"));
+    }
+
+    /**
+     * True when the model can <em>produce</em> images. OpenRouter publishes
+     * {@code architecture.output_modalities} (e.g. {@code ["image"]}); the older
+     * {@code modality} string looks like {@code "text->image"}.
+     */
+    static boolean writesImages(JsonNode item) {
+        if (containsImage(item.path("output_modalities"))) {
+            return true;
+        }
+        if (containsImage(item.path("architecture").path("output_modalities"))) {
+            return true;
+        }
+        String modality = item.path("architecture").path("modality").asText("");
+        int arrow = modality.indexOf("->");
+        return arrow >= 0 && isImageWord(modality.substring(arrow + 2));
     }
 
     private static boolean containsImage(JsonNode node) {

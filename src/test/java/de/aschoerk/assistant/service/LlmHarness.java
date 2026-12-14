@@ -42,7 +42,8 @@ final class LlmHarness {
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
             systemTools, fileTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
-        this.chat = new ChatService(settings, pricing, tools, prompts, http, props);
+        this.chat = new ChatService(settings, pricing, tools, prompts, http, props,
+            new ModelCapabilityService(probe));
     }
 
     AiSettings current() {
@@ -91,5 +92,12 @@ final class LlmHarness {
                           ChatEventListener listener, String conversationId,
                           List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images) {
         return chat.streamChat(history, message, listener, conversationId, images);
+    }
+
+    ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                          ChatEventListener listener, String conversationId,
+                          List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images,
+                          String modelOverride) {
+        return chat.streamChat(history, message, listener, conversationId, images, modelOverride);
     }
 }

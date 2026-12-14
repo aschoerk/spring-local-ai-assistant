@@ -69,8 +69,17 @@ final class StreamEventParser {
             case "response.function_call_arguments.done" -> draftFor(
                     node.path("output_index").asInt(round.toolCalls.size()), round)
                 .setArguments(node.path("arguments").asText(""));
-            case "response.output_item.done" -> trackFunctionCall(
-                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), true, round);
+            case "response.output_item.done" -> {
+                JsonNode item = node.path("item");
+                trackFunctionCall(node.path("output_index").asInt(round.toolCalls.size()),
+                    item, true, round);
+                // Images, audio and video arrive as finished output items.
+                MediaItems.fromOutputItem(item, round);
+            }
+            // Audio is streamed as base64 deltas and assembled per round.
+            case "response.output_audio.delta", "response.audio.delta" ->
+                MediaItems.audioDelta(node, round);
+            case "response.output_audio.done", "response.audio.done" -> round.flushAudio();
             case "response.completed", "response.incomplete" ->
                 consumeFinalResponse(node.path("response"), round, listener);
             default -> {
@@ -160,8 +169,12 @@ final class StreamEventParser {
                     }
                 }
             }
+            // The final response repeats the media items that already streamed; the
+            // round's de-duplication keeps them from being collected twice.
+            MediaItems.fromOutputItem(item, round);
             index++;
         }
+        round.flushAudio();
         // Only when the deltas never arrived, otherwise the text would be doubled.
         if (round.text.isEmpty() && fallbackText.length() > 0) {
             String text = fallbackText.toString();

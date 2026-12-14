@@ -478,6 +478,70 @@ class ChatServiceWireMockTest {
     }
 
     /**
+     * OpenRouter's image models produce images natively and reject any tool use
+     * ("No endpoints found that support tool use"). The hosted {@code image_generation}
+     * tool must therefore not be sent there, and the returned data-URL image must be
+     * collected as media.
+     */
+    @Test
+    void openRouterImageModelGetsNoToolsAndItsImageIsCollected(WireMockRuntimeInfo wm,
+                                                               @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "image-model",
+              "architecture": { "input_modalities": ["text", "image"],
+                                "output_modalities": ["image", "text"] } } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_text.delta","output_index":0,"delta":"here you go"}
+
+            data: {"type":"response.output_item.done","output_index":1,"item":{"type":"image_generation_call","id":"ig_1","status":"completed","result":"data:image/png;base64,QUJD"}}
+
+            data: {"type":"response.completed","response":{"id":"resp-img","status":"completed","usage":{"input_tokens":5,"output_tokens":7,"total_tokens":12}}}
+
+            """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key",
+            "image-model", 0.0));
+
+        ChatAnswer answer = service.streamChat(List.of(), "draw a cat", (type, data) -> { });
+
+        assertThat(answer.content()).isEqualTo("here you go");
+        assertThat(answer.media()).hasSize(1);
+        assertThat(answer.media().get(0).mimeType()).isEqualTo("image/png");
+        assertThat(answer.media().get(0).base64()).isEqualTo("QUJD");
+        // No tools at all: neither the chat tools nor the hosted image tool.
+        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/responses"))
+            .withRequestBody(notMatching(".*\"tools\".*")));
+    }
+
+    /**
+     * A generated image arrives as one base64 SSE event. WebClient's default codec buffer
+     * is 256 KB, so a real image made the stream fail with {@code DataBufferLimitException}.
+     * The stream client must accept payloads well above that.
+     */
+    @Test
+    void largeImagePayloadsAreNotRejectedByTheBufferLimit(WireMockRuntimeInfo wm,
+                                                          @TempDir Path tempDir) {
+        String base64 = "A".repeat(600_000);
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_item.done","output_index":0,"item":{"type":"image_generation_call","id":"ig_big","status":"completed","result":"data:image/png;base64,%s"}}
+
+            data: {"type":"response.completed","response":{"id":"resp-big","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
+
+            """.formatted(base64))));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.streamChat(List.of(), "draw", (type, data) -> { });
+
+        assertThat(answer.media()).hasSize(1);
+        assertThat(answer.media().get(0).base64()).hasSize(600_000);
+    }
+
+    /**
      * A model that never stops calling tools must not fail the whole answer: after the
      * round limit the tools are withheld and one final round asks for a summary.
      */
@@ -577,5 +641,39 @@ class ChatServiceWireMockTest {
         // No price list is stubbed: only the provider-reported charge can be used.
         assertThat(answer.costSource()).isEqualTo(ChatAnswer.COST_PROVIDER);
         assertThat(answer.costUsd()).isEqualByComparingTo("0.00042");
+    }
+
+    /**
+     * A per-message model override sends this one message to another model (e.g. an
+     * image-generation model) without changing the persisted active model.
+     */
+    @Test
+    void perMessageModelOverrideIsUsedForOneAnswerOnly(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1",
+            "dummy-key", "mock-model", 0.0, List.of("mock-model", "image-model")));
+
+        ChatAnswer answer = service.streamChat(List.of(), "draw a cat", (type, data) -> { },
+            null, List.of(), "image-model");
+
+        assertThat(answer.model()).isEqualTo("image-model");
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"model\":\"image-model\"")));
+        // The active model is untouched, so the next message uses it again.
+        assertThat(service.current().model()).isEqualTo("mock-model");
+    }
+
+    /** An unknown override is rejected instead of being sent to the provider. */
+    @Test
+    void unknownPerMessageModelOverrideIsRejected(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.streamChat(List.of(), "hello", (type, data) -> { }, null, List.of(), "nope"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("not in the list of available models");
     }
 }

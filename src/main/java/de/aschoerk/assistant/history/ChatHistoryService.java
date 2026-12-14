@@ -215,6 +215,12 @@ public class ChatHistoryService {
         return messageId == null ? List.of() : attachments.imagesForMessage(messageId);
     }
 
+    /** All attachments of one stored message, as the UI sees them. */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> attachmentsForMessage(Long messageId) {
+        return messageId == null ? List.of() : attachments.forMessage(messageId);
+    }
+
     // ------------------------------------------------------------------ mutations
 
     @Transactional
