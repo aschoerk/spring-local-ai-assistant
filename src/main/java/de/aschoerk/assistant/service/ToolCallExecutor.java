@@ -29,7 +29,8 @@ final class ToolCallExecutor {
 
     /** Runs one tool, reports it to the UI and appends its result to the conversation. */
     void execute(ToolCallDraft draft, List<Map<String, Object>> input,
-                 ChatEventListener listener, int[] fetchCalls, String conversationId) {
+                 ChatEventListener listener, int[] fetchCalls, String conversationId,
+                 List<ChatAnswer.ToolCallRecord> records) {
         String id = draft.resolvedId();
         String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
 
@@ -63,16 +64,21 @@ final class ToolCallExecutor {
             }
         }
         String content = result == null ? "" : result;
+        long durationMs = Texts.elapsedMillis(startNanos);
 
         Map<String, Object> resultEvent = new LinkedHashMap<>();
         resultEvent.put("id", id);
         resultEvent.put("name", draft.name);
         resultEvent.put("ok", ok);
-        resultEvent.put("durationMs", Texts.elapsedMillis(startNanos));
+        resultEvent.put("durationMs", durationMs);
         resultEvent.put("chars", content.length());
         resultEvent.put("result", Texts.abbreviate(content, TOOL_PREVIEW_CHARS));
         resultEvent.put("truncated", content.length() > TOOL_PREVIEW_CHARS);
         listener.onEvent("tool-result", resultEvent);
+
+        if (records != null) {
+            records.add(new ChatAnswer.ToolCallRecord(id, draft.name, arguments, content, ok, durationMs));
+        }
 
         // The Responses API answers a function call with a function_call_output item.
         Map<String, Object> output = new LinkedHashMap<>();

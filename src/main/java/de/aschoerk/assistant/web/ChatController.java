@@ -102,7 +102,8 @@ public class ChatController {
         }
         Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
             answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
-            answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
+            answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds(),
+            null, answer.toolCalls());
         storeGeneratedMedia(prepared.conversationId(), messageId, answer);
         return answerView(prepared.conversationId(), answer, messageId);
     }
@@ -159,7 +160,8 @@ public class ChatController {
                     prepared.conversationId(), prepared.images(), prepared.modelOverride());
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
-                    answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds());
+                    answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds(),
+                    null, answer.toolCalls());
                 storeGeneratedMedia(prepared.conversationId(), messageId, answer);
                 stream.send("done", answerView(prepared.conversationId(), answer, messageId));
                 emitter.complete();
@@ -284,6 +286,8 @@ public class ChatController {
         out.put("costSource", answer.costSource());
         // Images, audio and video the model produced, as stored attachments.
         out.put("media", history.attachmentsForMessage(messageId));
+        // Tool calls the answer made, so the UI can show them after a reload.
+        out.put("toolCalls", answer.toolCalls() == null ? List.of() : answer.toolCalls());
         ChatAnswer.RoundStats rs = answer.rounds();
         out.put("requestCount", rs == null ? null : rs.count());
         out.put("lastPromptTokens", rs == null ? null : rs.lastPromptTokens());

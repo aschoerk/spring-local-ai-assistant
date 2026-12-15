@@ -715,7 +715,19 @@
             localStorage.setItem('activeConversationId', data.id);
             this.messages = (data.messages || []).map(m => ({
               id: this.nextId++, dbId: m.id, role: m.role, content: m.content,
-              thinking: '', tools: [], streaming: false, done: true, edited: false, model: m.model,
+              thinking: '', tools: (m.toolCalls || []).map((t, i) => ({
+                key: (t.id || t.name) + '-' + i,
+                id: t.id,
+                name: t.name || 'tool',
+                arguments: t.arguments || '',
+                summary: this.summarizeArgs(t.arguments),
+                state: 'done',
+                ok: t.ok !== false,
+                result: (t.ok === false ? '⚠️ ' : '') + (t.result || ''),
+                durationMs: t.durationMs,
+                open: false
+              })),
+              streaming: false, done: true, edited: false, model: m.model,
               promptTokens: m.promptTokens, completionTokens: m.completionTokens,
               cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd,
               attachments: m.attachments || []

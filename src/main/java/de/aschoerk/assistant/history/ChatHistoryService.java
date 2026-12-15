@@ -34,13 +34,19 @@ public class ChatHistoryService {
     /** A stored message reduced to what the LLM client needs. */
     public record ChatTurn(String role, String content,
                            List<AttachmentService.AttachmentText> attachments,
-                           List<AttachmentService.AttachmentImage> images) {
+                           List<AttachmentService.AttachmentImage> images,
+                           List<ChatAnswer.ToolCallRecord> toolCalls) {
         public ChatTurn(String role, String content) {
-            this(role, content, List.of(), List.of());
+            this(role, content, List.of(), List.of(), List.of());
         }
 
         public ChatTurn(String role, String content, List<AttachmentService.AttachmentText> attachments) {
-            this(role, content, attachments, List.of());
+            this(role, content, attachments, List.of(), List.of());
+        }
+
+        public ChatTurn(String role, String content, List<AttachmentService.AttachmentText> attachments,
+                        List<AttachmentService.AttachmentImage> images) {
+            this(role, content, attachments, images, List.of());
         }
 
         public boolean isUser() {
@@ -50,16 +56,19 @@ public class ChatHistoryService {
 
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
+    private final ToolCallRepository toolCalls;
     private final AttachmentService attachments;
     private final int maxHistoryMessages;
     private final int maxHistoryChars;
 
     public ChatHistoryService(ConversationRepository conversations,
                               ChatMessageRepository messages,
+                              ToolCallRepository toolCalls,
                               AttachmentService attachments,
                               AppProperties props) {
         this.conversations = conversations;
         this.messages = messages;
+        this.toolCalls = toolCalls;
         this.attachments = attachments;
         this.maxHistoryMessages = Math.max(2, props.getChatHistory().getMaxHistoryMessages());
         this.maxHistoryChars = Math.max(1, props.getChatHistory().getMaxHistoryChars());
@@ -134,6 +143,7 @@ public class ChatHistoryService {
             turn.put("medianPromptTokens", m.getMedianPromptTokens());
             turn.put("createdAt", m.getCreatedAt());
             turn.put("attachments", attachments.forMessage(m.getId()));
+            turn.put("toolCalls", toolCallViews(m.getId()));
             turns.add(turn);
 
             if (m.getPromptTokens() != null) {
@@ -190,17 +200,54 @@ public class ChatHistoryService {
             if (m.getContent() == null || m.getContent().isBlank()) {
                 continue;
             }
+            List<ChatAnswer.ToolCallRecord> calls = toolCallRecords(m.getId());
             int length = m.getContent().length();
+            for (ChatAnswer.ToolCallRecord call : calls) {
+                length += call.result() == null ? 0 : call.result().length();
+            }
             if (!turns.isEmpty() && chars + length > maxHistoryChars) {
                 break;
             }
             chars += length;
             turns.add(new ChatTurn(m.getRole(), m.getContent(),
                 attachments.textsForMessage(m.getId()),
-                attachments.imagesForMessage(m.getId())));
+                attachments.imagesForMessage(m.getId()),
+                calls));
         }
         Collections.reverse(turns);
         return turns;
+    }
+
+    /** Stored tool calls of one message, in call order, reduced to what the model needs. */
+    private List<ChatAnswer.ToolCallRecord> toolCallRecords(Long messageId) {
+        if (messageId == null) {
+            return List.of();
+        }
+        List<ChatAnswer.ToolCallRecord> records = new ArrayList<>();
+        for (ToolCallEntity t : toolCalls.findByMessageIdOrderBySequenceNoAsc(messageId)) {
+            records.add(new ChatAnswer.ToolCallRecord(t.getCallId(), t.getName(), t.getArguments(),
+                t.getResult(), t.isOk(), t.getDurationMs()));
+        }
+        return records;
+    }
+
+    /** Stored tool calls of one message as the UI sees them. */
+    private List<Map<String, Object>> toolCallViews(Long messageId) {
+        if (messageId == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> views = new ArrayList<>();
+        for (ToolCallEntity t : toolCalls.findByMessageIdOrderBySequenceNoAsc(messageId)) {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("id", t.getCallId());
+            view.put("name", t.getName());
+            view.put("arguments", t.getArguments());
+            view.put("result", t.getResult());
+            view.put("ok", t.isOk());
+            view.put("durationMs", t.getDurationMs());
+            views.add(view);
+        }
+        return views;
     }
 
     /** Attachments of one stored message reduced to what the model needs. */
@@ -258,8 +305,7 @@ public class ChatHistoryService {
     }
 
     /**
-     * Appends a turn including usage, prompt-cache details, the price of an answer and
-     * the per-round prompt statistics of the answer.
+     * Appends a turn including usage, prompt-cache details and the price of an answer.
      *
      * @return id of the stored message, or {@code null} when the conversation is unknown
      */
@@ -282,6 +328,22 @@ public class ChatHistoryService {
                        Integer promptTokens, Integer completionTokens,
                        Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd,
                        ChatAnswer.RoundStats rounds, List<String> attachmentIds) {
+        return append(conversationId, role, content, model, promptTokens, completionTokens,
+            cacheReadTokens, cacheWriteTokens, costUsd, rounds, attachmentIds, null);
+    }
+
+    /**
+     * Appends a turn, links the given uploaded attachments and stores the tool calls the
+     * answer made, so later turns can replay them to the model.
+     *
+     * @return id of the stored message, or {@code null} when the conversation is unknown
+     */
+    @Transactional
+    public Long append(String conversationId, String role, String content, String model,
+                       Integer promptTokens, Integer completionTokens,
+                       Integer cacheReadTokens, Integer cacheWriteTokens, BigDecimal costUsd,
+                       ChatAnswer.RoundStats rounds, List<String> attachmentIds,
+                       List<ChatAnswer.ToolCallRecord> toolCallRecords) {
         Optional<Conversation> found = conversations.findById(conversationId);
         if (found.isEmpty()) {
             return null;
@@ -299,6 +361,14 @@ public class ChatHistoryService {
         if (attachmentIds != null && !attachmentIds.isEmpty()) {
             attachments.linkToMessage(attachmentIds, conversationId, saved.getId());
         }
+        if (toolCallRecords != null && !toolCallRecords.isEmpty()) {
+            int sequence = 0;
+            for (ChatAnswer.ToolCallRecord record : toolCallRecords) {
+                toolCalls.save(new ToolCallEntity(conversationId, saved.getId(), sequence++,
+                    record.callId(), record.name(), record.arguments(), record.result(),
+                    record.ok(), record.durationMs(), now));
+            }
+        }
 
         Conversation c = found.get();
         c.touch(now);
@@ -312,6 +382,7 @@ public class ChatHistoryService {
             return false;
         }
         attachments.deleteForConversation(id);
+        toolCalls.deleteByConversationId(id);
         messages.deleteByConversationId(id);
         conversations.deleteById(id);
         return true;
@@ -374,6 +445,7 @@ public class ChatHistoryService {
         view.put("medianPromptTokens", m.getMedianPromptTokens());
         view.put("createdAt", m.getCreatedAt());
         view.put("attachments", attachments.forMessage(m.getId()));
+        view.put("toolCalls", toolCallViews(m.getId()));
         return view;
     }
 

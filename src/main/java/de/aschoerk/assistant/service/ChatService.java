@@ -154,6 +154,7 @@ public class ChatService {
             : prompts.build(persona);
         StringBuilder answer = new StringBuilder();
         List<GeneratedMedia> media = new ArrayList<>();
+        List<ChatAnswer.ToolCallRecord> toolCallRecords = new ArrayList<>();
         UsageTotals totals = new UsageTotals();
         boolean toolLimitReached = true;
         int[] fetchCalls = {0};
@@ -183,7 +184,7 @@ public class ChatService {
             for (ToolCallDraft call : round.toolCalls.values()) {
                 // A function call and its output belong together, in that order.
                 input.add(ConversationItems.functionCallItem(call));
-                toolExecutor.execute(call, input, events, fetchCalls, conversationId);
+                toolExecutor.execute(call, input, events, fetchCalls, conversationId, toolCallRecords);
             }
         }
 
@@ -215,7 +216,7 @@ public class ChatService {
         CostEstimator.CostEstimate cost = costEstimator.estimate(active, totals);
         return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
             cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats(),
-            List.copyOf(media));
+            List.copyOf(media), List.copyOf(toolCallRecords));
     }
 
     /**
@@ -251,6 +252,16 @@ public class ChatService {
                     input.add(ConversationItems.userMessageItem(content, turn.images()));
                 } else {
                     input.add(Map.of("role", "assistant", "content", content));
+                    // Replay the tool calls and their results of this earlier answer, so
+                    // the model sees what it already looked up instead of calling the
+                    // tools again (the Responses equivalent of Anthropic's
+                    // tool_use/tool_result history blocks).
+                    if (turn.toolCalls() != null) {
+                        for (ChatAnswer.ToolCallRecord call : turn.toolCalls()) {
+                            input.add(ConversationItems.functionCallItem(call));
+                            input.add(ConversationItems.functionCallOutputItem(call));
+                        }
+                    }
                 }
             }
         }

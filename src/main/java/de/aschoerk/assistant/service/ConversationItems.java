@@ -71,6 +71,26 @@ final class ConversationItems {
         return call;
     }
 
+    /** A stored tool call replayed as a {@code function_call} input item. */
+    static Map<String, Object> functionCallItem(ChatAnswer.ToolCallRecord record) {
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("type", "function_call");
+        call.put("call_id", record.callId());
+        call.put("name", record.name());
+        call.put("arguments", record.arguments() == null || record.arguments().isBlank()
+            ? "{}" : record.arguments());
+        return call;
+    }
+
+    /** A stored tool result replayed as a {@code function_call_output} input item. */
+    static Map<String, Object> functionCallOutputItem(ChatAnswer.ToolCallRecord record) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("type", "function_call_output");
+        output.put("call_id", record.callId());
+        output.put("output", record.result() == null ? "" : record.result());
+        return output;
+    }
+
     /**
      * Truncates {@code function_call_output} items to {@link #TOOL_OUTPUT_KEEP_CHARS},
      * keeping the first and last half and noting how much was dropped in between.

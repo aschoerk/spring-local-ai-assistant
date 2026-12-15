@@ -28,11 +28,14 @@ class ChatHistoryServiceTest {
     @Autowired
     private AttachmentRepository attachmentRepository;
 
+    @Autowired
+    private ToolCallRepository toolCallRepository;
+
     private ChatHistoryService history;
 
     @BeforeEach
     void setUp() {
-        history = new ChatHistoryService(conversations, messages,
+        history = new ChatHistoryService(conversations, messages, toolCallRepository,
             new AttachmentService(attachmentRepository, new AppProperties()), new AppProperties());
     }
 
@@ -98,7 +101,7 @@ class ChatHistoryServiceTest {
     void historyWindowIsLimited() {
         AppProperties props = new AppProperties();
         props.getChatHistory().setMaxHistoryMessages(2);
-        ChatHistoryService limited = new ChatHistoryService(conversations, messages,
+        ChatHistoryService limited = new ChatHistoryService(conversations, messages, toolCallRepository,
             new AttachmentService(attachmentRepository, props), props);
         String id = limited.createConversation("long chat");
         for (int i = 0; i < 6; i++) {
@@ -235,5 +238,49 @@ class ChatHistoryServiceTest {
         assertThat(renamed).isNotNull();
         assertThat(renamed.get("title")).isEqualTo("new title");
         assertThat(history.renameConversation(id, "  ")).isNull();
+    }
+
+    @Test
+    void storesToolCallsWithTheirResultsAndReplaysThemForTheLlm() {
+        String id = history.createConversation("tool chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "which cpu?", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "8 cores", "mock-model",
+            null, null, null, null, null, null, null,
+            List.of(new de.aschoerk.assistant.service.ChatAnswer.ToolCallRecord(
+                "call_1", "getSystemInfo", "{}", "cpuModel=Mock CPU", true, 7L)));
+
+        List<ChatHistoryService.ChatTurn> turns = history.turnsForLlm(id);
+
+        assertThat(turns).hasSize(2);
+        assertThat(turns.get(0).toolCalls()).isEmpty();
+        assertThat(turns.get(1).toolCalls()).hasSize(1);
+        de.aschoerk.assistant.service.ChatAnswer.ToolCallRecord call = turns.get(1).toolCalls().get(0);
+        assertThat(call.callId()).isEqualTo("call_1");
+        assertThat(call.name()).isEqualTo("getSystemInfo");
+        assertThat(call.arguments()).isEqualTo("{}");
+        assertThat(call.result()).isEqualTo("cpuModel=Mock CPU");
+        assertThat(call.ok()).isTrue();
+        assertThat(call.durationMs()).isEqualTo(7L);
+
+        // The UI view of the conversation exposes the same calls.
+        List<?> stored = (List<?>) history.conversation(id).get("messages");
+        Map<?, ?> answer = (Map<?, ?>) stored.get(1);
+        List<?> calls = (List<?>) answer.get("toolCalls");
+        assertThat(calls).hasSize(1);
+        assertThat(((Map<?, ?>) calls.get(0)).get("name")).isEqualTo("getSystemInfo");
+        assertThat(((Map<?, ?>) calls.get(0)).get("result")).isEqualTo("cpuModel=Mock CPU");
+    }
+
+    @Test
+    void deletingAConversationRemovesItsToolCalls() {
+        String id = history.createConversation("tool chat");
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer", "mock-model",
+            null, null, null, null, null, null, null,
+            List.of(new de.aschoerk.assistant.service.ChatAnswer.ToolCallRecord(
+                "call_1", "getSystemInfo", "{}", "ok", true, 1L)));
+
+        assertThat(history.deleteConversation(id)).isTrue();
+
+        assertThat(toolCallRepository.findByConversationIdOrderByMessageIdAscSequenceNoAsc(id)).isEmpty();
     }
 }

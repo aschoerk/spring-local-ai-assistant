@@ -35,15 +35,34 @@ public record ChatAnswer(String content,
                          Integer cacheWriteTokens,
                          String costSource,
                          RoundStats rounds,
-                         List<GeneratedMedia> media) {
+                         List<GeneratedMedia> media,
+                         List<ToolCallRecord> toolCalls) {
 
-    /** Answer without generated media. */
+    /**
+     * One tool call the answer made and the result it got back. Persisted with the
+     * answer so later turns can replay the call/result pair to the model instead of
+     * making it call the tool again.
+     */
+    public record ToolCallRecord(String callId, String name, String arguments,
+                                 String result, boolean ok, Long durationMs) {
+    }
+
+    /** Answer without generated media or tool calls. */
     public ChatAnswer(String content, String model, Integer promptTokens,
                       Integer completionTokens, BigDecimal costUsd,
                       Integer cacheReadTokens, Integer cacheWriteTokens,
                       String costSource, RoundStats rounds) {
         this(content, model, promptTokens, completionTokens, costUsd, cacheReadTokens,
-            cacheWriteTokens, costSource, rounds, List.of());
+            cacheWriteTokens, costSource, rounds, List.of(), List.of());
+    }
+
+    /** Answer without tool calls. */
+    public ChatAnswer(String content, String model, Integer promptTokens,
+                      Integer completionTokens, BigDecimal costUsd,
+                      Integer cacheReadTokens, Integer cacheWriteTokens,
+                      String costSource, RoundStats rounds, List<GeneratedMedia> media) {
+        this(content, model, promptTokens, completionTokens, costUsd, cacheReadTokens,
+            cacheWriteTokens, costSource, rounds, media, List.of());
     }
 
     /**
@@ -67,6 +86,7 @@ public record ChatAnswer(String content,
     /** Answer without cache details, e.g. for error replies. */
     public ChatAnswer(String content, String model, Integer promptTokens,
                       Integer completionTokens, BigDecimal costUsd) {
-        this(content, model, promptTokens, completionTokens, costUsd, null, null, null, null);
+        this(content, model, promptTokens, completionTokens, costUsd, null, null, null, null,
+            List.of(), List.of());
     }
 }

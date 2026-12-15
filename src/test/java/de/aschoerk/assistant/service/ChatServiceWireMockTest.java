@@ -209,6 +209,68 @@ class ChatServiceWireMockTest {
     }
 
     /**
+     * Tool calls and their results of earlier answers are replayed to the model, so it
+     * does not have to call the same tools again (the Responses equivalent of Anthropic's
+     * tool_use/tool_result history blocks).
+     */
+    @Test
+    void previousToolCallsAndResultsAreReplayedToTheModel(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<ChatHistoryService.ChatTurn> history = List.of(
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "which cpu?"),
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "8 cores", List.of(), List.of(),
+                List.of(new ChatAnswer.ToolCallRecord("call_1", "getSystemInfo", "{}",
+                    "cpuModel=Mock CPU", true, 7L))));
+
+        assertThat(service.chat(history, "and the memory?").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"function_call\""))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .withRequestBody(containing("\"type\":\"function_call_output\""))
+            .withRequestBody(containing("cpuModel=Mock CPU")));
+    }
+
+    /** The tool calls of an answer are returned so the controller can persist them. */
+    @Test
+    void streamChatReportsTheToolCallsItMade(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-tool","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"system ok"}
+
+                data: {"type":"response.completed","response":{"id":"resp-tool-2","status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        ChatAnswer answer = service.streamChat(List.of(), "which system?", (type, data) -> { });
+
+        assertThat(answer.toolCalls()).hasSize(1);
+        ChatAnswer.ToolCallRecord call = answer.toolCalls().get(0);
+        assertThat(call.callId()).isEqualTo("call_1");
+        assertThat(call.name()).isEqualTo("getSystemInfo");
+        assertThat(call.arguments()).isEqualTo("{}");
+        assertThat(call.ok()).isTrue();
+        assertThat(call.result()).isNotBlank();
+    }
+
+    /**
      * The persona file is appended to the system prompt but cut at
      * {@code persona-max-chars}, so a runaway file cannot blow up the prompt.
      */
