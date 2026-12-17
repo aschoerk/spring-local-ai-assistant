@@ -432,6 +432,25 @@ The `Justfile` wraps the common tasks (run `just` to list them):
 | `just stop-as [user]` | Stops the process started by `run-as`                                   |
 | `just build` / `just test` / `just compile` | Maven build, tests, compile-only                    |
 | `just coverage` | Runs the tests with JaCoCo, enforces the minimum and opens the report |
+| `just ui-install` / `just ui-test` | Installs / runs the Playwright UI tests for the static pages |
+
+#### UI tests (Playwright)
+
+`index.html` and `settings.html` are large single-file Alpine.js pages, and edits to
+them can silently break the UI. The Playwright suite under `e2e/` guards the behaviour:
+
+```bash
+just ui-install   # once: npm install in e2e/
+just ui-test      # runs the suite (headless Chromium)
+```
+
+The tests serve the real static files from `src/main/resources/static` with a tiny
+Node server (`e2e/static-server.mjs`), replace the CDN scripts with the local npm
+copies (so they run offline) and mock every `/api/*` endpoint in memory. No Java
+process, database or real model is needed. Covered: page load, streaming chat and
+Markdown rendering, Enter/Shift+Enter, model switching, API token handling, 401
+handling, Stop, thinking/tool-call rendering, attachments, the Markdown editor,
+the manage-chats dialog, shell approval, and the settings page.
 
 #### Code coverage
 

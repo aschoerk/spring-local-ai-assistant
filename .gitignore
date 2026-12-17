@@ -12,3 +12,7 @@ tool-settings.json
 # local H2 chat history (CHAT_DB_FILE)
 chat-history*.db
 *.trace.db
+# Playwright UI tests
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/

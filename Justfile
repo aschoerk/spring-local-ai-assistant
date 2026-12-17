@@ -151,3 +151,18 @@ coverage:
 # Compile the application without packaging.
 compile:
     mvn -B -q compile
+
+# ---------------------------------------------------------------- UI tests
+
+# Install the Playwright test dependencies (once).
+ui-install:
+    cd e2e && npm install --no-audit --no-fund
+
+# Run the Playwright UI tests against the static pages (no Java app needed).
+ui-test:
+    cd e2e && npx playwright test
+
+# Run the UI tests headed and open the HTML report afterwards.
+ui-test-headed:
+    cd e2e && npx playwright test --headed
+    cd e2e && npx playwright show-report

@@ -1,0 +1,330 @@
+// Shared helpers for the UI tests.
+//
+// The tests run against the real static files (index.html, llm-log-db.js) served by
+// static-server.mjs. The CDN scripts are replaced with the local npm copies so the
+// tests work offline, and every /api/* call is answered by an in-memory mock so no
+// Java process or real model is needed.
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const nodeModules = resolve(here, '..', 'node_modules');
+
+const vendor = {
+  'https://cdn.tailwindcss.com': null, // styling only; not needed for behaviour
+  'https://cdn.jsdelivr.net/npm/marked@12/marked.min.js':
+    resolve(nodeModules, 'marked/lib/marked.umd.js'),
+  'https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js':
+    resolve(nodeModules, 'dompurify/dist/purify.min.js'),
+  'https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js':
+    resolve(nodeModules, 'alpinejs/dist/cdn.min.js'),
+};
+
+/** Replaces the CDN scripts with local copies (or an empty script for Tailwind). */
+export async function installCdnRoutes(page) {
+  for (const [url, file] of Object.entries(vendor)) {
+    await page.route(url, async (route) => {
+      if (!file) {
+        await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+        return;
+      }
+      const body = await readFile(file);
+      await route.fulfill({ status: 200, contentType: 'text/javascript', body });
+    });
+  }
+}
+
+/** Default SSE frames for a successful answer. */
+export function defaultFrames(body) {
+  const message = body && body.message ? body.message : 'hello';
+  return [
+    { event: 'meta', data: { conversationId: 'conv-1', title: message, model: 'mock-model' } },
+    { event: 'delta', data: { text: 'Hello ' } },
+    { event: 'delta', data: { text: '**world**' } },
+    {
+      event: 'done',
+      data: {
+        reply: 'Hello **world**',
+        messageId: 101,
+        conversationId: 'conv-1',
+        title: message,
+        model: 'mock-model',
+        promptTokens: 12,
+        completionTokens: 6,
+        cacheReadTokens: 0,
+        costUsd: 0.000123,
+        costSource: 'estimate',
+        media: [],
+        toolCalls: [],
+        chatPromptTokens: 12,
+        chatCompletionTokens: 6,
+        chatCostUsd: 0.000123,
+      },
+    },
+  ];
+}
+
+/** Serialises frames into an SSE body. */
+export function sseBody(frames) {
+  return frames
+    .map((f) => `event: ${f.event}\ndata: ${JSON.stringify(f.data)}\n\n`)
+    .join('');
+}
+
+/** Creates the in-memory API state used by the mock. */
+export function createState(overrides = {}) {
+  return {
+    settings: {
+      provider: 'custom',
+      providerLabel: 'Custom',
+      baseUrl: 'http://mock/v1',
+      model: 'mock-model',
+      models: ['mock-model', 'mock-model-mini'],
+      temperature: 0.7,
+      apiKeyConfigured: true,
+      apiKeyMasked: 'sk-...1234',
+      apiKeyRequired: false,
+      ...(overrides.settings || {}),
+    },
+    tools: {
+      allowedBasePath: '/tmp/shared',
+      allowedBasePathExists: true,
+      shellEnabled: true,
+      shellTimeoutSeconds: 60,
+      shellMaxOutputChars: 20000,
+      shellAllowlist: [],
+      shellAlwaysAsk: [],
+      searchBaseUrl: 'http://localhost:8888',
+      searchEnabled: true,
+      searchMaxResults: 5,
+      searchLanguage: 'en',
+      searchCategories: 'general',
+      searchTimeoutSeconds: 15,
+      searchMaxOutputChars: 6000,
+      fetchEnabled: true,
+      fetchTimeoutSeconds: 20,
+      fetchMaxChars: 30000,
+      fetchAllowlist: '',
+      fetchDenylist: '',
+      ...(overrides.tools || {}),
+    },
+    conversations: overrides.conversations || [],
+    messages: overrides.messages || {},
+    requests: [],
+    frames: overrides.frames || defaultFrames,
+    streamDelayMs: overrides.streamDelayMs || 0,
+    unauthorized: overrides.unauthorized || false,
+    nextMessageId: overrides.nextMessageId || 1000,
+    nextConversationId: overrides.nextConversationId || 1,
+  };
+}
+
+function json(route, status, body) {
+  return route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Installs the /api/* mock. Every request is recorded in state.requests as
+ * { method, path, body } so tests can assert what the UI sent.
+ */
+export async function mockApi(page, state) {
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const method = request.method();
+    let body = null;
+    try {
+      body = request.postDataJSON();
+    } catch {
+      body = request.postData();
+    }
+    state.requests.push({ method, path, body, headers: request.headers() });
+
+    if (state.unauthorized) {
+      return json(route, 401, { error: 'Missing or invalid API token.' });
+    }
+
+    // ---- settings
+    if (method === 'GET' && path === '/api/settings') {
+      return json(route, 200, state.settings);
+    }
+    if (method === 'GET' && path === '/api/settings/providers') {
+      return json(route, 200, [
+        { id: 'custom', label: 'Custom', baseUrl: '', requiresApiKey: false, defaultModel: '' },
+        { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1',
+          requiresApiKey: true, defaultModel: 'anthropic/claude-3.5-sonnet' },
+      ]);
+    }
+    if (method === 'GET' && path === '/api/settings/tools') {
+      return json(route, 200, state.tools);
+    }
+    if (method === 'POST' && path === '/api/settings/models') {
+      return json(route, 200, {
+        ok: true,
+        models: state.settings.models,
+        modelCount: state.settings.models.length,
+        baseUrl: state.settings.baseUrl,
+        latencyMs: 5,
+      });
+    }
+    if (method === 'GET' && path === '/api/shell/allowlist') {
+      return json(route, 200, { session: [], forever: [], alwaysAsk: [] });
+    }
+    if (method === 'PUT' && path === '/api/settings/model') {
+      const model = body && body.model;
+      if (!model || !state.settings.models.includes(model)) {
+        return json(route, 400, { error: `Model '${model}' is not in the list of available models.` });
+      }
+      state.settings = { ...state.settings, model };
+      return json(route, 200, state.settings);
+    }
+
+    // ---- conversations
+    if (method === 'GET' && path === '/api/conversations') {
+      return json(route, 200, state.conversations);
+    }
+    if (method === 'GET' && /^\/api\/conversations\/[^/]+$/.test(path)) {
+      const id = decodeURIComponent(path.split('/').pop());
+      const conv = state.conversations.find((c) => c.id === id);
+      if (!conv) {
+        return json(route, 404, { error: 'not found' });
+      }
+      return json(route, 200, {
+        ...conv,
+        messages: state.messages[id] || [],
+      });
+    }
+    if (method === 'PUT' && /^\/api\/conversations\/[^/]+$/.test(path)) {
+      const id = decodeURIComponent(path.split('/').pop());
+      const conv = state.conversations.find((c) => c.id === id);
+      if (!conv) {
+        return json(route, 404, { error: 'not found' });
+      }
+      conv.title = body && body.title;
+      return json(route, 200, conv);
+    }
+    if (method === 'DELETE' && /^\/api\/conversations\/[^/]+$/.test(path)) {
+      const id = decodeURIComponent(path.split('/').pop());
+      state.conversations = state.conversations.filter((c) => c.id !== id);
+      delete state.messages[id];
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (method === 'GET' && /^\/api\/conversations\/[^/]+\/markdown$/.test(path)) {
+      const id = decodeURIComponent(path.split('/')[3]);
+      const conv = state.conversations.find((c) => c.id === id);
+      if (!conv) {
+        return json(route, 404, { error: 'not found' });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/markdown; charset=utf-8',
+        headers: {
+          'Content-Disposition': `attachment; filename="${conv.title || 'chat'}.md"`,
+        },
+        body: `# ${conv.title}\n\nhello\n`,
+      });
+    }
+
+    // ---- messages
+    if (method === 'PUT' && /^\/api\/messages\/[^/]+$/.test(path)) {
+      const id = Number(path.split('/').pop());
+      const content = body && body.content;
+      if (!content || !content.trim()) {
+        return json(route, 400, { error: 'Unknown message id or empty content.' });
+      }
+      for (const list of Object.values(state.messages)) {
+        const msg = list.find((m) => m.id === id);
+        if (msg) {
+          msg.content = content;
+          return json(route, 200, { id, content });
+        }
+      }
+      return json(route, 400, { error: 'Unknown message id or empty content.' });
+    }
+
+    // ---- chat stream
+    if (method === 'POST' && path === '/api/chat/stream') {
+      if (state.streamDelayMs) {
+        await new Promise((r) => setTimeout(r, state.streamDelayMs));
+      }
+      const frames = state.frames(body || {});
+      // Record the conversation the stream created so the sidebar can list it.
+      const meta = frames.find((f) => f.event === 'meta');
+      const done = frames.find((f) => f.event === 'done');
+      const convId = (done && done.data.conversationId) || (meta && meta.data.conversationId);
+      const title = (done && done.data.title) || (meta && meta.data.title) || (body && body.message) || 'chat';
+      if (convId && !state.conversations.some((c) => c.id === convId)) {
+        state.conversations.unshift({
+          id: convId,
+          title,
+          messageCount: 2,
+          costUsd: done && done.data.chatCostUsd != null ? done.data.chatCostUsd : null,
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody(frames),
+      });
+    }
+
+    // ---- attachments
+    if (method === 'POST' && path === '/api/attachments') {
+      const id = 'att-' + state.requests.length;
+      return json(route, 200, {
+        id,
+        filename: 'upload.txt',
+        mimeType: 'text/plain',
+        sizeBytes: 5,
+        url: `/api/attachments/${id}`,
+      });
+    }
+    if (method === 'DELETE' && /^\/api\/attachments\/[^/]+$/.test(path)) {
+      return route.fulfill({ status: 204, body: '' });
+    }
+
+    // ---- shell approval
+    if (method === 'GET' && path === '/api/shell/help') {
+      return json(route, 200, { text: 'git help text', via: 'man' });
+    }
+    if (method === 'POST' && /^\/api\/shell\/approvals\/[^/]+$/.test(path)) {
+      return json(route, 200, { ok: true, decision: body && body.decision });
+    }
+
+    return json(route, 404, { error: `unmocked ${method} ${path}` });
+  });
+}
+
+/** Waits until Alpine has initialised the page (the root component has its data stack). */
+export async function waitForApp(page) {
+  await page.waitForFunction(() => {
+    const root = document.querySelector('[x-data]');
+    return !!(root && root._x_dataStack && root._x_dataStack.length);
+  });
+}
+
+/**
+ * Narrows a locator to visible elements. Each message renders both a user and an
+ * assistant section (one hidden via x-show), so text can match twice in the DOM.
+ */
+export function vis(locator) {
+  return locator.filter({ visible: true });
+}
+
+/** Collects page errors and console errors for assertions. */
+export function trackErrors(page) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push('console: ' + msg.text());
+    }
+  });
+  return errors;
+}
