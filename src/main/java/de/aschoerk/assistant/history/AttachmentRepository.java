@@ -12,5 +12,7 @@ public interface AttachmentRepository extends JpaRepository<AttachmentEntity, St
 
     List<AttachmentEntity> findByIdIn(List<String> ids);
 
+    void deleteByMessageId(Long messageId);
+
     void deleteByConversationId(String conversationId);
 }

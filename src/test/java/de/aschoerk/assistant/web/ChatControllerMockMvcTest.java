@@ -184,6 +184,65 @@ class ChatControllerMockMvcTest {
             .andExpect(jsonPath("$.error").exists());
     }
 
+    @SuppressWarnings("null")
+    @Test
+    void editingAUserMessageTruncatesAndResendsIt() throws Exception {
+        when(history.truncateFromMessage(42L))
+            .thenReturn(new ChatHistoryService.TruncatedMessage("old-id", ChatHistoryService.ROLE_USER));
+        when(history.titleOf("old-id")).thenReturn("earlier chat");
+        List<ChatHistoryService.ChatTurn> turns = List.of(
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
+        when(history.turnsForLlm("old-id")).thenReturn(turns);
+        when(chat.chat(eq(turns), eq("edited question"), anyList(), any()))
+            .thenReturn(new ChatAnswer("new answer", "mock-model", 5, 6, null));
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"edited question\",\"conversationId\":\"old-id\",\"editMessageId\":42}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply").value("new answer"))
+            .andExpect(jsonPath("$.conversationId").value("old-id"));
+
+        verify(history).truncateFromMessage(42L);
+        verify(history).append("old-id", ChatHistoryService.ROLE_USER, "edited question", null,
+            null, null, null, null, null, null, List.of());
+        verify(chat).chat(turns, "edited question", List.of(), null);
+    }
+
+    @Test
+    void editingAnUnknownMessageIsRejected() throws Exception {
+        when(history.truncateFromMessage(999L)).thenReturn(null);
+
+        mockMvc.perform(post("/api/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"edited\",\"editMessageId\":999}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
+    void downloadsAConversationAsMarkdown() throws Exception {
+        when(history.conversationMarkdown("abc")).thenReturn("# disk usage\n\n## User\n\ndf -h?\n");
+        when(history.titleOf("abc")).thenReturn("disk usage");
+
+        mockMvc.perform(get("/api/conversations/abc/markdown"))
+            .andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                .header().string("Content-Disposition",
+                    org.hamcrest.Matchers.containsString("disk-usage.md")))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                .content().string(org.hamcrest.Matchers.containsString("# disk usage")));
+    }
+
+    @Test
+    void markdownDownloadOfAnUnknownConversationIsNotFound() throws Exception {
+        when(history.conversationMarkdown("nope")).thenReturn(null);
+
+        mockMvc.perform(get("/api/conversations/nope/markdown"))
+            .andExpect(status().isNotFound());
+    }
+
     @Test
     void streamEndpointEmitsThinkingDeltasAndDone() throws Exception {
         when(history.titleOf("new-id")).thenReturn("hello there");

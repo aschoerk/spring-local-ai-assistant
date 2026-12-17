@@ -159,18 +159,29 @@
     </div>
 
     <!-- Resizable in both directions: drag the bottom-right corner. -->
-    <div class="bg-white rounded-lg shadow p-4 mb-4 resize overflow-auto min-w-[16rem]"
-         id="messages" style="height: 24rem; min-height: 8rem;">
-      <div class="mb-2">
+    <div class="bg-white rounded-lg shadow mb-4 resize overflow-hidden min-w-[16rem] flex flex-col"
+         style="height: 24rem; min-height: 8rem;">
+      <!-- Header pinned to the top of the thread frame; only the messages scroll. -->
+      <div class="shrink-0 px-4 py-2 border-b flex items-center gap-2">
         <span class="text-xs text-gray-400" x-text="activeTitle"></span>
         <span class="text-xs text-gray-400" x-show="chatTotals" x-text="chatTotals"></span>
+        <button type="button" x-show="activeConversationId" @click="downloadMarkdown()"
+                class="ml-auto text-xs text-blue-600 hover:underline whitespace-nowrap"
+                title="Download this chat as a Markdown file">⬇ Download .md</button>
       </div>
+      <div id="messages" class="flex-1 min-h-0 overflow-auto p-4">
       <template x-for="msg in messages" :key="msg.id">
         <div class="mb-3" :class="msg.role === 'user' ? 'text-right' : 'text-left'">
-          <!-- user messages: plain text, preserve line breaks -->
+          <!-- user messages: plain text, preserve line breaks; double-click or ✎ to edit and re-send -->
           <span x-show="msg.role === 'user'"
-                class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full"
+                @dblclick="openEditor(msg)"
+                :title="msg.dbId ? 'Double-click to edit and re-send this message' : 'Double-click to edit (not saved yet)'"
+                class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full cursor-text"
                 x-text="msg.content"></span>
+          <button type="button" x-show="msg.role === 'user' && msg.dbId && !msg.streaming"
+                  @click="openEditor(msg)"
+                  class="ml-1 align-middle text-xs text-gray-400 hover:text-blue-600"
+                  title="Edit and re-send this message">✎</button>
           <!-- attachments of a user message -->
           <div x-show="msg.role === 'user' && msg.attachments && msg.attachments.length"
                class="mt-1 flex flex-wrap gap-1 justify-end">
@@ -270,6 +281,7 @@
           </div>
         </div>
       </template>
+      </div>
     </div>
 
     <div class="flex gap-2 items-start"
@@ -418,7 +430,7 @@
          @click.outside="closeEditor()">
       <div class="flex items-center justify-between px-4 py-2 border-b">
         <h2 class="font-semibold text-gray-800 text-sm">
-          Edit Markdown
+          <span x-text="editor.role === 'user' ? 'Edit message' : 'Edit Markdown'"></span>
           <span class="ml-2 text-xs font-normal text-gray-500"
                 x-text="editor.tokens ? '(' + editor.tokens + (editor.model ? ' · ' + editor.model : '') + ')' : ''"></span>
         </h2>
@@ -440,12 +452,14 @@
       <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
         <span class="text-red-600" x-show="editor.error" x-text="editor.error"></span>
         <span class="text-gray-500" x-show="!editor.error"
-              x-text="editor.dbId ? 'Edit in the upper textarea · Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved'"></span>
+              x-text="editor.role === 'user'
+                ? (editor.dbId ? 'Saving re-sends this message and removes everything after it · Ctrl/⌘+Enter' : 'This message is not stored yet — it cannot be saved')
+                : (editor.dbId ? 'Edit in the upper textarea · Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved')"></span>
         <div class="flex gap-2 text-sm">
           <button @click="closeEditor()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
           <button @click="saveEditor()" :disabled="editor.saving || !editor.dbId"
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50"
-                  x-text="editor.saving ? 'Saving…' : 'Save'"></button>
+                  x-text="editor.saving ? 'Saving…' : (editor.role === 'user' ? 'Save & resend' : 'Save')"></button>
         </div>
       </div>
     </div>
@@ -474,7 +488,7 @@
         approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
                     prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
                     help: { open: false, loading: false, text: '', via: '', name: '' } },
-        editor: { open: false, dbId: null, text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
+        editor: { open: false, dbId: null, role: 'assistant', text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         pendingAttachments: [],
         uploading: false,
         dragOver: false,
@@ -781,14 +795,22 @@
 
         /** Sends the input and consumes /api/chat/stream (Server-Sent Events). */
         async send() {
-          const text = this.input.trim();
-          const attachments = this.pendingAttachments.slice();
+          await this.sendMessage(this.input.trim(), this.pendingAttachments.slice(), null);
+        },
+
+        /**
+         * Sends one user message. With {@code editMessageId} the server first removes that
+         * stored message and everything after it, then appends this text as the current turn.
+         */
+        async sendMessage(text, attachments, editMessageId) {
           if ((!text && !attachments.length) || this.streaming || this.uploading) return;
 
           this.messages.push({ id: this.nextId++, role: 'user', content: text,
                                attachments: attachments.slice() });
-          this.input = '';
-          this.pendingAttachments = [];
+          if (!editMessageId) {
+            this.input = '';
+            this.pendingAttachments = [];
+          }
           this.messages.push({
             id: this.nextId++, dbId: null, role: 'assistant', content: '', thinking: '', tools: [],
             requests: [], responseMeta: null, rawResponses: [], attachments: [],
@@ -820,6 +842,9 @@
 
           try {
             const body = { message: text };
+            if (editMessageId) {
+              body.editMessageId = editMessageId;
+            }
             if (this.activeConversationId) {
               body.conversationId = this.activeConversationId;
             }
@@ -1221,15 +1246,14 @@
           }
         },
 
-        // ------------------------------------------------------------- Markdown editor
-
-        /** Double-click on an answer: edit its Markdown source. */
+        /** Double-click on a message: edit its Markdown source (answers) or text (user messages). */
         openEditor(msg) {
-          if (!msg || msg.role === 'user' || msg.streaming) return;
+          if (!msg || msg.streaming) return;
           this.editor = {
             open: true,
             msgId: msg.id,
             dbId: msg.dbId || null,
+            role: msg.role || 'assistant',
             text: msg.content || '',
             original: msg.content || '',
             tokens: (msg.promptTokens == null && msg.completionTokens == null)
@@ -1264,6 +1288,21 @@
           const text = this.editor.text;
           if (!text.trim()) {
             this.editor.error = 'Content must not be empty.';
+            return;
+          }
+          if (this.editor.role === 'user') {
+            // Editing a user message re-sends it as the current turn: the server removes
+            // this message and everything after it, then answers the edited text.
+            if (this.streaming) {
+              this.editor.error = 'Wait for the current answer to finish.';
+              return;
+            }
+            const index = this.messages.findIndex(m => m.id === msg.id);
+            if (index < 0) return;
+            const editId = this.editor.dbId;
+            this.closeEditor();
+            this.messages = this.messages.slice(0, index);
+            await this.sendMessage(text.trim(), [], editId);
             return;
           }
           if (text === this.editor.original) {
@@ -1301,6 +1340,33 @@
             this.editor.error = 'Save failed: ' + e.message;
           } finally {
             this.editor.saving = false;
+          }
+        },
+
+        /** Downloads the open conversation as a Markdown file. */
+        async downloadMarkdown() {
+          if (!this.activeConversationId) return;
+          try {
+            const res = await this.apiFetch(
+              '/api/conversations/' + encodeURIComponent(this.activeConversationId) + '/markdown');
+            if (!res.ok) {
+              this.setStatus('Download failed: HTTP ' + res.status, false);
+              return;
+            }
+            const blob = await res.blob();
+            const disposition = res.headers.get('Content-Disposition') || '';
+            const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+            const filename = match ? decodeURIComponent(match[1]) : 'chat.md';
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (e) {
+            this.setStatus('Download failed: ' + e.message, false);
           }
         },
 

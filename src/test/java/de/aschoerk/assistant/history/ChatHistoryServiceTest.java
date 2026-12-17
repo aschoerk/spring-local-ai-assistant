@@ -272,6 +272,51 @@ class ChatHistoryServiceTest {
     }
 
     @Test
+    void truncatingFromAMessageRemovesItAndEverythingAfterIt() {
+        String id = history.createConversation("edit chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "first question", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "first answer", "mock-model");
+        Long secondQuestion = history.append(id, ChatHistoryService.ROLE_USER, "second question", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "second answer", "mock-model",
+            null, null, null, null, null, null, null,
+            List.of(new de.aschoerk.assistant.service.ChatAnswer.ToolCallRecord(
+                "call_1", "getSystemInfo", "{}", "ok", true, 1L)));
+
+        ChatHistoryService.TruncatedMessage truncated = history.truncateFromMessage(secondQuestion);
+
+        assertThat(truncated).isNotNull();
+        assertThat(truncated.conversationId()).isEqualTo(id);
+        assertThat(truncated.role()).isEqualTo(ChatHistoryService.ROLE_USER);
+        assertThat(history.turnsForLlm(id)).extracting(ChatHistoryService.ChatTurn::content)
+            .containsExactly("first question", "first answer");
+        assertThat(toolCallRepository.findByConversationIdOrderByMessageIdAscSequenceNoAsc(id)).isEmpty();
+        assertThat(history.truncateFromMessage(9999L)).isNull();
+        assertThat(history.truncateFromMessage(null)).isNull();
+    }
+
+    @Test
+    void conversationMarkdownContainsTitleMessagesAttachmentsAndToolCalls() {
+        String id = history.createConversation("export chat");
+        history.append(id, ChatHistoryService.ROLE_USER, "hello", null);
+        history.append(id, ChatHistoryService.ROLE_ASSISTANT, "**hi** there", "mock-model",
+            null, null, null, null, null, null, null,
+            List.of(new de.aschoerk.assistant.service.ChatAnswer.ToolCallRecord(
+                "call_1", "getSystemInfo", "{}", "cpuModel=Mock CPU", true, 7L)));
+
+        String md = history.conversationMarkdown(id);
+
+        assertThat(md).isNotNull();
+        assertThat(md).contains("# export chat");
+        assertThat(md).contains("## User");
+        assertThat(md).contains("hello");
+        assertThat(md).contains("## Assistant");
+        assertThat(md).contains("**hi** there");
+        assertThat(md).contains("getSystemInfo");
+        assertThat(md).contains("cpuModel=Mock CPU");
+        assertThat(history.conversationMarkdown("does-not-exist")).isNull();
+    }
+
+    @Test
     void deletingAConversationRemovesItsToolCalls() {
         String id = history.createConversation("tool chat");
         history.append(id, ChatHistoryService.ROLE_ASSISTANT, "answer", "mock-model",

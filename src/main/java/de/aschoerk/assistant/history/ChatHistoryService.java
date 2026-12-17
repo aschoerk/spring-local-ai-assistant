@@ -401,6 +401,98 @@ public class ChatHistoryService {
         return conversation(id);
     }
 
+    /** Result of truncating a conversation at an edited message. */
+    public record TruncatedMessage(String conversationId, String role) {
+    }
+
+    /**
+     * Removes the given message and every message after it from its conversation, so the
+     * edited message can be re-sent as the current turn. Tool calls and attachments of the
+     * removed messages are deleted as well.
+     *
+     * @return the conversation id and role of the removed message, or {@code null} when
+     *         the id is unknown
+     */
+    @Transactional
+    public TruncatedMessage truncateFromMessage(Long messageId) {
+        if (messageId == null) {
+            return null;
+        }
+        Optional<ChatMessageEntity> found = messages.findById(messageId);
+        if (found.isEmpty()) {
+            return null;
+        }
+        ChatMessageEntity target = found.get();
+        String conversationId = target.getConversationId();
+        int fromSequence = target.getSequenceNo();
+        for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(conversationId)) {
+            if (m.getSequenceNo() >= fromSequence) {
+                toolCalls.deleteByMessageId(m.getId());
+                attachments.deleteForMessage(m.getId());
+                messages.delete(m);
+            }
+        }
+        Instant now = Instant.now();
+        conversations.findById(conversationId).ifPresent(c -> {
+            c.touch(now);
+            conversations.save(c);
+        });
+        return new TruncatedMessage(conversationId, target.getRole());
+    }
+
+    /**
+     * Renders a complete conversation as a Markdown document, or {@code null} when the
+     * conversation does not exist.
+     */
+    @Transactional(readOnly = true)
+    public String conversationMarkdown(String id) {
+        Optional<Conversation> found = conversations.findById(id);
+        if (found.isEmpty()) {
+            return null;
+        }
+        Conversation c = found.get();
+        StringBuilder md = new StringBuilder();
+        md.append("# ").append(c.getTitle() == null ? "Chat" : c.getTitle()).append("\n\n");
+        md.append("_Exported from Local AI Assistant · ")
+            .append(c.getUpdatedAt() == null ? "" : c.getUpdatedAt())
+            .append("_\n\n");
+        for (ChatMessageEntity m : messages.findByConversationIdOrderBySequenceNoAsc(id)) {
+            boolean user = ROLE_USER.equals(m.getRole());
+            md.append("## ").append(user ? "User" : "Assistant").append("\n\n");
+            if (m.getContent() != null && !m.getContent().isBlank()) {
+                md.append(m.getContent()).append("\n\n");
+            }
+            List<Map<String, Object>> files = attachments.forMessage(m.getId());
+            if (!files.isEmpty()) {
+                md.append("**Attachments:**\n\n");
+                for (Map<String, Object> a : files) {
+                    md.append("- ").append(a.get("filename"))
+                        .append(" (").append(a.get("mimeType")).append(")\n");
+                }
+                md.append("\n");
+            }
+            List<ToolCallEntity> calls = toolCalls.findByMessageIdOrderBySequenceNoAsc(m.getId());
+            if (!calls.isEmpty()) {
+                md.append("<details>\n<summary>Tool calls (").append(calls.size())
+                    .append(")</summary>\n\n");
+                for (ToolCallEntity t : calls) {
+                    md.append("- **").append(t.getName()).append("**")
+                        .append(t.isOk() ? "" : " (failed)").append("\n");
+                    if (t.getArguments() != null && !t.getArguments().isBlank()) {
+                        md.append("  - arguments: `")
+                            .append(t.getArguments().replace("`", "\\`").replace("\n", " "))
+                            .append("`\n");
+                    }
+                    if (t.getResult() != null && !t.getResult().isBlank()) {
+                        md.append("  - result:\n\n```\n").append(t.getResult()).append("\n```\n");
+                    }
+                }
+                md.append("\n</details>\n\n");
+            }
+        }
+        return md.toString();
+    }
+
     /**
      * Replaces the content of a stored message, e.g. after the user corrected an answer
      * in the editor. Nothing else about the message changes: the model, token usage and

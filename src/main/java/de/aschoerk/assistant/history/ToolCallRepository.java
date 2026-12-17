@@ -10,5 +10,7 @@ public interface ToolCallRepository extends JpaRepository<ToolCallEntity, Long> 
 
     List<ToolCallEntity> findByConversationIdOrderByMessageIdAscSequenceNoAsc(String conversationId);
 
+    void deleteByMessageId(Long messageId);
+
     void deleteByConversationId(String conversationId);
 }

@@ -89,8 +89,13 @@ public class ChatController {
             message = "(see attached files)";
         }
 
-        PreparedChat prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
-            request.modelOverride());
+        PreparedChat prepared;
+        try {
+            prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
+                request.modelOverride(), request.editMessageId());
+        } catch (IllegalArgumentException e) {
+            return Map.of("error", e.getMessage());
+        }
 
         ChatAnswer answer;
         try {
@@ -136,7 +141,7 @@ public class ChatController {
         PreparedChat prepared;
         try {
             prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
-                request.modelOverride());
+                request.modelOverride(), request.editMessageId());
         } catch (RuntimeException e) {
             stream.send("error", Map.of("message", errorMessage(e)));
             emitter.complete();
@@ -221,6 +226,28 @@ public class ChatController {
         return ResponseEntity.ok(updated);
     }
 
+    /** Downloads a complete conversation as a Markdown file. */
+    @GetMapping("/conversations/{id}/markdown")
+    public ResponseEntity<?> downloadMarkdown(@PathVariable String id) {
+        String markdown = history.conversationMarkdown(id);
+        if (markdown == null) {
+            return ResponseEntity.notFound().build();
+        }
+        String title = history.titleOf(id);
+        String filename = (title == null || title.isBlank() ? "chat" : title)
+            .replaceAll("[^a-zA-Z0-9._-]+", "-").replaceAll("^-+|-+$", "");
+        if (filename.isBlank()) {
+            filename = "chat";
+        }
+        return ResponseEntity.ok()
+            .contentType(new MediaType("text", "markdown", java.nio.charset.StandardCharsets.UTF_8))
+            .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                org.springframework.http.ContentDisposition.attachment()
+                    .filename(filename + ".md", java.nio.charset.StandardCharsets.UTF_8)
+                    .build().toString())
+            .body(markdown);
+    }
+
     @DeleteMapping("/conversations/{id}")
     public ResponseEntity<?> delete(@PathVariable String id) {
         if (!history.deleteConversation(id)) {
@@ -243,10 +270,19 @@ public class ChatController {
      * context.
      */
     private PreparedChat prepareChat(String requestedId, String message, List<String> attachmentIds,
-                                     String modelOverride) {
+                                     String modelOverride, Long editMessageId) {
         String conversationId;
         List<ChatHistoryService.ChatTurn> turns;
-        if (requestedId != null && !requestedId.isBlank() && history.titleOf(requestedId) != null) {
+        if (editMessageId != null) {
+            // Editing an earlier user message: drop that message and everything after it,
+            // then append the edited text as the current turn.
+            ChatHistoryService.TruncatedMessage truncated = history.truncateFromMessage(editMessageId);
+            if (truncated == null) {
+                throw new IllegalArgumentException("Unknown message id: " + editMessageId);
+            }
+            conversationId = truncated.conversationId();
+            turns = history.turnsForLlm(conversationId);
+        } else if (requestedId != null && !requestedId.isBlank() && history.titleOf(requestedId) != null) {
             conversationId = requestedId;
             turns = history.turnsForLlm(requestedId);
         } else {

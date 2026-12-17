@@ -259,6 +259,20 @@ public class AttachmentService {
         return attachments.findById(id);
     }
 
+    /** Removes the metadata and the bytes of every attachment of one message. */
+    @Transactional
+    public void deleteForMessage(Long messageId) {
+        if (messageId == null) {
+            return;
+        }
+        List<AttachmentEntity> stored = attachments.findByMessageIdOrderByCreatedAtAsc(messageId);
+        Path dir = props.getAttachments().directory();
+        for (AttachmentEntity a : stored) {
+            deleteFile(dir, a);
+        }
+        attachments.deleteByMessageId(messageId);
+    }
+
     /** Removes the metadata and the bytes of every attachment of a conversation. */
     @Transactional
     public void deleteForConversation(String conversationId) {

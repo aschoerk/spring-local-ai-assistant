@@ -14,16 +14,25 @@ import java.util.List;
  * composer can pick another model for a single message (e.g. an image-generation model)
  * without changing the active model of the connection. It must be one of the models
  * offered by the settings page; blank means "use the active model".</p>
+ *
+ * <p>{@code editMessageId} turns the request into an edit of an earlier user message:
+ * that message and everything after it are removed from the conversation, and the new
+ * {@code message} is appended and answered as the current turn.</p>
  */
 public record ChatRequest(String message, String conversationId, List<String> attachmentIds,
-                          String model) {
+                          String model, Long editMessageId) {
 
     public ChatRequest(String message, String conversationId) {
-        this(message, conversationId, List.of(), null);
+        this(message, conversationId, List.of(), null, null);
     }
 
     public ChatRequest(String message, String conversationId, List<String> attachmentIds) {
-        this(message, conversationId, attachmentIds, null);
+        this(message, conversationId, attachmentIds, null, null);
+    }
+
+    public ChatRequest(String message, String conversationId, List<String> attachmentIds,
+                       String model) {
+        this(message, conversationId, attachmentIds, model, null);
     }
 
     @Override
