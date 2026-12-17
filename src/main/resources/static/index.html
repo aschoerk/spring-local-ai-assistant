@@ -62,8 +62,12 @@
     <aside class="bg-white rounded-lg shadow p-3 md:w-64 md:shrink-0">
       <div class="flex items-center justify-between mb-2">
         <h2 class="font-semibold text-gray-800 text-sm">Chats</h2>
-        <button @click="loadConversations()" title="Reload chat list"
-                class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+        <div class="flex items-center gap-2">
+          <button @click="openManage()" title="Manage all chats (rename, delete, download)"
+                  class="text-gray-400 hover:text-blue-600 text-sm">⚙</button>
+          <button @click="loadConversations()" title="Reload chat list"
+                  class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+        </div>
       </div>
       <button @click="newChat()"
               class="w-full bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-1.5 text-sm mb-2">
@@ -422,6 +426,72 @@
     </div>
   </div>
 
+  <!-- Manage all chats: mark for deletion, edit titles, download as Markdown -->
+  <div x-show="manage.open" x-cloak @keydown.escape.window="closeManage()"
+       class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-3xl flex flex-col max-h-[90vh]"
+         @click.outside="closeManage()">
+      <div class="flex items-center justify-between px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Manage chats</h2>
+        <button @click="closeManage()" class="text-gray-400 hover:text-gray-700">✕</button>
+      </div>
+
+      <div class="flex-1 min-h-0 overflow-auto p-3">
+        <p class="text-xs text-gray-500 mb-2">
+          Edit a title to rename the chat, tick the box to mark it for deletion, or download it as Markdown.
+          Changes are applied when you click <span class="font-semibold">Apply</span>.
+        </p>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left text-xs text-gray-500 border-b">
+              <th class="py-1 pr-2 w-8" title="Mark for deletion">Del</th>
+              <th class="py-1 pr-2">Title</th>
+              <th class="py-1 pr-2 w-24">Messages</th>
+              <th class="py-1 w-24"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="row in manage.rows" :key="row.id">
+              <tr class="border-b last:border-b-0" :class="row.delete ? 'bg-red-50' : ''">
+                <td class="py-1 pr-2 align-middle">
+                  <input type="checkbox" x-model="row.delete" class="accent-red-600"
+                         :title="'Mark ' + row.title + ' for deletion'">
+                </td>
+                <td class="py-1 pr-2">
+                  <input type="text" x-model="row.title" :disabled="row.delete"
+                         class="w-full border rounded px-2 py-1 text-sm disabled:opacity-50"
+                         :class="row.title !== row.originalTitle ? 'ring-1 ring-amber-400' : ''">
+                </td>
+                <td class="py-1 pr-2 text-xs text-gray-500 whitespace-nowrap"
+                    x-text="row.messageCount + (row.messageCount === 1 ? ' msg' : ' msgs')"></td>
+                <td class="py-1 text-right">
+                  <button type="button" @click="downloadConversation(row.id, row.title)"
+                          class="text-xs text-blue-600 hover:underline whitespace-nowrap"
+                          title="Download this chat as a Markdown file">⬇ .md</button>
+                </td>
+              </tr>
+            </template>
+            <tr x-show="manage.rows.length === 0">
+              <td colspan="4" class="py-2 text-xs text-gray-500">No saved chats.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
+        <span class="text-red-600" x-show="manage.error" x-text="manage.error"></span>
+        <span class="text-gray-500" x-show="!manage.error"
+              x-text="manageSummary()"></span>
+        <div class="flex gap-2 text-sm">
+          <button @click="closeManage()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
+          <button @click="applyManage()" :disabled="manage.busy || !manageDirty()"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50"
+                  x-text="manage.busy ? 'Applying…' : 'Apply'"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Markdown editor, opened by double-clicking an answer -->
   <div x-show="editor.open" x-cloak @keydown.escape.window="closeEditor()"
        @keydown.ctrl.enter.prevent="saveEditor()" @keydown.meta.enter.prevent="saveEditor()"
@@ -489,6 +559,7 @@
                     prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
                     help: { open: false, loading: false, text: '', via: '', name: '' } },
         editor: { open: false, dbId: null, role: 'assistant', text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
+        manage: { open: false, rows: [], busy: false, error: '' },
         pendingAttachments: [],
         uploading: false,
         dragOver: false,
@@ -1346,9 +1417,15 @@
         /** Downloads the open conversation as a Markdown file. */
         async downloadMarkdown() {
           if (!this.activeConversationId) return;
+          await this.downloadConversation(this.activeConversationId, this.activeTitle);
+        },
+
+        /** Downloads one conversation as a Markdown file. */
+        async downloadConversation(id, title) {
+          if (!id) return;
           try {
             const res = await this.apiFetch(
-              '/api/conversations/' + encodeURIComponent(this.activeConversationId) + '/markdown');
+              '/api/conversations/' + encodeURIComponent(id) + '/markdown');
             if (!res.ok) {
               this.setStatus('Download failed: HTTP ' + res.status, false);
               return;
@@ -1356,7 +1433,12 @@
             const blob = await res.blob();
             const disposition = res.headers.get('Content-Disposition') || '';
             const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-            const filename = match ? decodeURIComponent(match[1]) : 'chat.md';
+            let filename = match ? decodeURIComponent(match[1]) : '';
+            if (!filename) {
+              const slug = String(title || 'chat').replace(/[^a-zA-Z0-9._-]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'chat';
+              filename = slug + '.md';
+            }
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -1367,6 +1449,94 @@
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           } catch (e) {
             this.setStatus('Download failed: ' + e.message, false);
+          }
+        },
+
+        // ------------------------------------------------------------- manage chats
+
+        /** Opens the dialog listing every known chat for rename / delete / download. */
+        async openManage() {
+          await this.loadConversations();
+          this.manage = {
+            open: true,
+            busy: false,
+            error: '',
+            rows: this.conversations.map(c => ({
+              id: c.id,
+              title: c.title || '',
+              originalTitle: c.title || '',
+              messageCount: c.messageCount || 0,
+              delete: false
+            }))
+          };
+        },
+
+        closeManage() {
+          this.manage = { open: false, rows: [], busy: false, error: '' };
+        },
+
+        /** True when at least one row is marked for deletion or has a changed title. */
+        manageDirty() {
+          return this.manage.rows.some(r => r.delete || r.title.trim() !== r.originalTitle);
+        },
+
+        manageSummary() {
+          const deletes = this.manage.rows.filter(r => r.delete).length;
+          const renames = this.manage.rows.filter(r => !r.delete && r.title.trim() !== r.originalTitle).length;
+          const parts = [];
+          if (renames) parts.push(renames + (renames === 1 ? ' rename' : ' renames'));
+          if (deletes) parts.push(deletes + (deletes === 1 ? ' deletion' : ' deletions'));
+          return parts.length ? parts.join(' · ') : 'No changes yet';
+        },
+
+        /** Applies the marked deletions and title edits, then reloads the chat list. */
+        async applyManage() {
+          if (this.manage.busy) return;
+          const rows = this.manage.rows.slice();
+          const deletes = rows.filter(r => r.delete);
+          const renames = rows.filter(r => !r.delete && r.title.trim() !== r.originalTitle);
+          if (deletes.length && !confirm(
+              'Delete ' + deletes.length + (deletes.length === 1 ? ' chat' : ' chats') +
+              ' and all of their messages?')) {
+            return;
+          }
+          this.manage.busy = true;
+          this.manage.error = '';
+          try {
+            for (const row of deletes) {
+              const res = await this.apiFetch('/api/conversations/' + encodeURIComponent(row.id),
+                { method: 'DELETE' });
+              if (!res.ok && res.status !== 204) {
+                throw new Error('Delete failed for "' + row.originalTitle + '": HTTP ' + res.status);
+              }
+              if (this.activeConversationId === row.id) {
+                this.newChat();
+              }
+            }
+            for (const row of renames) {
+              const title = row.title.trim();
+              if (!title) {
+                throw new Error('Title must not be empty.');
+              }
+              const res = await this.apiFetch('/api/conversations/' + encodeURIComponent(row.id), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title })
+              });
+              if (!res.ok) {
+                throw new Error('Rename failed for "' + row.originalTitle + '": HTTP ' + res.status);
+              }
+              if (this.activeConversationId === row.id) {
+                this.activeTitle = title;
+              }
+            }
+            await this.loadConversations();
+            this.closeManage();
+          } catch (e) {
+            this.manage.error = e.message;
+            await this.loadConversations();
+          } finally {
+            this.manage.busy = false;
           }
         },
 
