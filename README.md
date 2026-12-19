@@ -49,7 +49,7 @@ Or put them in `application.yml` / a local profile (do not commit secrets).
 The settings files contain the API key, and the model controls the file and shell tools.
 Both therefore refuse the settings files:
 
-- `readFile` / `writeFile` / `listFiles` reject `ai-settings.json` and `tool-settings.json`
+- `readFile` / `writeFile` / `editFile` / `listFiles` reject `ai-settings.json` and `tool-settings.json`
   (and everything inside `CONFIG_DIR`, when set) with
   `Path is in the protected configuration directory`.
 - Shell commands run inside a [bubblewrap](https://github.com/containers/bubblewrap)

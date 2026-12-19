@@ -108,6 +108,89 @@ class FileToolsTest {
         assertThat(tools.readFile("text.txt", 20, 10)).isEqualTo("");
     }
 
+    // ------------------------------------------------- editFile
+
+    @Test
+    void editReplacesExactlyOneOccurrence(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("a.txt"), "one\ntwo\nthree\n");
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("a.txt", "two", "TWO"))
+            .isEqualTo("Edited a.txt (replaced 3 chars with 3 chars at char 4)");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("one\nTWO\nthree\n");
+    }
+
+    @Test
+    void editDeletesTextWhenTheReplacementIsEmpty(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("a.txt"), "keep drop keep\n");
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("a.txt", " drop", ""))
+            .isEqualTo("Edited a.txt (replaced 5 chars with 0 chars at char 4)");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("keep keep\n");
+    }
+
+    @Test
+    void editRefusesWhenTheTextIsMissing(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("a.txt"), "hello\n");
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("a.txt", "goodbye", "x"))
+            .isEqualTo("Error: oldText not found in a.txt. Nothing was changed; "
+                + "read the file again and copy the text exactly.");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("hello\n");
+    }
+
+    @Test
+    void editRefusesAnAmbiguousMatch(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("a.txt"), "x = 1\nx = 1\n");
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("a.txt", "x = 1", "x = 2"))
+            .isEqualTo("Error: oldText matches 2 times in a.txt (first at char 0). "
+                + "Nothing was changed; include more surrounding lines so the match is unique.");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("x = 1\nx = 1\n");
+    }
+
+    @Test
+    void editRefusesPathsThatEscapeTheAllowedBase(@TempDir Path base) {
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("../evil.sh", "a", "b"))
+            .isEqualTo("Error: Path traversal attempt blocked: ../evil.sh");
+    }
+
+    @Test
+    void editRefusesMissingFilesDirectoriesAndEmptySearchText(@TempDir Path base) throws Exception {
+        Files.createDirectories(base.resolve("sub"));
+        FileTools tools = tools(base);
+
+        assertThat(tools.editFile("nope.txt", "a", "b")).isEqualTo("Not a regular file: nope.txt");
+        assertThat(tools.editFile("sub", "a", "b")).isEqualTo("Not a regular file: sub");
+        Files.writeString(base.resolve("a.txt"), "hello\n");
+        assertThat(tools.editFile("a.txt", "", "b"))
+            .isEqualTo("Error: oldText must not be empty. Use writeFile to create a file.");
+        assertThat(tools.editFile("a.txt", null, "b"))
+            .isEqualTo("Error: oldText must not be empty. Use writeFile to create a file.");
+    }
+
+    @Test
+    void editRefusesTheSettingsFiles(@TempDir Path base) throws Exception {
+        Path settings = base.resolve("ai-settings.json");
+        Files.writeString(settings, "{\"apiKey\":\"sk-secret\"}");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.getAi().setSettingsFile(settings.toString());
+        props.setToolsSettingsFile(base.resolve("tool-settings.json").toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.editFile("ai-settings.json", "sk-secret", "sk-other"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): ai-settings.json");
+        assertThat(Files.readString(settings)).isEqualTo("{\"apiKey\":\"sk-secret\"}");
+    }
+
     // ------------------------------------------------- config directory protection
 
     @Test

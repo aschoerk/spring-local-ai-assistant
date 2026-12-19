@@ -107,4 +107,47 @@ public class FileTools {
             return "Error: " + e.getMessage();
         }
     }
+
+    @Tool(description = """
+        Replace one exact occurrence of oldText with newText in an existing text file under \
+        the allowed base path. Relative path only. oldText must match the file content \
+        exactly, including whitespace and line endings, and must occur exactly once: the \
+        edit is refused when it matches nothing or more than once, so include enough \
+        surrounding lines to make it unique. Prefer this over writeFile for changing part of \
+        a file, because only the changed text has to be sent, not the whole file.""")
+    public String editFile(String relativePath, String oldText, String newText) {
+        try {
+            Path p = resolveSafe(relativePath);
+            if (!Files.isRegularFile(p)) {
+                return "Not a regular file: " + relativePath;
+            }
+            if (oldText == null || oldText.isEmpty()) {
+                return "Error: oldText must not be empty. Use writeFile to create a file.";
+            }
+            String replacement = newText == null ? "" : newText;
+            String content = Files.readString(p);
+            int first = content.indexOf(oldText);
+            if (first < 0) {
+                return "Error: oldText not found in " + relativePath
+                    + ". Nothing was changed; read the file again and copy the text exactly.";
+            }
+            int count = 1;
+            for (int next = content.indexOf(oldText, first + 1); next >= 0;
+                    next = content.indexOf(oldText, next + 1)) {
+                count++;
+            }
+            if (count > 1) {
+                return "Error: oldText matches " + count + " times in " + relativePath
+                    + " (first at char " + first + "). Nothing was changed; include more "
+                    + "surrounding lines so the match is unique.";
+            }
+            String updated = content.substring(0, first) + replacement
+                + content.substring(first + oldText.length());
+            Files.writeString(p, updated);
+            return "Edited " + relativePath + " (replaced " + oldText.length()
+                + " chars with " + replacement.length() + " chars at char " + first + ")";
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
 }
