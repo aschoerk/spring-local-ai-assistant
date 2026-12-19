@@ -54,6 +54,18 @@ public class AppProperties {
     private int maxToolRounds = 12;
 
     /**
+     * How many extra rounds are offered when the round limit is reached and the chat UI
+     * asks whether the model may keep calling tools.
+     */
+    private int roundLimitExtraRounds = 12;
+
+    /**
+     * How long the round-limit question waits for an answer. Without an answer the tools
+     * are withheld and the model is asked for a summary.
+     */
+    private int roundLimitTimeoutSeconds = 120;
+
+    /**
      * Directory that holds the settings files (and usually the chat database and the
      * logs). The file and shell tools can neither read nor write it, so the API key in
      * {@code ai-settings.json} never reaches the model.
@@ -123,6 +135,14 @@ public class AppProperties {
     }
     public int getMaxToolRounds() { return maxToolRounds; }
     public void setMaxToolRounds(int maxToolRounds) { this.maxToolRounds = maxToolRounds; }
+    public int getRoundLimitExtraRounds() { return roundLimitExtraRounds; }
+    public void setRoundLimitExtraRounds(int roundLimitExtraRounds) {
+        this.roundLimitExtraRounds = roundLimitExtraRounds;
+    }
+    public int getRoundLimitTimeoutSeconds() { return roundLimitTimeoutSeconds; }
+    public void setRoundLimitTimeoutSeconds(int roundLimitTimeoutSeconds) {
+        this.roundLimitTimeoutSeconds = roundLimitTimeoutSeconds;
+    }
     public int getShellApprovalTimeoutSeconds() { return shellApprovalTimeoutSeconds; }
     public void setShellApprovalTimeoutSeconds(int shellApprovalTimeoutSeconds) {
         this.shellApprovalTimeoutSeconds = shellApprovalTimeoutSeconds;

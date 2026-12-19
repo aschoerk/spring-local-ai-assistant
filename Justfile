@@ -75,6 +75,21 @@ run-as user=app_user directory=run_dir port=debug_port: build
     directory="{{directory}}"
     port="{{port}}"
 
+    # The `build` dependency ran as the invoking user, which is usually not the
+    # owner of the checkout. That leaves target/ owned by the invoking user, and
+    # the next `mvn` run of the checkout owner fails with "Operation not permitted"
+    # when it tries to rewrite a file it does not own. Hand the build output
+    # back to the owner of the checkout so the two can be used side by side.
+    checkout_owner="$(stat -c %U .)"
+    if [[ -d target && "$(id -un)" != "$checkout_owner" ]]; then
+        echo "==> returning target/ to $checkout_owner"
+        if [[ "$(id -u)" == "0" ]]; then
+            chown -R "$checkout_owner" target
+        else
+            sudo chown -R "$checkout_owner" target
+        fi
+    fi
+
     if ! command -v java >/dev/null 2>&1; then
         echo "error: java not found on PATH" >&2
         exit 1

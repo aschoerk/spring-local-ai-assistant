@@ -640,6 +640,65 @@ class ChatServiceWireMockTest {
         verify(13, postRequestedFor(urlPathEqualTo("/v1/responses")));
     }
 
+    /**
+     * In the chat UI the round limit asks the user instead of silently summarizing: an
+     * answer of CONTINUE raises the bound and the loop keeps going until the model stops
+     * asking for tools.
+     */
+    @Test
+    void streamChatAsksTheUserForMoreRoundsAndContinues(WireMockRuntimeInfo wm,
+                                                         @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"tools\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_loop","call_id":"call_loop","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-loop","status":"completed"}}
+
+                """)));
+        // The round after the user allowed more has no tools only when the model stops
+        // asking; here it answers with text instead of another call.
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("Stop using tools"))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"summary"}
+
+                data: {"type":"response.completed","response":{"id":"resp-final","status":"completed","usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}
+
+                """)));
+
+        AppProperties props = props(wm, tempDir);
+        props.setMaxToolRounds(2);
+        props.setRoundLimitExtraRounds(1);
+        LlmHarness service = harness(props);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<Map<String, Object>> events = new ArrayList<>();
+        ChatEventListener listener = new ChatEventListener() {
+            @Override
+            public void onEvent(String type, Map<String, Object> data) {
+                events.add(Map.of("type", type, "data", data));
+                if ("round-limit".equals(type)) {
+                    String id = String.valueOf(data.get("id"));
+                    java.util.concurrent.CompletableFuture.runAsync(
+                        () -> service.roundLimit().answer(id, "CONTINUE", null));
+                }
+            }
+
+            @Override
+            public boolean interactive() {
+                return true;
+            }
+        };
+
+        ChatAnswer answer = service.streamChat(List.of(), "loop forever", listener);
+
+        assertThat(answer.content()).isEqualTo("summary");
+        assertThat(events).anyMatch(e -> "round-limit".equals(e.get("type")));
+        // 2 rounds, then 1 extra round, then the final summary round.
+        verify(4, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
     @Test
     void chatBillsPromptCacheHitsAtTheDiscountedPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""

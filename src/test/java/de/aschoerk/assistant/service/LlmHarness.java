@@ -28,6 +28,7 @@ final class LlmHarness {
     private final LlmSettingsService settings;
     private final ProviderProbeService probe;
     private final ModelPricingService pricing;
+    private final RoundLimitService roundLimit;
     private final ChatService chat;
 
     LlmHarness(AppProperties props,
@@ -46,8 +47,14 @@ final class LlmHarness {
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
             systemTools, fileTools, searchTools, gitTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
+        this.roundLimit = new RoundLimitService(props);
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props,
-            new ModelCapabilityService(probe));
+            new ModelCapabilityService(probe), roundLimit);
+    }
+
+    /** The round-limit question service, so a test can answer a pending question. */
+    RoundLimitService roundLimit() {
+        return roundLimit;
     }
 
     AiSettings current() {

@@ -426,6 +426,41 @@
     </div>
   </div>
 
+  <!-- Round limit: the model wants more tool rounds than configured -->
+  <div x-show="roundLimit.open" x-cloak
+       class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-lg flex flex-col">
+      <div class="px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Allow more tool rounds?</h2>
+      </div>
+      <div class="p-4 text-sm space-y-3">
+        <p class="text-gray-700">
+          The model has used all
+          <span class="font-semibold" x-text="roundLimit.limit"></span>
+          tool rounds and still wants to call tools.
+        </p>
+        <p class="text-xs text-gray-600">
+          Continue for up to
+          <span class="font-semibold" x-text="roundLimit.offeredRounds"></span>
+          more rounds, or stop and ask for a summary of what it found.
+        </p>
+        <p class="text-xs text-amber-700" x-show="roundLimit.remaining > 0">
+          Without an answer the tools are withheld and the model summarizes in
+          <span x-text="roundLimit.remaining"></span> s.
+        </p>
+        <p class="text-xs text-gray-500" x-show="roundLimit.remaining <= 0">
+          No answer in time — the tools are withheld and the model summarizes.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <button @click="answerRoundLimit('CONTINUE')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Continue</button>
+          <button @click="answerRoundLimit('STOP')"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Stop and summarize</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Manage all chats: mark for deletion, edit titles, download as Markdown -->
   <div x-show="manage.open" x-cloak @keydown.escape.window="closeManage()"
        class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
@@ -558,6 +593,8 @@
         approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
                     prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
                     help: { open: false, loading: false, text: '', via: '', name: '' } },
+        roundLimit: { open: false, id: null, roundsUsed: 0, limit: 0, offeredRounds: 0,
+                      remaining: 0, timer: null },
         editor: { open: false, dbId: null, role: 'assistant', text: '', tokens: '', model: '', preview: false, saving: false, error: '' },
         manage: { open: false, rows: [], busy: false, error: '' },
         pendingAttachments: [],
@@ -1081,6 +1118,9 @@
             case 'shell-approval':
               this.showApproval(payload);
               break;
+            case 'round-limit':
+              this.showRoundLimit(payload);
+              break;
             case 'tool-result': {
               const tool = msg.tools.find(t => t.id && t.id === payload.id)
                 || msg.tools.find(t => t.state === 'running')
@@ -1138,6 +1178,47 @@
         // ------------------------------------------------------- shell approval
 
         /** The shell tool asks whether a command may run without the timeout. */
+        showRoundLimit(payload) {
+          if (this.roundLimit.timer) clearInterval(this.roundLimit.timer);
+          this.roundLimit = {
+            open: true,
+            id: payload.id,
+            roundsUsed: payload.roundsUsed || 0,
+            limit: payload.limit || 0,
+            offeredRounds: payload.offeredRounds || 0,
+            remaining: payload.timeoutSeconds || 0,
+            timer: null
+          };
+          if (this.roundLimit.remaining > 0) {
+            this.roundLimit.timer = setInterval(() => {
+              this.roundLimit.remaining = Math.max(0, this.roundLimit.remaining - 1);
+              if (this.roundLimit.remaining === 0) {
+                clearInterval(this.roundLimit.timer);
+                this.roundLimit.timer = null;
+                this.roundLimit.open = false;
+              }
+            }, 1000);
+          }
+        },
+
+        async answerRoundLimit(decision) {
+          const id = this.roundLimit.id;
+          const rounds = this.roundLimit.offeredRounds;
+          if (this.roundLimit.timer) clearInterval(this.roundLimit.timer);
+          this.roundLimit = { open: false, id: null, roundsUsed: 0, limit: 0, offeredRounds: 0,
+                              remaining: 0, timer: null };
+          if (!id) return;
+          try {
+            await this.apiFetch('/api/rounds/' + encodeURIComponent(id), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ decision, rounds })
+            });
+          } catch (e) {
+            this.setStatus('Could not send the round-limit answer: ' + e.message, false);
+          }
+        },
+
         showApproval(payload) {
           if (this.approval.timer) clearInterval(this.approval.timer);
           const prefixes = (payload.prefixes && payload.prefixes.length)

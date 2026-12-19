@@ -37,6 +37,7 @@ public class ChatService {
     private final CostEstimator costEstimator;
     private final ModelCapabilityService capabilities;
     private final AppProperties props;
+    private final RoundLimitService roundLimit;
 
     public ChatService(LlmSettingsService settings,
                        ModelPricingService pricing,
@@ -44,12 +45,14 @@ public class ChatService {
                        SystemPromptBuilder prompts,
                        ProviderHttp http,
                        AppProperties props,
-                       ModelCapabilityService capabilities) {
+                       ModelCapabilityService capabilities,
+                       RoundLimitService roundLimit) {
         this.settings = settings;
         this.tools = tools;
         this.prompts = prompts;
         this.capabilities = capabilities;
         this.props = props;
+        this.roundLimit = roundLimit;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
             props.getAi().getStreamIdleTimeoutSeconds(), props.getAi().getStreamMaxBufferBytes());
         this.toolExecutor = new ToolCallExecutor(tools);
@@ -160,8 +163,13 @@ public class ChatService {
         UsageTotals totals = new UsageTotals();
         boolean toolLimitReached = true;
         int[] fetchCalls = {0};
+        int limit = maxToolRounds;
+        // The question is asked once per answer: a granted extension must not lead to
+        // another question when the extended limit is reached, or a user who keeps
+        // answering CONTINUE would never get an answer.
+        boolean askedForMoreRounds = false;
 
-        for (int step = 0; step < maxToolRounds; step++) {
+        for (int step = 0; step < limit; step++) {
             // Everything in "input" at this point comes from earlier rounds; the current
             // round's tool results are only appended after the request. Shrink the old
             // outputs so the model can still act on what it just fetched.
@@ -188,17 +196,28 @@ public class ChatService {
                 input.add(ConversationItems.functionCallItem(call));
                 toolExecutor.execute(call, input, events, fetchCalls, conversationId, toolCallRecords);
             }
+            if (step + 1 == limit && toolLimitReached && !askedForMoreRounds) {
+                // The limit is used up and the model still wants tools. In the chat UI the
+                // user is asked whether it may keep going; without an interactive listener
+                // or without an answer this returns 0 and the loop ends below.
+                askedForMoreRounds = true;
+                int extra = roundLimit.askForMoreRounds(events, step + 1, limit);
+                if (extra > 0) {
+                    limit += extra;
+                    LOG.info("Round limit raised to {} ({} more round(s) allowed)", limit, extra);
+                }
+            }
         }
 
         if (toolLimitReached) {
             // The model kept asking for tools until the round limit. Withhold the tools
             // and ask once more so it has to summarize what it found instead of failing.
             LOG.info("Tool round limit ({}) reached, asking for a final answer without tools",
-                maxToolRounds);
+                limit);
             input.add(Map.of("role", "user", "content",
                 "Stop using tools. Summarize what you found and answer the question now."));
             StreamRound finalRound = runRound(endpoint, active, input, List.of(), events,
-                maxToolRounds, systemPrompt, imageGeneration);
+                limit, systemPrompt, imageGeneration);
             totals.add(finalRound);
             answer.append(finalRound.text);
             media.addAll(finalRound.media);
@@ -208,7 +227,7 @@ public class ChatService {
             // Reasoning models can spend the whole output budget on their chain of thought.
             // An empty bubble would look like a hang, so say what happened instead.
             throw new IllegalStateException(toolLimitReached
-                ? "The model kept calling tools for " + maxToolRounds + " rounds and never "
+                ? "The model kept calling tools for " + limit + " rounds and never "
                     + "produced an answer, even after being asked to summarize. Try a more "
                     + "specific request or a different model."
                 : "The model finished without any answer text (reasoning only). It probably "

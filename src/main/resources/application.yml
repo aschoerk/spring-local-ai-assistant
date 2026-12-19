@@ -49,6 +49,10 @@ app:
   # Maximum number of model rounds (tool calls included) per answer. When the limit is
   # reached the tools are withheld and the model is asked once more to summarize.
   max-tool-rounds: ${MAX_TOOL_ROUNDS:12}
+  # Rounds offered when the limit is reached and the chat UI asks whether to continue.
+  round-limit-extra-rounds: ${ROUND_LIMIT_EXTRA_ROUNDS:12}
+  # How long that question waits for an answer before the tools are withheld.
+  round-limit-timeout-seconds: ${ROUND_LIMIT_TIMEOUT_SECONDS:120}
   # The settings files hold the API key, so the file and shell tools refuse them.
   # Empty protects only the settings files themselves; set it to the run directory
   # (`just run-as`, Docker) to hide the whole directory. `off` disables the protection.

@@ -49,9 +49,11 @@ Or put them in `application.yml` / a local profile (do not commit secrets).
 The settings files contain the API key, and the model controls the file and shell tools.
 Both therefore refuse the settings files:
 
-- `readFile` / `writeFile` / `editFile` / `listFiles` reject `ai-settings.json` and `tool-settings.json`
+- `readFile` / `writeFile` / `editFile` / `listFiles` / `grepFiles` and the git tools
+  (`gitStatus`, `gitDiff`, `gitLog`) reject `ai-settings.json` and `tool-settings.json`
   (and everything inside `CONFIG_DIR`, when set) with
-  `Path is in the protected configuration directory`.
+  `Path is in the protected configuration directory`. `grepFiles` additionally skips
+  protected paths while walking a directory, so a search for the API key finds nothing.
 - Shell commands run inside a [bubblewrap](https://github.com/containers/bubblewrap)
   sandbox: the settings files are replaced by an empty `/dev/null`, `CONFIG_DIR` by an
   empty read-only tmpfs, and only a small set of environment variables (`PATH`, `HOME`,
@@ -147,6 +149,25 @@ An optional allow/deny list of host suffixes narrows the reachable hosts further
 Configure it under `app.fetch` (`FETCH_ENABLED`, `FETCH_TIMEOUT_SECONDS`,
 `FETCH_MAX_CHARS`, `FETCH_ALLOWLIST`, `FETCH_DENYLIST`) or on the settings page.
 
+### Searching and inspecting the repository
+
+Two tools answer questions about the code without going through the shell, so they work
+with `SHELL_ENABLED=false` and never raise an approval dialog:
+
+- `grepFiles` (`pattern`, optional `relativePath`, optional `glob`) searches the text
+  files under the allowed base path and returns `path:line: text` lines. It uses the same
+  path confinement as the file tools, skips protected paths, binary files and files over
+  5 MB, and caps the output at 200 matching lines with a trailer saying how many were
+  left out. `pattern` is a regular expression, `glob` filters by file name (`*.java`).
+- `gitStatus` / `gitDiff` / `gitLog` run `git -C <dir> --no-pager status --short --branch`,
+  `diff --stat` (or `diff -- <path>`) and `log -n <count> --oneline`. They refuse paths
+  outside the allowed base path and protected files, report `Not a git repository: <path>`
+  when there is no `.git`, and run with a cleared environment plus the shell's
+  `PASSTHROUGH_ENV`, `GIT_TERMINAL_PROMPT=0`, the shell timeout and the shell output cap.
+
+Both are read-only. Commands that change the repository (`commit`, `push`, `checkout`)
+stay on the shell tool, where the approval dialog applies.
+
 ### Running shell commands without a timeout
 
 A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
@@ -211,6 +232,32 @@ delete files). The rest of the ladder is `man -P cat <name>`, then `<name> --hel
 prints something (stderr included, 5 s per attempt, 8 KB cap). In a slim container image
 without man pages the `--help` rung is what answers.
 
+### Tool round limit
+
+One answer runs at most `MAX_TOOL_ROUNDS` model rounds (default 12), counting the rounds
+in which the model asks for tools. The limit is editable on the settings page.
+
+When the limit is reached and the model still wants to call tools, the chat UI asks
+whether it may continue: the `round-limit` SSE event carries `id`, `roundsUsed`, `limit`,
+`offeredRounds` and `timeoutSeconds`, and the dialog offers **Continue** (for
+`ROUND_LIMIT_EXTRA_ROUNDS` more rounds, default 12) or **Stop and summarize**. The
+question is asked once per answer, so a granted extension cannot lead to another
+question.
+
+Without an answer within `ROUND_LIMIT_TIMEOUT_SECONDS` (default 120), or for a blocking
+`POST /api/chat` call that has no UI to ask, the tools are withheld and the model is asked
+once more to summarize what it found — the answer never fails because of the limit.
+
+| Variable                     | Default | Meaning                                              |
+|------------------------------|---------|-------------------------------------------------------|
+| `MAX_TOOL_ROUNDS`            | `12`    | Model rounds per answer before the question is asked  |
+| `ROUND_LIMIT_EXTRA_ROUNDS`   | `12`    | Rounds offered when the limit is reached              |
+| `ROUND_LIMIT_TIMEOUT_SECONDS`| `120`   | How long the question waits for an answer             |
+
+Pending questions are listed by `GET /api/rounds` and answered with
+`POST /api/rounds/{id}` (`{"decision":"CONTINUE|STOP","rounds":12}`; the optional `rounds`
+overrides the offered count for `CONTINUE`).
+
 ## Run
 
 ```bash
@@ -238,9 +285,9 @@ It changes and persists the following without restarting the application:
   limit, plus a *Test search* box. An empty base URL disables web search.
 - **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.
 - **Shell and file tools** – allowed base path, whether the shell tool is enabled, its timeout
-  and output limit, and the allowlist of command prefixes that run without the timeout
-  (forever and session-only). The page also shows which settings files are protected from
-  the tools.
+  and output limit, the maximum number of tool rounds per answer, and the allowlist of
+  command prefixes that run without the timeout (forever and session-only). The page also
+  shows which settings files are protected from the tools.
 
 Values are written to `ai-settings.json` / `tool-settings.json` (configurable via
 `AI_SETTINGS_FILE` / `TOOLS_SETTINGS_FILE`). The environment variables above only provide
@@ -476,6 +523,12 @@ just run-as llmuser /tmp/llmuser-run          # other working directory
 just run-as llmuser "" 5006                   # $HOME/slai, other debug port
 just run-as llmuser "" ""                     # $HOME/slai, no debug agent
 ```
+
+The `build` dependency runs `mvn package` as the user who invoked the recipe, which is
+usually not the owner of the checkout. The recipe therefore hands `target/` back to the
+owner of the checkout before it starts the jar; without that, the next `mvn` run of the
+owner fails in the resources plugin with `Operation not permitted`, because the kernel
+refuses to set timestamps on a file the user does not own.
 
 The target user normally cannot read the checkout (home directories are `0700`),
 so the recipe installs the jar into the run directory. `ai-settings.json`,
