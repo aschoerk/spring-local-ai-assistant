@@ -23,6 +23,12 @@ public class AppProperties {
     private int shellMaxOutputChars = 20_000;
 
     /**
+     * Maximum runtime of a single {@code runMaven} build. A Maven build is far slower
+     * than a shell command, so it gets its own limit instead of the shell timeout.
+     */
+    private int mavenTimeoutSeconds = 600;
+
+    /**
      * Command prefixes that may run <em>without</em> the timeout, e.g. {@code mvn test}.
      * Entries are single command prefixes (command name plus optional parameters), never
      * complete command lines and never carrying a shell operator. They are edited on the
@@ -125,6 +131,8 @@ public class AppProperties {
     public void setShellTimeoutSeconds(int shellTimeoutSeconds) { this.shellTimeoutSeconds = shellTimeoutSeconds; }
     public int getShellMaxOutputChars() { return shellMaxOutputChars; }
     public void setShellMaxOutputChars(int shellMaxOutputChars) { this.shellMaxOutputChars = shellMaxOutputChars; }
+    public int getMavenTimeoutSeconds() { return mavenTimeoutSeconds; }
+    public void setMavenTimeoutSeconds(int mavenTimeoutSeconds) { this.mavenTimeoutSeconds = mavenTimeoutSeconds; }
     public List<String> getShellAllowlist() { return shellAllowlist; }
     public void setShellAllowlist(List<String> shellAllowlist) {
         this.shellAllowlist = shellAllowlist == null ? new ArrayList<>() : new ArrayList<>(shellAllowlist);

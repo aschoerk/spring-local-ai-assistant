@@ -8,6 +8,7 @@ import de.aschoerk.assistant.tools.AttachmentConverter;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.GitTools;
+import de.aschoerk.assistant.tools.MavenTools;
 import de.aschoerk.assistant.tools.SearchTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -38,6 +39,7 @@ final class LlmHarness {
                FileTools fileTools,
                SearchTools searchTools,
                GitTools gitTools,
+               MavenTools mavenTools,
                ShellTools shellTools,
                AttachmentTools attachmentTools) {
         this.settings = new LlmSettingsService(props);
@@ -45,7 +47,7 @@ final class LlmHarness {
         this.probe = new ProviderProbeService(settings, http, props);
         this.pricing = new ModelPricingService(probe);
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
-            systemTools, fileTools, searchTools, gitTools, shellTools, attachmentTools);
+            systemTools, fileTools, searchTools, gitTools, mavenTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
         this.roundLimit = new RoundLimitService(props);
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props,

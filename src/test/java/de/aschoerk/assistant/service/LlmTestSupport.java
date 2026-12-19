@@ -8,6 +8,7 @@ import de.aschoerk.assistant.tools.AttachmentConverter;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.GitTools;
+import de.aschoerk.assistant.tools.MavenTools;
 import de.aschoerk.assistant.tools.SearchTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -97,6 +98,7 @@ final class LlmTestSupport {
             new FileTools(props),
             new SearchTools(props),
             new GitTools(props),
+            new MavenTools(props),
             new ShellTools(props),
             new AttachmentTools(new AttachmentService(
                 org.mockito.Mockito.mock(de.aschoerk.assistant.history.AttachmentRepository.class), props),

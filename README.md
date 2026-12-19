@@ -168,6 +168,21 @@ with `SHELL_ENABLED=false` and never raise an approval dialog:
 Both are read-only. Commands that change the repository (`commit`, `push`, `checkout`)
 stay on the shell tool, where the approval dialog applies.
 
+### Building a Maven project
+
+`runMaven` (`goals`, optional `testFilter`, optional `relativePath`) runs a Maven build on
+a project with a `pom.xml` under the allowed base path. It calls `mvn` directly as an
+argument list — no shell, no approval question, no allowlist entry — so a build works with
+`SHELL_ENABLED=false`. `goals` is one or more of `validate`, `compile`, `test`, `package`,
+`verify`, `clean`; plugin goals (`exec:java`, `dependency:get`) and `-D` properties are
+refused, so the tool cannot be used to get around a switched-off shell. `testFilter`
+narrows the `test` goal to one class or pattern (`ToolSettingsServiceTest`, `*Settings*Test`)
+and is only accepted together with that goal. The build runs with a cleared environment
+plus the shell's `PASSTHROUGH_ENV` and `JAVA_HOME`, is killed after
+`MAVEN_TIMEOUT_SECONDS` (default 600), and its output is capped at the shell's
+`SHELL_MAX_OUTPUT_CHARS`. The result reports `exitCode`, the working directory, the command
+and the console output.
+
 ### Running shell commands without a timeout
 
 A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
@@ -212,6 +227,7 @@ only be allowlisted as the **whole part**: a broad prefix such as `echo` does no
 |-----------------------------------|---------|----------------------------------------------------------------|
 | `SHELL_ALLOWLIST`                 | *(empty)* | Comma separated prefixes that may run without the timeout.   |
 | `SHELL_APPROVAL_TIMEOUT_SECONDS`  | `120`   | How long the approval question waits for an answer.            |
+| `MAVEN_TIMEOUT_SECONDS`           | `600`   | Runtime limit for one `runMaven` build.                        |
 
 The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
 `POST /api/shell/allowlist` (`{"prefix":"mvn test","scope":"session|forever"}`),

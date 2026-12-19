@@ -34,6 +34,11 @@ public class SystemPromptBuilder {
         "a page over guessing from a search snippet, and only fetch URLs that came from a search " +
         "result or from the user.";
 
+    private static final String SYSTEM_PROMPT_MAVEN =
+        " You can build a Maven project under the allowed base path with the runMaven tool " +
+        "(goals validate, compile, test, package, verify, clean). It needs no approval " +
+        "question and no command execution, so prefer it for Maven builds and tests.";
+
     private static final String SYSTEM_PROMPT_SHELL =
         " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
         "simple operations and use the shell only when it is the right tool (git, process inspection, " +
@@ -77,6 +82,9 @@ public class SystemPromptBuilder {
         }
         if (tools.isEnabled("fetchUrl")) {
             prompt.append(SYSTEM_PROMPT_FETCH);
+        }
+        if (tools.isEnabled("runMaven")) {
+            prompt.append(SYSTEM_PROMPT_MAVEN);
         }
         if (tools.isEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);
