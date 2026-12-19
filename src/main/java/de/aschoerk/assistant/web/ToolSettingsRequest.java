@@ -9,6 +9,7 @@ public record ToolSettingsRequest(
         Boolean shellEnabled,
         Integer shellTimeoutSeconds,
         Integer shellMaxOutputChars,
+        Integer maxToolRounds,
         java.util.List<String> shellAllowlist,
         java.util.List<String> shellAlwaysAsk,
         String searchBaseUrl,

@@ -46,6 +46,9 @@ app:
   # How long the approval question waits for an answer before the command runs with the
   # normal timeout (so an unattended assistant never blocks forever).
   shell-approval-timeout-seconds: ${SHELL_APPROVAL_TIMEOUT_SECONDS:120}
+  # Maximum number of model rounds (tool calls included) per answer. When the limit is
+  # reached the tools are withheld and the model is asked once more to summarize.
+  max-tool-rounds: ${MAX_TOOL_ROUNDS:12}
   # The settings files hold the API key, so the file and shell tools refuse them.
   # Empty protects only the settings files themselves; set it to the run directory
   # (`just run-as`, Docker) to hide the whole directory. `off` disables the protection.

@@ -30,13 +30,13 @@ class ToolSettingsServiceTest {
     /** A request that changes nothing (all fields null). */
     private static ToolSettingsRequest empty() {
         return new ToolSettingsRequest(null, null, null, null, null, null, null, null, null,
-            null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null);
     }
 
     /** A request that only sets the given shell fields. */
     private static ToolSettingsRequest shell(Boolean enabled, Integer timeout, Integer maxOutput,
                                              List<String> allowlist, List<String> alwaysAsk) {
-        return new ToolSettingsRequest(null, enabled, timeout, maxOutput, allowlist, alwaysAsk,
+        return new ToolSettingsRequest(null, enabled, timeout, maxOutput, null, allowlist, alwaysAsk,
             null, null, null, null, null, null, null, null, null, null, null);
     }
 
@@ -200,7 +200,7 @@ class ToolSettingsServiceTest {
         AppProperties props = props(dir);
         ToolSettingsService service = new ToolSettingsService(props);
 
-        service.update(new ToolSettingsRequest(null, null, null, null, null, null,
+        service.update(new ToolSettingsRequest(null, null, null, null, null, null, null,
             "http://searx.local:8888", 7, "de", "general,news", 20, 8000,
             false, 30, 12000, "wikipedia.org", "evil.example"));
 
@@ -222,7 +222,7 @@ class ToolSettingsServiceTest {
         AppProperties props = props(dir);
         ToolSettingsService service = new ToolSettingsService(props);
 
-        service.update(new ToolSettingsRequest(null, null, null, null, null, null,
+        service.update(new ToolSettingsRequest(null, null, null, null, null, null, null,
             "", null, null, null, null, null, null, null, null, null, null));
 
         assertThat(props.getSearch().getBaseUrl()).isEmpty();
@@ -236,7 +236,7 @@ class ToolSettingsServiceTest {
         AppProperties props = props(dir);
         ToolSettingsService service = new ToolSettingsService(props);
 
-        service.update(new ToolSettingsRequest("  ", null, null, null,
+        service.update(new ToolSettingsRequest("  ", null, null, null, null,
             null, null, null, null, null, null, null, null, null, null, null, null, null));
 
         assertThat(props.getAllowedBasePath()).isEqualTo(dir.toString());
@@ -271,7 +271,7 @@ class ToolSettingsServiceTest {
     void rejectsAnInvalidSearchBaseUrl(@TempDir Path dir) {
         ToolSettingsService service = new ToolSettingsService(props(dir));
 
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, "ftp://searx", null, null, null, null, null, null, null, null, null, null)))
             .hasMessageContaining("SearXNG base URL");
     }
@@ -280,19 +280,19 @@ class ToolSettingsServiceTest {
     void rejectsOutOfRangeSearchAndFetchLimits(@TempDir Path dir) {
         ToolSettingsService service = new ToolSettingsService(props(dir));
 
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, null, 0, null, null, null, null, null, null, null, null, null)))
             .hasMessageContaining("Search results");
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, null, null, null, null, 121, null, null, null, null, null, null)))
             .hasMessageContaining("Search timeout");
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, null, null, null, null, null, 199, null, null, null, null, null)))
             .hasMessageContaining("Search max output");
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, null, null, null, null, null, null, null, 0, null, null, null)))
             .hasMessageContaining("Fetch timeout");
-        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null, null,
             null, null, null, null, null, null, null, null, null, null, 499, null, null)))
             .hasMessageContaining("Fetch max characters");
     }
@@ -369,7 +369,7 @@ class ToolSettingsServiceTest {
         ToolSettingsService service = new ToolSettingsService(props);
 
         AppProperties.Search candidate = service.candidateSearch(new ToolSettingsRequest(null,
-            null, null, null, null, null, "http://new:8888", 9, "fr", "news", 25, 9000,
+            null, null, null, null, null, null, "http://new:8888", 9, "fr", "news", 25, 9000,
             null, null, null, null, null));
 
         assertThat(candidate.getBaseUrl()).isEqualTo("http://new:8888");

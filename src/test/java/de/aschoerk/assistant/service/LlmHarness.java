@@ -7,6 +7,8 @@ import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.AttachmentConverter;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
+import de.aschoerk.assistant.tools.GitTools;
+import de.aschoerk.assistant.tools.SearchTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
 import de.aschoerk.assistant.tools.WebFetchTools;
@@ -33,6 +35,8 @@ final class LlmHarness {
                WebFetchTools webFetchTools,
                SystemTools systemTools,
                FileTools fileTools,
+               SearchTools searchTools,
+               GitTools gitTools,
                ShellTools shellTools,
                AttachmentTools attachmentTools) {
         this.settings = new LlmSettingsService(props);
@@ -40,7 +44,7 @@ final class LlmHarness {
         this.probe = new ProviderProbeService(settings, http, props);
         this.pricing = new ModelPricingService(probe);
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
-            systemTools, fileTools, shellTools, attachmentTools);
+            systemTools, fileTools, searchTools, gitTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props,
             new ModelCapabilityService(probe));

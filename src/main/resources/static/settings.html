@@ -345,6 +345,12 @@
                  class="border rounded px-2 py-1.5"/>
         </label>
 
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Max tool rounds per answer</span>
+          <input x-model.number="toolsForm.maxToolRounds" type="number" min="1" max="100"
+                 class="border rounded px-2 py-1.5"/>
+        </label>
+
         <div class="flex items-end gap-2 md:col-span-2">
           <button @click="saveTools()" :disabled="busy"
                   class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
@@ -488,7 +494,7 @@
 
         // Tools / search
         tools: {},
-        toolsForm: { allowedBasePath: '', shellEnabled: true, shellTimeoutSeconds: 60, shellMaxOutputChars: 20000 },
+        toolsForm: { allowedBasePath: '', shellEnabled: true, shellTimeoutSeconds: 60, shellMaxOutputChars: 20000, maxToolRounds: 12 },
         searchForm: { searchBaseUrl: '', searchLanguage: 'en', searchCategories: 'general',
                       searchMaxResults: 5, searchTimeoutSeconds: 15, searchMaxOutputChars: 6000 },
         fetchForm: { fetchEnabled: true, fetchTimeoutSeconds: 20, fetchMaxChars: 30000,
@@ -769,6 +775,7 @@
           this.toolsForm.shellEnabled = s.shellEnabled;
           this.toolsForm.shellTimeoutSeconds = s.shellTimeoutSeconds;
           this.toolsForm.shellMaxOutputChars = s.shellMaxOutputChars;
+          this.toolsForm.maxToolRounds = s.maxToolRounds;
           this.searchForm.searchBaseUrl = s.searchBaseUrl || '';
           this.searchForm.searchLanguage = s.searchLanguage || 'en';
           this.searchForm.searchCategories = s.searchCategories || 'general';
@@ -823,7 +830,8 @@
             allowedBasePath: this.toolsForm.allowedBasePath,
             shellEnabled: this.toolsForm.shellEnabled,
             shellTimeoutSeconds: this.toolsForm.shellTimeoutSeconds,
-            shellMaxOutputChars: this.toolsForm.shellMaxOutputChars
+            shellMaxOutputChars: this.toolsForm.shellMaxOutputChars,
+            maxToolRounds: this.toolsForm.maxToolRounds
           }, 'Saved tool settings');
         },
 

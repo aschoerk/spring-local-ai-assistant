@@ -169,6 +169,7 @@ public class ToolSettingsService {
             req.shellEnabled() != null ? req.shellEnabled() : base.shellEnabled(),
             req.shellTimeoutSeconds() != null ? req.shellTimeoutSeconds() : base.shellTimeoutSeconds(),
             req.shellMaxOutputChars() != null ? req.shellMaxOutputChars() : base.shellMaxOutputChars(),
+            req.maxToolRounds() != null ? req.maxToolRounds() : base.maxToolRounds(),
             req.shellAllowlist() != null ? normalizeAllowlist(req.shellAllowlist()) : base.shellAllowlist(),
             req.shellAlwaysAsk() != null ? normalizeAllowlist(req.shellAlwaysAsk()) : base.shellAlwaysAsk(),
             req.searchBaseUrl() != null ? req.searchBaseUrl().trim() : base.searchBaseUrl(),
@@ -191,6 +192,7 @@ public class ToolSettingsService {
         props.setShellEnabled(s.shellEnabled());
         props.setShellTimeoutSeconds(s.shellTimeoutSeconds());
         props.setShellMaxOutputChars(s.shellMaxOutputChars());
+        props.setMaxToolRounds(s.maxToolRounds());
         props.setShellAllowlist(s.shellAllowlist());
         props.setShellAlwaysAsk(s.shellAlwaysAsk());
 
@@ -219,6 +221,9 @@ public class ToolSettingsService {
         }
         if (s.shellMaxOutputChars() < 100 || s.shellMaxOutputChars() > 200_000) {
             return "Shell max output must be between 100 and 200000 characters.";
+        }
+        if (s.maxToolRounds() < 1 || s.maxToolRounds() > 100) {
+            return "Max tool rounds must be between 1 and 100.";
         }
         if (s.shellAllowlist() != null) {
             for (String entry : s.shellAllowlist()) {
@@ -272,6 +277,7 @@ public class ToolSettingsService {
                 root.path("shellEnabled").asBoolean(defaults.shellEnabled()),
                 root.path("shellTimeoutSeconds").asInt(defaults.shellTimeoutSeconds()),
                 root.path("shellMaxOutputChars").asInt(defaults.shellMaxOutputChars()),
+                root.path("maxToolRounds").asInt(defaults.maxToolRounds()),
                 normalizeAllowlist(rawAllowlist),
                 normalizeAllowlist(rawAlwaysAsk(root.path("shellAlwaysAsk"))),
                 root.path("searchBaseUrl").asText(defaults.searchBaseUrl()),

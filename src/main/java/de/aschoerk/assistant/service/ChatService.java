@@ -29,9 +29,6 @@ public class ChatService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ChatService.class);
 
-    /** Safety net: at most this many model rounds (tool calls included) per answer. */
-    private static final int MAX_STREAM_STEPS = 12;
-
     private final LlmSettingsService settings;
     private final ToolRegistry tools;
     private final SystemPromptBuilder prompts;
@@ -39,6 +36,7 @@ public class ChatService {
     private final ToolCallExecutor toolExecutor;
     private final CostEstimator costEstimator;
     private final ModelCapabilityService capabilities;
+    private final AppProperties props;
 
     public ChatService(LlmSettingsService settings,
                        ModelPricingService pricing,
@@ -51,6 +49,7 @@ public class ChatService {
         this.tools = tools;
         this.prompts = prompts;
         this.capabilities = capabilities;
+        this.props = props;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
             props.getAi().getStreamIdleTimeoutSeconds(), props.getAi().getStreamMaxBufferBytes());
         this.toolExecutor = new ToolCallExecutor(tools);
@@ -140,6 +139,9 @@ public class ChatService {
         // Read the persona once per answer: the prompt is rebuilt on every stream round, so
         // a mid-answer edit of the file must not change the instructions between rounds.
         String persona = prompts.loadPersona();
+        // Read the round limit once per answer, like the persona: a mid-answer settings
+        // change must not alter the bound of a loop that is already running.
+        int maxToolRounds = Math.max(1, props.getMaxToolRounds());
 
         List<Map<String, Object>> input = conversationInput(history, message, images);
         // An image-generation model produces pictures natively (OpenRouter) or through the
@@ -159,7 +161,7 @@ public class ChatService {
         boolean toolLimitReached = true;
         int[] fetchCalls = {0};
 
-        for (int step = 0; step < MAX_STREAM_STEPS; step++) {
+        for (int step = 0; step < maxToolRounds; step++) {
             // Everything in "input" at this point comes from earlier rounds; the current
             // round's tool results are only appended after the request. Shrink the old
             // outputs so the model can still act on what it just fetched.
@@ -192,11 +194,11 @@ public class ChatService {
             // The model kept asking for tools until the round limit. Withhold the tools
             // and ask once more so it has to summarize what it found instead of failing.
             LOG.info("Tool round limit ({}) reached, asking for a final answer without tools",
-                MAX_STREAM_STEPS);
+                maxToolRounds);
             input.add(Map.of("role", "user", "content",
                 "Stop using tools. Summarize what you found and answer the question now."));
             StreamRound finalRound = runRound(endpoint, active, input, List.of(), events,
-                MAX_STREAM_STEPS, systemPrompt, imageGeneration);
+                maxToolRounds, systemPrompt, imageGeneration);
             totals.add(finalRound);
             answer.append(finalRound.text);
             media.addAll(finalRound.media);
@@ -206,7 +208,7 @@ public class ChatService {
             // Reasoning models can spend the whole output budget on their chain of thought.
             // An empty bubble would look like a hang, so say what happened instead.
             throw new IllegalStateException(toolLimitReached
-                ? "The model kept calling tools for " + MAX_STREAM_STEPS + " rounds and never "
+                ? "The model kept calling tools for " + maxToolRounds + " rounds and never "
                     + "produced an answer, even after being asked to summarize. Try a more "
                     + "specific request or a different model."
                 : "The model finished without any answer text (reasoning only). It probably "

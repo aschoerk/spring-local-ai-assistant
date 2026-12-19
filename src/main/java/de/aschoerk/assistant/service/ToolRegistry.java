@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
+import de.aschoerk.assistant.tools.GitTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
+import de.aschoerk.assistant.tools.SearchTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
 import de.aschoerk.assistant.tools.WebFetchTools;
@@ -40,11 +42,13 @@ public class ToolRegistry {
                         WebFetchTools webFetchTools,
                         SystemTools systemTools,
                         FileTools fileTools,
+                        SearchTools searchTools,
+                        GitTools gitTools,
                         ShellTools shellTools,
                         AttachmentTools attachmentTools) {
         ToolCallback[] found = MethodToolCallbackProvider.builder()
-            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, shellTools,
-                attachmentTools)
+            .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, searchTools,
+                gitTools, shellTools, attachmentTools)
             .build()
             .getToolCallbacks();
         this.toolCallbacks = new ToolCallback[found.length];

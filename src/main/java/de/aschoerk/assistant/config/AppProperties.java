@@ -47,6 +47,13 @@ public class AppProperties {
     private int shellApprovalTimeoutSeconds = 120;
 
     /**
+     * Maximum number of model rounds (tool calls included) per answer. When the limit is
+     * reached the tools are withheld and the model is asked once more to summarize what
+     * it found. Editable on the settings page.
+     */
+    private int maxToolRounds = 12;
+
+    /**
      * Directory that holds the settings files (and usually the chat database and the
      * logs). The file and shell tools can neither read nor write it, so the API key in
      * {@code ai-settings.json} never reaches the model.
@@ -114,6 +121,8 @@ public class AppProperties {
     public void setShellAlwaysAsk(List<String> shellAlwaysAsk) {
         this.shellAlwaysAsk = shellAlwaysAsk == null ? new ArrayList<>() : new ArrayList<>(shellAlwaysAsk);
     }
+    public int getMaxToolRounds() { return maxToolRounds; }
+    public void setMaxToolRounds(int maxToolRounds) { this.maxToolRounds = maxToolRounds; }
     public int getShellApprovalTimeoutSeconds() { return shellApprovalTimeoutSeconds; }
     public void setShellApprovalTimeoutSeconds(int shellApprovalTimeoutSeconds) {
         this.shellApprovalTimeoutSeconds = shellApprovalTimeoutSeconds;
