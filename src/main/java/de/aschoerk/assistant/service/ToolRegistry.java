@@ -7,6 +7,7 @@ import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.GitTools;
 import de.aschoerk.assistant.tools.LoggingToolCallback;
 import de.aschoerk.assistant.tools.MavenTools;
+import de.aschoerk.assistant.tools.PlaywrightTools;
 import de.aschoerk.assistant.tools.SearchTools;
 import de.aschoerk.assistant.tools.ShellTools;
 import de.aschoerk.assistant.tools.SystemTools;
@@ -46,11 +47,12 @@ public class ToolRegistry {
                         SearchTools searchTools,
                         GitTools gitTools,
                         MavenTools mavenTools,
+                        PlaywrightTools playwrightTools,
                         ShellTools shellTools,
                         AttachmentTools attachmentTools) {
         ToolCallback[] found = MethodToolCallbackProvider.builder()
             .toolObjects(webSearchTools, webFetchTools, systemTools, fileTools, searchTools,
-                gitTools, mavenTools, shellTools, attachmentTools)
+                gitTools, mavenTools, playwrightTools, shellTools, attachmentTools)
             .build()
             .getToolCallbacks();
         this.toolCallbacks = new ToolCallback[found.length];

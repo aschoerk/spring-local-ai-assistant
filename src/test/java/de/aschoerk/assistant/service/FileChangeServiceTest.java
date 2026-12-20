@@ -138,6 +138,30 @@ class FileChangeServiceTest {
     }
 
     @Test
+    void captureDeletionKeepsAPreExistingFileAndForgetsACreatedOne(@TempDir Path root) throws Exception {
+        AppProperties props = props(root);
+        Files.createDirectories(root.resolve("shared"));
+        Files.writeString(root.resolve("shared/a.txt"), "original");
+        FileChangeService changes = new FileChangeService(props);
+
+        // A pre-existing file: captureDeletion records it and reset restores it.
+        changes.captureDeletion("a.txt", root.resolve("shared/a.txt"));
+        Files.delete(root.resolve("shared/a.txt"));
+        assertThat(changes.list()).hasSize(1);
+        assertThat(changes.list().get(0).status()).isEqualTo(FileChangeService.Status.DELETED);
+        assertThat(changes.reset("a.txt")).isTrue();
+        assertThat(Files.readString(root.resolve("shared/a.txt"))).isEqualTo("original");
+
+        // A file the assistant created: the capture says it did not exist, so deletion
+        // drops the entry instead of leaving a "deleted" ghost behind.
+        changes.capture("new.txt", root.resolve("shared/new.txt"));
+        Files.writeString(root.resolve("shared/new.txt"), "created");
+        changes.captureDeletion("new.txt", root.resolve("shared/new.txt"));
+        Files.delete(root.resolve("shared/new.txt"));
+        assertThat(changes.list()).isEmpty();
+    }
+
+    @Test
     void anUnchangedFileIsListedAsUnchanged(@TempDir Path root) throws Exception {
         AppProperties props = props(root);
         Files.createDirectories(root.resolve("shared"));

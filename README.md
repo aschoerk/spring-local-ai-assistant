@@ -49,7 +49,7 @@ Or put them in `application.yml` / a local profile (do not commit secrets).
 The settings files contain the API key, and the model controls the file and shell tools.
 Both therefore refuse the settings files:
 
-- `readFile` / `writeFile` / `editFile` / `listFiles` / `grepFiles` and the git tools
+- `readFile` / `writeFile` / `editFile` / `deleteFile` / `listFiles` / `grepFiles` and the git tools
   (`gitStatus`, `gitDiff`, `gitLog`) reject `ai-settings.json` and `tool-settings.json`
   (and everything inside `CONFIG_DIR`, when set) with
   `Path is in the protected configuration directory`. `grepFiles` additionally skips

@@ -41,6 +41,8 @@ app:
   shell-max-output-chars: ${SHELL_MAX_OUTPUT_CHARS:20000}
   # Runtime limit for the runMaven tool (a build needs longer than a shell command).
   maven-timeout-seconds: ${MAVEN_TIMEOUT_SECONDS:600}
+  # Runtime limit for the runPlaywright tool (a browser test suite needs longer than a shell command).
+  playwright-timeout-seconds: ${PLAYWRIGHT_TIMEOUT_SECONDS:300}
   # Command prefixes that may run without the timeout (e.g. "mvn test"). The shell tool
   # asks the user in the chat UI before running a command unbounded; the answer can be
   # remembered for the session or forever (persisted in tool-settings.json).

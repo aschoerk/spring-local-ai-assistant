@@ -39,6 +39,12 @@ public class SystemPromptBuilder {
         "(goals validate, compile, test, package, verify, clean). It needs no approval " +
         "question and no command execution, so prefer it for Maven builds and tests.";
 
+    private static final String SYSTEM_PROMPT_PLAYWRIGHT =
+        " You can run the Playwright UI tests of a project under the allowed base path with the " +
+        "runPlaywright tool (optionally one spec file and a --grep pattern). It needs no approval " +
+        "question and no command execution, and runs in a sandbox with a read-only root, so prefer " +
+        "it over the shell for the e2e suite.";
+
     private static final String SYSTEM_PROMPT_SHELL =
         " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
         "simple operations and use the shell only when it is the right tool (git, process inspection, " +
@@ -85,6 +91,9 @@ public class SystemPromptBuilder {
         }
         if (tools.isEnabled("runMaven")) {
             prompt.append(SYSTEM_PROMPT_MAVEN);
+        }
+        if (tools.isEnabled("runPlaywright")) {
+            prompt.append(SYSTEM_PROMPT_PLAYWRIGHT);
         }
         if (tools.isEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);

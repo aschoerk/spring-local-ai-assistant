@@ -111,6 +111,25 @@ public class FileChangeService {
         }
     }
 
+    /**
+     * Records that the assistant deleted {@code file}. A pre-existing file is captured
+     * like before an edit, so the changes page lists it as {@code deleted} and a reset
+     * restores it. A file the assistant had created itself leaves the list: it never
+     * existed before the session, so there is nothing to show or restore.
+     */
+    public synchronized void captureDeletion(String relativePath, Path file) {
+        capture(relativePath, file);
+        String key = key(relativePath);
+        ObjectNode manifest = readManifest();
+        JsonNode entry = manifest.get(key);
+        if (entry != null && !entry.path("existed").asBoolean(false)) {
+            manifest.remove(key);
+            deleteOriginal(entry.path("id").asText(""));
+            writeManifest(manifest);
+            LOG.info("Forgot {} after the assistant deleted the file it had created", key);
+        }
+    }
+
     // ------------------------------------------------------------------ reading
 
     /** All tracked files with their current status, sorted by path. */

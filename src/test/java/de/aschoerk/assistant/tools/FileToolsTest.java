@@ -275,6 +275,64 @@ class FileToolsTest {
                 + "directory are off limits): config");
     }
 
+    // ------------------------------------------------- deleteFile
+
+    @Test
+    void deleteRemovesAFileTheAssistantCreated(@TempDir Path base) throws Exception {
+        FileTools tools = tools(base);
+        tools.writeFile("scratch/tmp.txt", "temp");
+
+        assertThat(tools.deleteFile("scratch/tmp.txt")).isEqualTo("Deleted scratch/tmp.txt");
+        assertThat(base.resolve("scratch/tmp.txt")).doesNotExist();
+        // A file the assistant created leaves the changes list on deletion: there is no
+        // original to restore.
+        assertThat(tools.deleteFile("scratch/tmp.txt"))
+            .isEqualTo("Not a regular file: scratch/tmp.txt");
+    }
+
+    @Test
+    void deleteKeepsAPreExistingFileAsADeletedChange(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("keep.txt"), "original");
+        // Keep the baseline store inside the temp dir instead of the working directory.
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.getChanges().setDir(base.resolve(".changes-store").toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.deleteFile("keep.txt")).isEqualTo("Deleted keep.txt");
+        assertThat(base.resolve("keep.txt")).doesNotExist();
+        assertThat(base.resolve(".changes-store/manifest.json")).exists();
+    }
+
+    @Test
+    void deleteRefusesDirectoriesMissingFilesAndTraversal(@TempDir Path base) throws Exception {
+        Files.createDirectories(base.resolve("sub"));
+        FileTools tools = tools(base);
+
+        assertThat(tools.deleteFile("sub"))
+            .isEqualTo("Refusing to delete a directory: sub (deleteFile removes single files only)");
+        assertThat(tools.deleteFile("nope.txt")).isEqualTo("Not a regular file: nope.txt");
+        assertThat(tools.deleteFile("../evil.sh"))
+            .isEqualTo("Error: Path traversal attempt blocked: ../evil.sh");
+    }
+
+    @Test
+    void deleteRefusesTheSettingsFiles(@TempDir Path base) throws Exception {
+        Path settings = base.resolve("ai-settings.json");
+        Files.writeString(settings, "{\"apiKey\":\"sk-secret\"}");
+
+        AppProperties props = new AppProperties();
+        props.setAllowedBasePath(base.toString());
+        props.getAi().setSettingsFile(settings.toString());
+        props.setToolsSettingsFile(base.resolve("tool-settings.json").toString());
+        FileTools tools = new FileTools(props);
+
+        assertThat(tools.deleteFile("ai-settings.json"))
+            .isEqualTo("Error: Path is protected (settings files and the configuration "
+                + "directory are off limits): ai-settings.json");
+        assertThat(settings).exists();
+    }
+
     @Test
     void keepsTheBasePathUsableWhenItIsNestedInTheConfigDirectory(@TempDir Path root) throws Exception {
         Path base = Files.createDirectories(root.resolve("shared"));

@@ -177,6 +177,30 @@ public class FileTools {
         }
     }
 
+    @Tool(description = """
+        Delete a file under the allowed base path. Relative path only. Use it to remove \
+        files you created during the session, or a file the user asked to delete. A file \
+        that existed before the assistant touched it is kept as a tracked change (status \
+        deleted) so the user can restore it from the changes page; a file the assistant \
+        created itself simply disappears. Directories are not deleted.""")
+    public String deleteFile(String relativePath) {
+        try {
+            Path p = resolveSafe(relativePath);
+            if (!Files.exists(p)) {
+                return "Not a regular file: " + relativePath;
+            }
+            if (Files.isDirectory(p)) {
+                return "Refusing to delete a directory: " + relativePath
+                    + " (deleteFile removes single files only)";
+            }
+            changes.captureDeletion(relativePath, p);
+            Files.delete(p);
+            return "Deleted " + relativePath;
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
     /** Lines shown before and after an edit in the result of {@link #editFile}. */
     private static final int EDIT_CONTEXT_LINES = 2;
 

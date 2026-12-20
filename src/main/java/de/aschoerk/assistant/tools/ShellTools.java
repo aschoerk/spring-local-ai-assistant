@@ -42,13 +42,6 @@ public class ShellTools {
         Set.of("env", "nohup", "exec", "command", "builtin", "time", "nice",
                "ionice", "stdbuf", "timeout", "xargs", "watch", "setsid");
 
-    /**
-     * Environment variables passed into the sandbox. Everything else — notably
-     * {@code AI_API_KEY} / {@code OPENROUTER_API_KEY} — is dropped.
-     */
-    private static final List<String> PASSTHROUGH_ENV =
-        List.of("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL");
-
     private final AppProperties props;
     private final ShellApprovalService approvals;
     private final String shellExecutable;
@@ -62,8 +55,8 @@ public class ShellTools {
         this.props = props;
         this.approvals = approvals;
         this.shellExecutable = detectShell();
-        this.setprivExecutable = detectSetpriv();
-        this.bwrapExecutable = detectBwrap();
+        this.setprivExecutable = Sandbox.detectSetpriv();
+        this.bwrapExecutable = Sandbox.detectBwrap();
     }
 
     /**
@@ -86,29 +79,6 @@ public class ShellTools {
             }
         }
         return "sh";
-    }
-
-    /**
-     * {@code setpriv --no-new-privs} makes setuid binaries (sudo, su, pkexec) unable to gain
-     * privileges for the command and everything it starts. This is the kernel-level backstop
-     * behind the command filter: even a bypass cannot escalate.
-     */
-    private static String detectSetpriv() {
-        for (String candidate : List.of("/usr/bin/setpriv", "/bin/setpriv")) {
-            if (new File(candidate).canExecute()) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    private static String detectBwrap() {
-        for (String candidate : List.of("/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap")) {
-            if (new File(candidate).canExecute()) {
-                return candidate;
-            }
-        }
-        return null;
     }
 
     @Tool(description = """
@@ -143,8 +113,8 @@ public class ShellTools {
             return "Error: " + e.getMessage();
         }
 
-        List<Path> maskedDirs = maskedDirectories();
-        List<Path> maskedFileList = maskedFiles(maskedDirs);
+        List<Path> maskedDirs = Sandbox.maskedDirectories(props);
+        List<Path> maskedFileList = Sandbox.maskedFiles(props, maskedDirs);
         if (props.isShellSandbox() && bwrapExecutable == null
                 && !(maskedDirs.isEmpty() && maskedFileList.isEmpty())) {
             return "Error: the shell sandbox is unavailable (bubblewrap is not installed), so the " +
@@ -173,7 +143,8 @@ public class ShellTools {
                 argv.add("--no-new-privs");
             }
             if (props.isShellSandbox() && bwrapExecutable != null) {
-                argv.addAll(sandboxArguments(cwd, maskedDirs, maskedFileList));
+                argv.addAll(Sandbox.arguments(bwrapExecutable, props, cwd, false,
+                    List.of(), List.of()));
             }
             argv.add(shellExecutable);
             argv.add("-c");
@@ -247,124 +218,6 @@ public class ShellTools {
             Thread.currentThread().interrupt();
             return false;
         }
-    }
-
-    /**
-     * The directories replaced by an empty tmpfs inside the sandbox. The allowed base path
-     * is excluded: it is bound back afterwards, so a sandbox directory nested in the
-     * configuration directory stays usable.
-     */
-    private List<Path> maskedDirectories() {
-        List<Path> masked = new ArrayList<>();
-        Path base = props.allowedBaseDirectory();
-        for (Path dir : props.protectedDirectories()) {
-            if (dir.getParent() == null) {
-                continue; // never mask "/" — that would wipe /dev, /proc and the base bind
-            }
-            if (base != null && dir.equals(base)) {
-                continue; // the user explicitly shared the configuration directory
-            }
-            if (!Files.isDirectory(dir)) {
-                continue;
-            }
-            masked.add(dir);
-        }
-        return masked;
-    }
-
-    /**
-     * The settings files replaced by {@code /dev/null} inside the sandbox. Files inside a
-     * masked directory are skipped — the directory mask already hides them.
-     */
-    private List<Path> maskedFiles(List<Path> maskedDirs) {
-        List<Path> masked = new ArrayList<>();
-        for (Path file : props.protectedFiles()) {
-            if (!Files.isRegularFile(file)) {
-                continue;
-            }
-            boolean insideMaskedDir = false;
-            for (Path dir : maskedDirs) {
-                if (file.startsWith(dir)) {
-                    insideMaskedDir = true;
-                    break;
-                }
-            }
-            if (!insideMaskedDir) {
-                masked.add(file);
-            }
-        }
-        return masked;
-    }
-
-    /**
-     * bubblewrap arguments that bind the host read-write, mask the configuration
-     * directories and settings files, re-bind the allowed base path and scrub the
-     * environment.
-     */
-    private List<String> sandboxArguments(Path cwd, List<Path> maskedDirs, List<Path> maskedFiles) {
-        List<String> args = new ArrayList<>();
-        args.add(bwrapExecutable);
-        args.add("--bind");
-        args.add("/");
-        args.add("/");
-        args.add("--dev");
-        args.add("/dev");
-        args.add("--proc");
-        args.add("/proc");
-        args.add("--unshare-ipc");
-        args.add("--unshare-uts");
-        args.add("--unshare-cgroup-try");
-        args.add("--die-with-parent");
-        args.add("--new-session");
-
-        // Environment: only a small allowlist, so AI_API_KEY and friends never show up in `env`.
-        args.add("--clearenv");
-        Map<String, String> env = new LinkedHashMap<>();
-        for (String name : PASSTHROUGH_ENV) {
-            String value = System.getenv(name);
-            if (value != null && !value.isBlank()) {
-                env.put(name, value);
-            }
-        }
-        env.putIfAbsent("PATH", "/usr/local/bin:/usr/bin:/bin");
-        env.put("TMPDIR", "/tmp");
-        for (Map.Entry<String, String> entry : env.entrySet()) {
-            args.add("--setenv");
-            args.add(entry.getKey());
-            args.add(entry.getValue());
-        }
-
-        for (Path dir : maskedDirs) {
-            args.add("--tmpfs");
-            args.add(dir.toString());
-        }
-
-        Path base = props.allowedBaseDirectory();
-        if (base != null && Files.isDirectory(base)) {
-            args.add("--bind");
-            args.add(base.toString());
-            args.add(base.toString());
-        }
-
-        // Read-only only after the base path was bound back: bwrap cannot create a mount
-        // point inside a read-only tmpfs, and a bind mount stays writable when its parent
-        // is remounted read-only.
-        for (Path dir : maskedDirs) {
-            args.add("--remount-ro");
-            args.add(dir.toString());
-        }
-
-        // Individual settings files: an empty, read-only /dev/null in their place.
-        for (Path file : maskedFiles) {
-            args.add("--ro-bind");
-            args.add("/dev/null");
-            args.add(file.toString());
-        }
-
-        args.add("--chdir");
-        args.add(cwd.toString());
-        args.add("--");
-        return args;
     }
 
     private Path resolveWorkingDirectory(String workingDirectory) throws IOException {
