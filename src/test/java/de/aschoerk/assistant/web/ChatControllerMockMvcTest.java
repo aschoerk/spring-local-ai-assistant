@@ -514,4 +514,47 @@ class ChatControllerMockMvcTest {
         verify(chat).chat(anyList(), eq("draw a cat"), anyList(), eq("image-model"));
         verify(settings, never()).selectModel(any());
     }
+
+    /**
+     * Once the browser is gone nobody can answer the shell approval or round-limit
+     * question. The listener must then report {@code interactive() == false}, so the
+     * tools fall back immediately instead of waiting out their timeout for an answer
+     * that can never arrive.
+     */
+    @Test
+    void streamListenerStopsBeingInteractiveWhenTheClientGoesAway() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<ChatEventListener> listenerRef =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        when(history.titleOf("new-id")).thenReturn("run it");
+        when(history.createConversation("run it")).thenReturn("new-id");
+        doAnswer(invocation -> {
+            ChatEventListener listener = invocation.getArgument(2);
+            listenerRef.set(listener);
+            assertThat(listener.interactive())
+                .as("while the browser is connected it can answer the tools' questions")
+                .isTrue();
+            listener.onEvent("delta", Map.of("text", "partial"));
+            return new ChatAnswer("partial", "mock-model", 1, 1, null);
+        }).when(chat).streamChat(anyList(), eq("run it"), any(ChatEventListener.class), any(), anyList(), any());
+
+        @SuppressWarnings("null")
+        MvcResult result = mockMvc.perform(post("/api/chat/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"run it\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        result.getAsyncResult(5_000);
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        // Once the stream is closed nothing can be asked any more, so a tool that asks
+        // afterwards must not wait for an answer that can never arrive.
+        assertThat(listenerRef.get().interactive())
+            .as("a closed stream cannot ask the user anything")
+            .isFalse();
+
+        // The answer is stored even though the stream is over.
+        verify(history).append("new-id", ChatHistoryService.ROLE_ASSISTANT, "partial", "mock-model",
+            1, 1, null, null, null, null, null, List.of());
+    }
 }

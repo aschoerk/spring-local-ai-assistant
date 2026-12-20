@@ -316,6 +316,7 @@ public class ToolSettingsService {
             data.put("shellEnabled", s.shellEnabled());
             data.put("shellTimeoutSeconds", s.shellTimeoutSeconds());
             data.put("shellMaxOutputChars", s.shellMaxOutputChars());
+            data.put("maxToolRounds", s.maxToolRounds());
             data.put("shellAllowlist", s.shellAllowlist() == null ? List.of() : s.shellAllowlist());
             data.put("shellAlwaysAsk", s.shellAlwaysAsk() == null ? List.of() : s.shellAlwaysAsk());
             data.put("searchBaseUrl", s.searchBaseUrl());

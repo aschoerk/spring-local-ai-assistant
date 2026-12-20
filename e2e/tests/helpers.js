@@ -35,6 +35,64 @@ export async function installCdnRoutes(page) {
   }
 }
 
+/** The Monaco AMD loader URL that changes.html requests. */
+export const MONACO_LOADER_URL =
+  'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js';
+
+// A stand-in for the Monaco AMD loader. It records what the page asks for and
+// returns a fake editor, so the page's own logic can be tested without shipping
+// the 10 MB Monaco bundle in node_modules. The real CDN path is asserted
+// separately, and a test removes this route to check the failure path.
+const monacoStub = `
+(function () {
+  var calls = {
+    config: [], require: [], createDiffEditor: [], createModel: [],
+    updateOptions: [], setModel: [], disposed: []
+  };
+  window.__monaco = calls;
+  function req(deps, cb) {
+    calls.require.push(deps);
+    if (cb) { cb(); }
+  }
+  req.config = function (cfg) { calls.config.push(cfg); };
+  window.require = req;
+  window.monaco = {
+    editor: {
+      createDiffEditor: function (el, options) {
+        calls.createDiffEditor.push({
+          options: options,
+          visible: window.getComputedStyle(el).display !== 'none'
+        });
+        return {
+          updateOptions: function (o) { calls.updateOptions.push(o); },
+          setModel: function (m) {
+            calls.setModel.push({
+              original: m.original ? m.original.value : null,
+              modified: m.modified ? m.modified.value : null
+            });
+          },
+          dispose: function () { calls.disposed.push('editor'); }
+        };
+      },
+      createModel: function (value, language) {
+        calls.createModel.push({ value: value, language: language });
+        return {
+          value: value,
+          language: language,
+          dispose: function () { calls.disposed.push('model'); }
+        };
+      }
+    }
+  };
+})();
+`;
+
+/** Answers the Monaco loader request with the recording stub. */
+export async function installMonacoStub(page) {
+  await page.route(MONACO_LOADER_URL, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/javascript', body: monacoStub }));
+}
+
 /** Default SSE frames for a successful answer. */
 export function defaultFrames(body) {
   const message = body && body.message ? body.message : 'hello';
@@ -109,11 +167,17 @@ export function createState(overrides = {}) {
       fetchDenylist: '',
       ...(overrides.tools || {}),
     },
+    changes: {
+      files: overrides.changes?.files || [],
+      diffs: overrides.changes?.diffs || {},
+    },
     conversations: overrides.conversations || [],
     messages: overrides.messages || {},
     requests: [],
     frames: overrides.frames || defaultFrames,
     streamDelayMs: overrides.streamDelayMs || 0,
+    pendingApprovals: overrides.pendingApprovals || [],
+    pendingRounds: overrides.pendingRounds || [],
     unauthorized: overrides.unauthorized || false,
     nextMessageId: overrides.nextMessageId || 1000,
     nextConversationId: overrides.nextConversationId || 1,
@@ -274,6 +338,29 @@ export async function mockApi(page, state) {
       });
     }
 
+    // ---- file changes
+    if (method === 'GET' && path === '/api/changes') {
+      return json(route, 200, state.changes.files);
+    }
+    if (method === 'GET' && path === '/api/changes/diff') {
+      const file = url.searchParams.get('path');
+      const diff = state.changes.diffs[file];
+      if (!diff) {
+        return json(route, 404, { error: 'Not a tracked file: ' + file });
+      }
+      return json(route, 200, diff);
+    }
+    if (method === 'POST' && /^\/api\/changes\/(accept|reset)$/.test(path)) {
+      const action = path.split('/').pop();
+      const file = url.searchParams.get('path');
+      if (!state.changes.files.some((f) => f.path === file)) {
+        return json(route, 404, { error: 'Not a tracked file: ' + file });
+      }
+      state.changes.files = state.changes.files.filter((f) => f.path !== file);
+      delete state.changes.diffs[file];
+      return json(route, 200, { ok: true, path: file, action });
+    }
+
     // ---- attachments
     if (method === 'POST' && path === '/api/attachments') {
       const id = 'att-' + state.requests.length;
@@ -292,6 +379,12 @@ export async function mockApi(page, state) {
     // ---- shell approval
     if (method === 'GET' && path === '/api/shell/help') {
       return json(route, 200, { text: 'git help text', via: 'man' });
+    }
+    if (method === 'GET' && path === '/api/shell/approvals') {
+      return json(route, 200, state.pendingApprovals || []);
+    }
+    if (method === 'GET' && path === '/api/rounds') {
+      return json(route, 200, state.pendingRounds || []);
     }
     if (method === 'POST' && /^\/api\/shell\/approvals\/[^/]+$/.test(path)) {
       return json(route, 200, { ok: true, decision: body && body.decision });

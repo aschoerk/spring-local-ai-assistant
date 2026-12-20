@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>File changes · Local AI Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    #diff { height: 70vh; min-height: 24rem; border: 1px solid #e5e7eb; border-radius: 0.375rem; }
+  </style>
+</head>
+<!-- Alpine calls the data object's init() itself; an extra x-init="init()" would
+       run it twice, loading Monaco twice and creating the editor before #diff is shown. -->
+<body class="bg-gray-100 min-h-screen" x-data="changesApp()">
+  <div class="max-w-7xl mx-auto p-4 pb-16">
+
+    <div class="flex items-start justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">File changes</h1>
+        <p class="text-sm text-gray-600 mt-1">
+          Files the assistant overwrote. The original was captured before the first write
+          and is kept until you accept the change.
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Chat</a>
+        <a href="/settings.html" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      </div>
+    </div>
+
+    <!-- API token, shared with the other pages via localStorage -->
+    <section class="bg-white rounded-lg shadow p-4 mb-5" x-show="!apiToken">
+      <h2 class="font-semibold text-gray-800 mb-2 text-sm">API token</h2>
+      <div class="flex items-center gap-2 text-sm">
+        <input x-model="apiToken" @change="saveApiToken()" type="password"
+               class="flex-1 border rounded px-2 py-1 font-mono text-xs"
+               placeholder="paste the token from the settings page"/>
+        <span class="text-xs text-amber-600">required — the server refused the request without it</span>
+      </div>
+    </section>
+
+    <div class="grid grid-cols-1 lg:grid-cols-[18rem_1fr] gap-4 items-start">
+
+      <!-- tracked files -->
+      <aside class="bg-white rounded-lg shadow p-3">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="font-semibold text-gray-800 text-sm">Changed files</h2>
+          <button @click="loadList()" title="Reload" class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+        </div>
+        <ul class="space-y-1">
+          <template x-for="f in files" :key="f.path">
+            <li class="flex items-start gap-1">
+              <button @click="open(f.path)" :title="f.path"
+                      class="flex-1 min-w-0 text-left rounded px-2 py-1.5"
+                      :class="selected === f.path ? 'bg-blue-100' : 'hover:bg-gray-100'">
+                <span class="block text-sm truncate font-mono" x-text="f.path"></span>
+                <span class="block text-xs" :class="statusClass(f.status)"
+                      x-text="statusLabel(f.status) + ' · ' + f.capturedAt.replace('T', ' ').slice(0, 19)"></span>
+              </button>
+              <button @click="reset(f.path)" title="Reset to the original"
+                      class="text-gray-400 hover:text-red-600 px-1 leading-6">⟲</button>
+              <button @click="accept(f.path)" title="Accept the change"
+                      class="text-gray-400 hover:text-green-600 px-1 leading-6">✓</button>
+            </li>
+          </template>
+          <li x-show="files.length === 0" class="text-xs text-gray-500 px-2 py-1">
+            No tracked changes yet.
+          </li>
+        </ul>
+      </aside>
+
+      <!-- diff -->
+      <main class="bg-white rounded-lg shadow p-4">
+        <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
+          <div class="min-w-0">
+            <h2 class="font-semibold text-gray-800 text-sm font-mono truncate"
+                x-text="selected || 'Select a file'"></h2>
+            <span class="text-xs text-gray-500" x-show="diff"
+                  x-text="diff ? statusLabel(diff.status) + ' · ' + diff.language : ''"></span>
+          </div>
+          <div class="flex items-center gap-2 text-sm">
+            <button @click="sideBySide = !sideBySide; renderDiff()" x-show="diff"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1 rounded"
+                    x-text="sideBySide ? 'Inline view' : 'Side-by-side view'"></button>
+            <button @click="reset(selected)" x-show="diff"
+                    class="bg-red-600 text-white hover:bg-red-700 px-3 py-1 rounded">⟲ Reset</button>
+            <button @click="accept(selected)" x-show="diff"
+                    class="bg-green-600 text-white hover:bg-green-700 px-3 py-1 rounded">✓ Accept</button>
+          </div>
+        </div>
+
+        <div x-show="error" class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2"
+             x-text="error"></div>
+
+        <div x-show="!diff && !error" class="text-sm text-gray-500">
+          Pick a file on the left to see its diff.
+        </div>
+
+        <div id="diff" x-show="diff" x-ref="diff"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Monaco, pinned to 0.52.2: the last version whose AMD loader is also published as
+       a WebJar (org.webjars.npm:monaco-editor), so the same file can be served from the
+       jar instead of the CDN. -->
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"
+          onerror="window.__monacoLoaderFailed = true"></script>
+  <script>
+    // Monaco's editor and models stay outside Alpine's reactive data. Assigning
+    // them to a component property wraps them in Alpine's Proxy, and every
+    // internal property read inside Monaco (getLineLength, getOffsetAt, ...)
+    // then goes through Alpine's get trap and registers a dependency, which
+    // hangs setModel on a file the size of README.md.
+    const monacoHandles = { editor: null, originalModel: null, modifiedModel: null };
+
+    // Renders are queued so two quick clicks cannot interleave: each one waits for
+    // #diff to be shown and then builds its own diff, in the order it was asked for.
+    let renderChain = Promise.resolve();
+
+    function changesApp() {
+      return {
+        apiToken: '',
+        files: [],
+        selected: '',
+        diff: null,
+        error: '',
+        sideBySide: true,
+        monacoReady: false,
+
+        init() {
+          this.apiToken = localStorage.getItem('apiToken') || '';
+          this.loadList();
+          // The AMD loader is asynchronous; load Monaco while the list is fetched.
+          if (window.__monacoLoaderFailed || !window.require) {
+            this.error = 'Could not load the Monaco editor (the CDN script did not load). '
+              + 'The diff cannot be shown.';
+            return;
+          }
+          window.require.config({
+            paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs' }
+          });
+          window.require(['vs/editor/editor.main'], () => {
+            this.monacoReady = true;
+            if (this.diff) this.scheduleRender(this.diff);
+          }, (err) => {
+            this.error = 'Could not load the Monaco editor: '
+              + (err && err.message ? err.message : 'the module request failed') + '.';
+          });
+        },
+
+        saveApiToken() {
+          const token = (this.apiToken || '').trim();
+          this.apiToken = token;
+          if (token) localStorage.setItem('apiToken', token);
+          else localStorage.removeItem('apiToken');
+          this.loadList();
+        },
+
+        async apiFetch(url, options) {
+          const opts = Object.assign({}, options || {});
+          const headers = new Headers(opts.headers || {});
+          const token = (this.apiToken || '').trim();
+          if (token) headers.set('Authorization', 'Bearer ' + token);
+          opts.headers = headers;
+          return fetch(url, opts);
+        },
+
+        async loadList() {
+          this.error = '';
+          try {
+            const res = await this.apiFetch('/api/changes');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            this.files = await res.json();
+            if (this.selected && !this.files.some(f => f.path === this.selected)) {
+              this.selected = '';
+              this.diff = null;
+            }
+          } catch (e) {
+            this.error = 'Could not load the changes: ' + e.message;
+          }
+        },
+
+        async open(path) {
+          this.selected = path;
+          this.error = '';
+          try {
+            const res = await this.apiFetch('/api/changes/diff?path=' + encodeURIComponent(path));
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const diff = await res.json();
+            this.diff = diff;
+            await this.scheduleRender(diff);
+          } catch (e) {
+            this.diff = null;
+            this.error = 'Could not load the diff: ' + e.message;
+          }
+        },
+
+        /**
+         * Queues a render of the given diff. Both open() and the Monaco loader
+         * callback go through here, so neither builds the editor while #diff is
+         * still display:none, and two quick clicks render in the order clicked.
+         */
+        scheduleRender(diff) {
+          renderChain = renderChain
+            .then(() => this.renderWhenReady(diff))
+            .catch(() => {});
+          return renderChain;
+        },
+
+        async renderWhenReady(diff) {
+          if (!diff || !this.monacoReady || !window.monaco) return;
+          await this.whenDiffVisible();
+          if (!this.monacoReady || !window.monaco) return;
+          this.renderDiff(diff);
+        },
+
+        /**
+         * Resolves once #diff is really on screen. Alpine's x-show reveals the element
+         * on the next animation frame (requestAnimationFrame while the tab is visible),
+         * which can come after $nextTick(); creating the editor before that measures
+         * the container as 0x0.
+         */
+        whenDiffVisible() {
+          const el = this.$refs.diff;
+          const shown = () => !!el && window.getComputedStyle(el).display !== 'none';
+          if (shown()) return Promise.resolve();
+          return new Promise((resolve) => {
+            const deadline = Date.now() + 2000;
+            let done = false;
+            let timer = null;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              if (timer !== null) clearInterval(timer);
+              resolve();
+            };
+            const check = () => {
+              if (shown() || Date.now() > deadline) finish();
+              return done;
+            };
+            // requestAnimationFrame is paused while the tab is hidden, so a timer
+            // polls as well; whichever sees the element first wins.
+            timer = setInterval(check, 50);
+            const frame = () => {
+              if (!check()) requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+          });
+        },
+
+        renderDiff(diff) {
+          const d = diff || this.diff;
+          if (!d || !this.monacoReady || !window.monaco) return;
+          const el = this.$refs.diff;
+          if (!monacoHandles.editor) {
+            monacoHandles.editor = window.monaco.editor.createDiffEditor(el, {
+              readOnly: true,
+              renderSideBySide: this.sideBySide,
+              automaticLayout: true,
+              originalEditable: false,
+              renderOverviewRuler: false,
+              ignoreTrimWhitespace: false
+            });
+          } else {
+            monacoHandles.editor.updateOptions({ renderSideBySide: this.sideBySide });
+          }
+          if (monacoHandles.originalModel) monacoHandles.originalModel.dispose();
+          if (monacoHandles.modifiedModel) monacoHandles.modifiedModel.dispose();
+          const language = d.language || 'plaintext';
+          monacoHandles.originalModel =
+            window.monaco.editor.createModel(d.original, language);
+          monacoHandles.modifiedModel =
+            window.monaco.editor.createModel(d.modified, language);
+          monacoHandles.editor.setModel({
+            original: monacoHandles.originalModel,
+            modified: monacoHandles.modifiedModel,
+          });
+        },
+
+        async accept(path) {
+          if (!path) return;
+          await this.post('accept', path);
+        },
+
+        async reset(path) {
+          if (!path) return;
+          await this.post('reset', path);
+        },
+
+        async post(action, path) {
+          this.error = '';
+          try {
+            const res = await this.apiFetch(
+              '/api/changes/' + action + '?path=' + encodeURIComponent(path),
+              { method: 'POST' });
+            if (!res.ok) {
+              const body = await res.json().catch(() => ({}));
+              throw new Error(body.error || ('HTTP ' + res.status));
+            }
+            await this.loadList();
+            if (action === 'reset' && this.selected === path) {
+              // The file left the list; keep the diff visible but mark it stale.
+              this.selected = '';
+              this.diff = null;
+            } else if (this.selected === path) {
+              this.selected = '';
+              this.diff = null;
+            }
+          } catch (e) {
+            this.error = 'Could not ' + action + ' ' + path + ': ' + e.message;
+          }
+        },
+
+        statusLabel(status) {
+          switch (status) {
+            case 'added': return 'added by the assistant';
+            case 'modified': return 'modified';
+            case 'deleted': return 'deleted';
+            case 'unchanged': return 'unchanged';
+            default: return status;
+          }
+        },
+
+        statusClass(status) {
+          switch (status) {
+            case 'added': return 'text-green-700';
+            case 'modified': return 'text-amber-700';
+            case 'deleted': return 'text-red-700';
+            default: return 'text-gray-400';
+          }
+        }
+      };
+    }
+  </script>
+</body>
+</html>

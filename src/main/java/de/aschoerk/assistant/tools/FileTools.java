@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.tools;
 
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.service.FileChangeService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
@@ -14,9 +15,18 @@ import java.util.stream.Collectors;
 public class FileTools {
 
     private final AppProperties props;
+    /** Keeps the original of every file the assistant overwrites (see the changes page). */
+    private final FileChangeService changes;
+
+    /** Used by Spring; the one-argument constructor below serves tests that do not care. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public FileTools(AppProperties props, FileChangeService changes) {
+        this.props = props;
+        this.changes = changes;
+    }
 
     public FileTools(AppProperties props) {
-        this.props = props;
+        this(props, new FileChangeService(props));
     }
 
     private Path basePath() {
@@ -100,6 +110,7 @@ public class FileTools {
     public String writeFile(String relativePath, String content) {
         try {
             Path p = resolveSafe(relativePath);
+            changes.capture(relativePath, p);
             Files.createDirectories(p.getParent());
             Files.writeString(p, content);
             return "Wrote " + relativePath + " (" + content.length() + " chars)";
@@ -143,6 +154,7 @@ public class FileTools {
             }
             String updated = content.substring(0, first) + replacement
                 + content.substring(first + oldText.length());
+            changes.capture(relativePath, p);
             Files.writeString(p, updated);
             return "Edited " + relativePath + " (replaced " + oldText.length()
                 + " chars with " + replacement.length() + " chars at char " + first + ")";

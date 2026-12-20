@@ -99,6 +99,33 @@ test('Show help fetches and displays the help text', async ({ page }) => {
   expect(helpReq).toBeTruthy();
 });
 
+test('a question whose stream event was missed is shown after a reload', async ({ page }) => {
+  // The run went on in another chat or the page was reloaded: the SSE event is gone,
+  // but the server still holds the question until it is answered or times out.
+  const state = createState({
+    pendingApprovals: [
+      {
+        id: 'ap-late',
+        command: 'mvn verify',
+        prefix: 'mvn verify',
+        prefixes: ['mvn verify', 'mvn'],
+        requestedAt: Date.now(),
+      },
+    ],
+  });
+  await mockApi(page, state);
+  await page.goto('/');
+  await waitForApp(page);
+
+  await expect(page.getByText('Run this command without a timeout?')).toBeVisible();
+  // The command appears three times in the dialog (full line, segment, prefix list).
+  await expect(page.getByText('mvn verify').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Allow once' }).click();
+  const answer = state.requests.find((r) => r.method === 'POST' && r.path === '/api/shell/approvals/ap-late');
+  expect(answer.body.decision).toBe('ALLOW_ONCE');
+});
+
 test('Deny answers with DENY', async ({ page }) => {
   const state = createState({ frames: approvalFrames });
   await mockApi(page, state);

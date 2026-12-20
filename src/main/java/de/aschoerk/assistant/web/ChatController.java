@@ -379,7 +379,8 @@ public class ChatController {
 
         private final SseEmitter emitter;
         private final ScheduledFuture<?> heartbeat;
-        private boolean closed;
+        /** Read by {@link #interactive()} on the model thread, written by the emitter callbacks. */
+        private volatile boolean closed;
 
         SseStream(SseEmitter emitter) {
             this.emitter = emitter;
@@ -398,10 +399,15 @@ public class ChatController {
             send(event, data);
         }
 
-        /** The browser can answer the shell tool's approval question. */
+        /**
+         * The browser can answer the shell tool's approval question — as long as it is
+         * still connected. Once the stream is closed the question would never be shown,
+         * so the tools fall back to their default immediately instead of waiting out
+         * their timeout.
+         */
         @Override
         public boolean interactive() {
-            return true;
+            return !closed;
         }
 
         private synchronized void send(String event, Map<String, Object> data) {

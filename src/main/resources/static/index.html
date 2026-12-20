@@ -108,6 +108,8 @@
            class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📜 LLM log</a>
         <a href="/shell-test.html"
            class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🐚 Shell test</a>
+        <a href="/changes.html"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📝 Changes</a>
         <a href="/settings.html"
            class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
       </div>
@@ -590,6 +592,11 @@
         form: { model: '', messageModel: '' },
         streaming: false,
         abortController: null,
+        // Runs keyed by conversation id ('' for a chat the server has not named yet).
+        // A run outlives the view: switching chats or starting a new one leaves it
+        // streaming, and its answer is shown again when that chat is reopened.
+        runs: {},
+        activeKey: '',
         approval: { open: false, id: null, command: '', segment: '', separator: '', prefix: '',
                     prefixes: [], selectedPrefix: '', remaining: 0, timer: null,
                     help: { open: false, loading: false, text: '', via: '', name: '' } },
@@ -602,6 +609,7 @@
         dragOver: false,
         _scrollTimer: null,
         _lastScrollAt: 0,
+        _questionTimer: null,
 
         renderMarkdown(text) {
           if (!text) return '';
@@ -763,6 +771,11 @@
           }
           await this.loadConversations();
           this.restoreLastChat();
+          // Questions of a run that went on while this page was not open.
+          this.pollPendingQuestions();
+          if (!this._questionTimer) {
+            this._questionTimer = setInterval(() => this.pollPendingQuestions(), 3000);
+          }
         },
 
         /** Switches the active model on the server; the chat page never edits the connection. */
@@ -796,11 +809,85 @@
 
         // ------------------------------------------------- persisted chat history
 
+        /** True while the chat currently shown has an answer streaming. */
+        isStreaming() {
+          const run = this.runs[this.activeKey];
+          return !!(run && run.streaming);
+        },
+
+        /**
+         * Drops the run of a chat that was deleted. A stream that is still open is
+         * aborted, because the server would store its answer under a chat that is gone.
+         */
+        forgetRun(id) {
+          const run = this.runs[id];
+          if (!run) return;
+          if (run.abortController) {
+            run.abortController.abort();
+          }
+          run.streaming = false;
+          delete this.runs[id];
+          if (this.activeKey === id) {
+            this.streaming = false;
+            this.abortController = null;
+          }
+        },
+
+        /** The totals line of the open chat, including a run that is still going. */
+        runTotals(run) {
+          const t = run.totals;
+          return this.describeTotals({
+            promptTokens: t.promptTokens,
+            completionTokens: t.completionTokens,
+            cacheReadTokens: t.cacheReadTokens,
+            costUsd: t.costUsd
+          });
+        },
+
         /** Reopens the chat that was open before the page was reloaded. */
         async restoreLastChat() {
           const last = localStorage.getItem('activeConversationId');
           if (last && this.conversations.some(c => c.id === last)) {
             await this.openConversation(last);
+          }
+        },
+
+        /**
+         * Shows questions that are waiting for an answer but whose stream event was
+         * missed — the page was reloaded, or the run went on in another chat. The
+         * server keeps them until they are answered or time out.
+         */
+        async pollPendingQuestions() {
+          if (this.approval.open || this.roundLimit.open) return;
+          try {
+            const approvals = await this.apiJson('/api/shell/approvals');
+            if (Array.isArray(approvals) && approvals.length) {
+              const p = approvals[0];
+              // The list endpoint has no timeout field; the dialog counts down the
+              // configured approval timeout, and the server drops the question itself.
+              this.showApproval({
+                id: p.id,
+                command: p.command,
+                segment: p.command,
+                prefix: p.prefix,
+                prefixes: p.prefixes,
+                timeoutSeconds: (this.toolSettings && this.toolSettings.shellApprovalTimeoutSeconds) || 0
+              });
+              return;
+            }
+            const rounds = await this.apiJson('/api/rounds');
+            if (Array.isArray(rounds) && rounds.length) {
+              const q = rounds[0];
+              this.showRoundLimit({
+                id: q.id,
+                roundsUsed: q.roundsUsed,
+                limit: q.limit,
+                offeredRounds: q.offeredRounds,
+                timeoutSeconds: (this.settings && this.settings.roundLimitTimeoutSeconds) || 0
+              });
+            }
+          } catch (e) {
+            // A missing endpoint or a 401 is already reported elsewhere; polling is best effort.
           }
         },
 
@@ -814,13 +901,16 @@
         },
 
         newChat() {
-          this.stop();
+          // A running answer keeps streaming: it belongs to its chat, not to the view.
           this.activeConversationId = null;
           this.activeTitle = 'New chat';
           this.chatTotals = '';
+          this.activeKey = '';
           this.messages = [];
           this.input = '';
           this.pendingAttachments = [];
+          this.streaming = this.isStreaming();
+          this.abortController = null;
           localStorage.removeItem('activeConversationId');
         },
 
@@ -835,6 +925,9 @@
             this.activeTitle = data.title;
             this.chatTotals = this.describeTotals(data);
             localStorage.setItem('activeConversationId', data.id);
+            this.activeKey = data.id;
+            this.streaming = this.isStreaming();
+            this.abortController = this.streaming ? this.runs[data.id].abortController : null;
             this.messages = (data.messages || []).map(m => ({
               id: this.nextId++, dbId: m.id, role: m.role, content: m.content,
               thinking: '', tools: (m.toolCalls || []).map((t, i) => ({
@@ -854,6 +947,13 @@
               cacheReadTokens: m.cacheReadTokens, costUsd: m.costUsd,
               attachments: m.attachments || []
             }));
+            // A run that is still going for this chat is shown on top of the stored
+            // messages, so switching back to it resumes the view of the answer.
+            const run = this.runs[data.id];
+            if (run && run.streaming) {
+              this.messages.push(run.userMsg, run.msg);
+              this.chatTotals = this.runTotals(run);
+            }
             this.scrollToBottom();
           } catch (e) {
             this.setStatus('Could not open chat: ' + e.message, false);
@@ -868,6 +968,7 @@
               this.setStatus('Delete failed: HTTP ' + res.status, false);
               return;
             }
+            this.forgetRun(id);
             if (this.activeConversationId === id) {
               this.newChat();
             }
@@ -911,10 +1012,12 @@
          * stored message and everything after it, then appends this text as the current turn.
          */
         async sendMessage(text, attachments, editMessageId) {
-          if ((!text && !attachments.length) || this.streaming || this.uploading) return;
+          if ((!text && !attachments.length) || this.isStreaming() || this.uploading) return;
 
-          this.messages.push({ id: this.nextId++, role: 'user', content: text,
-                               attachments: attachments.slice() });
+          const key = this.activeKey;
+          const userMsg = { id: this.nextId++, role: 'user', content: text,
+                            attachments: attachments.slice() };
+          this.messages.push(userMsg);
           if (!editMessageId) {
             this.input = '';
             this.pendingAttachments = [];
@@ -928,8 +1031,21 @@
           // Read through the reactive array so Alpine sees every later mutation.
           const msg = this.messages[this.messages.length - 1];
 
+          // The run is keyed by chat, so it survives switching to another chat and back.
+          const run = {
+            key: key,
+            conversationId: this.activeConversationId,
+            title: this.activeTitle,
+            userMsg: userMsg,
+            msg: msg,
+            abortController: new AbortController(),
+            streaming: true,
+            totals: { promptTokens: null, completionTokens: null, cacheReadTokens: null, costUsd: null }
+          };
+          this.runs[key] = run;
+
           this.streaming = true;
-          this.abortController = new AbortController();
+          this.abortController = run.abortController;
           this.scrollToBottom();
 
           // Everything sent to and received from the model is logged in IndexedDB so it
@@ -971,7 +1087,7 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
               body: JSON.stringify(body),
-              signal: this.abortController.signal
+              signal: run.abortController.signal
             });
             if (!res.ok) {
               const detail = await res.text().catch(() => '');
@@ -990,12 +1106,12 @@
               buffer += decoder.decode(value, { stream: true });
               let cut;
               while ((cut = buffer.indexOf('\n\n')) >= 0) {
-                this.applyEvent(buffer.slice(0, cut), msg);
+                this.applyEvent(buffer.slice(0, cut), run);
                 buffer = buffer.slice(cut + 2);
               }
             }
             buffer += decoder.decode();
-            if (buffer.trim()) this.applyEvent(buffer, msg);
+            if (buffer.trim()) this.applyEvent(buffer, run);
             if (!msg.done) {
               // The body ended although the server never said it was finished:
               // the connection was cut (proxy, sleep, browser) mid-answer.
@@ -1018,8 +1134,12 @@
             }
           } finally {
             msg.streaming = false;
-            this.streaming = false;
-            this.abortController = null;
+            run.streaming = false;
+            // Only the chat that is on screen owns the Send button and the Stop button.
+            if (this.activeKey === run.key) {
+              this.streaming = false;
+              this.abortController = null;
+            }
             this.scrollToBottom();
             this.saveLogEntry(logEntry, msg, logStart);
             await this.loadConversations();
@@ -1059,15 +1179,21 @@
           window.LlmLog.record(entry).catch(e => console.warn('LLM log write failed:', e));
         },
 
-        /** Aborts the running stream; the answer received so far is kept. */
+        /**
+         * Aborts the stream of the chat that is on screen; the answer received so far is
+         * kept. A run in another chat keeps going — reopen that chat to see it.
+         */
         stop() {
-          if (this.abortController) {
-            this.abortController.abort();
+          const run = this.runs[this.activeKey];
+          const controller = (run && run.abortController) || this.abortController;
+          if (controller) {
+            controller.abort();
           }
         },
 
-        /** Applies one Server-Sent-Event frame of /api/chat/stream. */
-        applyEvent(frame, msg) {
+        /** Applies one Server-Sent-Event frame of /api/chat/stream to its run. */
+        applyEvent(frame, run) {
+          const msg = run.msg;
           let name = 'message';
           const dataLines = [];
           for (const line of frame.split('\n')) {
@@ -1085,7 +1211,7 @@
 
           switch (name) {
             case 'meta':
-              this.adoptConversation(payload);
+              this.adoptConversation(payload, run);
               break;
             case 'request':
               // The exact payload sent to the provider, kept for the browser-side log.
@@ -1150,13 +1276,16 @@
               msg.costUsd = payload.costUsd;
               msg.costSource = payload.costSource;
               msg.model = payload.model;
-              this.adoptConversation(payload);
-              this.chatTotals = this.describeTotals({
+              this.adoptConversation(payload, run);
+              run.totals = {
                 promptTokens: payload.chatPromptTokens,
                 completionTokens: payload.chatCompletionTokens,
                 cacheReadTokens: payload.chatCacheReadTokens,
                 costUsd: payload.chatCostUsd
-              });
+              };
+              if (this.activeKey === run.key) {
+                this.chatTotals = this.runTotals(run);
+              }
               break;
             case 'error':
               msg.done = true;
@@ -1167,12 +1296,35 @@
           this.scrollToBottom();
         },
 
-        adoptConversation(payload) {
-          if (payload.conversationId) {
-            this.activeConversationId = payload.conversationId;
-            localStorage.setItem('activeConversationId', payload.conversationId);
+        /**
+         * Records the conversation the server created for a run. A stream that finishes
+         * after the user switched to another chat must not pull the view back, so the
+         * active conversation only changes when this run is the one on screen.
+         */
+        adoptConversation(payload, run) {
+          const id = payload.conversationId || null;
+          // Decided before re-keying the run: a run that is on screen follows the chat
+          // the server just named, a run in another chat must leave the view alone.
+          const onScreen = !run || this.activeKey === run.key;
+          if (run && id && run.conversationId !== id) {
+            run.conversationId = id;
+            if (this.runs[run.key] === run) {
+              delete this.runs[run.key];
+            }
+            run.key = id;
+            this.runs[id] = run;
           }
-          if (payload.title) this.activeTitle = payload.title;
+          if (run && payload.title) {
+            run.title = payload.title;
+          }
+          if (onScreen) {
+            if (id) {
+              this.activeConversationId = id;
+              this.activeKey = id;
+              localStorage.setItem('activeConversationId', id);
+            }
+            if (payload.title) this.activeTitle = payload.title;
+          }
         },
 
         // ------------------------------------------------------- shell approval
@@ -1445,7 +1597,7 @@
           if (this.editor.role === 'user') {
             // Editing a user message re-sends it as the current turn: the server removes
             // this message and everything after it, then answers the edited text.
-            if (this.streaming) {
+            if (this.isStreaming()) {
               this.editor.error = 'Wait for the current answer to finish.';
               return;
             }
@@ -1590,6 +1742,7 @@
               if (!res.ok && res.status !== 204) {
                 throw new Error('Delete failed for "' + row.originalTitle + '": HTTP ' + res.status);
               }
+              this.forgetRun(row.id);
               if (this.activeConversationId === row.id) {
                 this.newChat();
               }
@@ -1609,6 +1762,9 @@
               }
               if (this.activeConversationId === row.id) {
                 this.activeTitle = title;
+              }
+              if (this.runs[row.id]) {
+                this.runs[row.id].title = title;
               }
             }
             await this.loadConversations();

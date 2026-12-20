@@ -58,6 +58,7 @@ test('the inline script parses and exposes the chatApp component', async ({ page
     'answerApproval', 'showHelp', 'uploadFiles', 'onDrop', 'onPickFiles',
     'removePendingAttachment', 'renderMarkdown', 'apiFetch', 'apiJson',
     'downloadConversation', 'downloadMarkdown', 'selectModel', 'restoreLastChat',
+    'isStreaming', 'runTotals', 'forgetRun', 'pollPendingQuestions',
   ]) {
     expect(methods, `missing method ${name}`).toContain(name);
   }
@@ -192,6 +193,59 @@ test('Stop aborts a pending stream and keeps the bubble', async ({ page }) => {
   await expect(page.locator('#messages .md').last()).toContainText('(stopped)');
   await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled();
+});
+
+test('a running answer keeps going when another chat is opened', async ({ page }) => {
+  // The stream is answered in a chat that already exists, so the sidebar lists it
+  // throughout and switching back does not depend on the stream finishing.
+  const state = createState({
+    streamDelayMs: 3000,
+    conversations: [
+      { id: 'conv-1', title: 'first chat', messageCount: 2, costUsd: null },
+      { id: 'conv-b', title: 'Second chat', messageCount: 2, costUsd: null },
+    ],
+    messages: {
+      'conv-1': [
+        { id: 11, role: 'user', content: 'question a', attachments: [], toolCalls: [] },
+        { id: 12, role: 'assistant', content: 'answer a', attachments: [], toolCalls: [] },
+      ],
+      'conv-b': [
+        { id: 21, role: 'user', content: 'question b', attachments: [], toolCalls: [] },
+        { id: 22, role: 'assistant', content: 'answer b', attachments: [], toolCalls: [] },
+      ],
+    },
+  });
+  await mockApi(page, state);
+  await page.goto('/');
+  await waitForApp(page);
+
+  await page.locator('aside').getByText('first chat').click();
+  await expect(vis(page.locator('#messages').getByText('question a'))).toBeVisible();
+
+  await page.getByPlaceholder(/Ask something/).fill('slow one');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+
+  // Switching chats must not abort the answer of the chat it belongs to: the other
+  // chat is usable while the first one is still streaming.
+  await page.locator('aside').getByText('Second chat').click();
+  await expect(vis(page.locator('#messages').getByText('question b'))).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden();
+
+  // Going back resumes the view of the running answer.
+  await page.locator('aside').getByText('first chat').click();
+  await expect(vis(page.locator('#messages').getByText('slow one'))).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+  // Stop now aborts the stream of the chat that is on screen.
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await expect(page.locator('#messages .md').last()).toContainText('(stopped)');
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled();
+
+  // The answer was requested once; switching chats did not start another one.
+  expect(state.requests.filter((r) => r.path === '/api/chat/stream')).toHaveLength(1);
 });
 
 test('thinking and tool calls are rendered and can be expanded', async ({ page }) => {

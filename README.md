@@ -256,9 +256,9 @@ in which the model asks for tools. The limit is editable on the settings page.
 When the limit is reached and the model still wants to call tools, the chat UI asks
 whether it may continue: the `round-limit` SSE event carries `id`, `roundsUsed`, `limit`,
 `offeredRounds` and `timeoutSeconds`, and the dialog offers **Continue** (for
-`ROUND_LIMIT_EXTRA_ROUNDS` more rounds, default 12) or **Stop and summarize**. The
-question is asked once per answer, so a granted extension cannot lead to another
-question.
+`ROUND_LIMIT_EXTRA_ROUNDS` more rounds, or the current `MAX_TOOL_ROUNDS` when that is
+unset) or **Stop and summarize**. The question is asked once per answer, so a granted
+extension cannot lead to another question.
 
 Without an answer within `ROUND_LIMIT_TIMEOUT_SECONDS` (default 120), or for a blocking
 `POST /api/chat` call that has no UI to ask, the tools are withheld and the model is asked
@@ -267,7 +267,7 @@ once more to summarize what it found — the answer never fails because of the l
 | Variable                     | Default | Meaning                                              |
 |------------------------------|---------|-------------------------------------------------------|
 | `MAX_TOOL_ROUNDS`            | `12`    | Model rounds per answer before the question is asked  |
-| `ROUND_LIMIT_EXTRA_ROUNDS`   | `12`    | Rounds offered when the limit is reached              |
+| `ROUND_LIMIT_EXTRA_ROUNDS`   | *(unset)* | Rounds offered when the limit is reached; unset offers `MAX_TOOL_ROUNDS` |
 | `ROUND_LIMIT_TIMEOUT_SECONDS`| `120`   | How long the question waits for an answer             |
 
 Pending questions are listed by `GET /api/rounds` and answered with

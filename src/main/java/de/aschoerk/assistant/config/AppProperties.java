@@ -61,9 +61,11 @@ public class AppProperties {
 
     /**
      * How many extra rounds are offered when the round limit is reached and the chat UI
-     * asks whether the model may keep calling tools.
+     * asks whether the model may keep calling tools. {@code 0} (the default) offers the
+     * configured {@link #maxToolRounds} instead, so the dialog follows the setting on the
+     * settings page; a positive value overrides it.
      */
-    private int roundLimitExtraRounds = 12;
+    private int roundLimitExtraRounds = 0;
 
     /**
      * How long the round-limit question waits for an answer. Without an answer the tools
@@ -122,6 +124,7 @@ public class AppProperties {
     private final Fetch fetch = new Fetch();
     private final ChatHistory chatHistory = new ChatHistory();
     private final Attachments attachments = new Attachments();
+    private final Changes changes = new Changes();
 
     public String getAllowedBasePath() { return allowedBasePath; }
     public void setAllowedBasePath(String allowedBasePath) { this.allowedBasePath = allowedBasePath; }
@@ -284,6 +287,7 @@ public class AppProperties {
     public Fetch getFetch() { return fetch; }
     public ChatHistory getChatHistory() { return chatHistory; }
     public Attachments getAttachments() { return attachments; }
+    public Changes getChanges() { return changes; }
 
     /**
      * Files the user attaches to a chat message. The bytes are stored on disk, the
@@ -320,6 +324,39 @@ public class AppProperties {
         public Path directory() {
             String value = dir == null || dir.isBlank() ? "attachments" : dir.trim();
             return Paths.get(value).toAbsolutePath().normalize();
+        }
+    }
+
+    /**
+     * Baseline copies of the files the assistant overwrites, so the changes can be shown
+     * as a diff and accepted or reset. The original of a file is captured the first time
+     * {@code writeFile} or {@code editFile} touches it and is kept until the user accepts
+     * the change; resetting restores it.
+     *
+     * <p>The store lives in the configuration directory when one is set, so the model
+     * cannot read or alter the baselines through the file tools. Without a configuration
+     * directory it sits in {@code changesDir} below the working directory.</p>
+     */
+    public static class Changes {
+        /** Directory name below the configuration directory (or the working directory). */
+        private String dir = "changes";
+        /**
+         * Largest file captured as a baseline. Larger files are still written by the
+         * assistant, but no baseline is kept, so they cannot be shown as a diff.
+         */
+        private long maxFileBytes = 2L * 1024 * 1024;
+
+        public String getDir() { return dir; }
+        public void setDir(String dir) { this.dir = dir; }
+        public long getMaxFileBytes() { return maxFileBytes; }
+        public void setMaxFileBytes(long maxFileBytes) { this.maxFileBytes = maxFileBytes; }
+
+        /** Absolute, normalized store directory: below the config dir when one is set. */
+        public Path directory(AppProperties props) {
+            String value = dir == null || dir.isBlank() ? "changes" : dir.trim();
+            Path configured = props.configDirectory();
+            Path base = configured != null ? configured : Paths.get("").toAbsolutePath();
+            return base.resolve(value).toAbsolutePath().normalize();
         }
     }
 

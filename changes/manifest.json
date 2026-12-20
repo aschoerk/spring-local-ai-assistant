@@ -1,0 +1,17 @@
+{
+  "a.txt" : {
+    "id" : "72845ba6-9cd5-43c5-90f5-64c323550cc2",
+    "existed" : true,
+    "capturedAt" : "2026-12-19T17:13:47.247431313Z"
+  },
+  "notes.txt" : {
+    "id" : "0c0f6c90-7ba2-4b80-b944-fbb1fa512c77",
+    "existed" : false,
+    "capturedAt" : "2026-12-19T17:13:47.258821384Z"
+  },
+  "notes/hello.txt" : {
+    "id" : "57ac82ee-04ef-43aa-9991-63899f5962fb",
+    "existed" : false,
+    "capturedAt" : "2026-12-19T17:13:47.278513993Z"
+  }
+}
