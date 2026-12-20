@@ -63,7 +63,8 @@ public class FileTools {
     @Tool(description = "Read the text content of a file under the allowed base path. Relative path only. "
         + "offset is the character offset to start reading at (default 0); limit is the maximum "
         + "number of characters to return (default 100000). When the file is longer, the result "
-        + "ends with a truncation trailer that tells you the next offset to continue from.")
+        + "ends with a truncation trailer that names the line the cut fell on and the next offset "
+        + "to continue from, so the continuation can be aimed at a line in a file with long lines.")
     public String readFile(String relativePath, Integer offset, Integer limit) {
         try {
             Path p = resolveSafe(relativePath);
@@ -73,15 +74,21 @@ public class FileTools {
             if (start < 0) return "Error: offset must not be negative";
             if (max <= 0) return "Error: limit must be positive";
             try (Reader reader = Files.newBufferedReader(p)) {
+                char[] buf = new char[8192];
+                // Read (not skip) up to the offset: counting the newlines passed is what lets
+                // the trailer name a line instead of only a character position.
                 long skipped = 0;
+                long line = 1;
+                int n;
                 while (skipped < start) {
-                    long n = reader.skip(start - skipped);
+                    n = reader.read(buf, 0, (int) Math.min(buf.length, start - skipped));
                     if (n <= 0) break;
+                    for (int i = 0; i < n; i++) {
+                        if (buf[i] == '\n') line++;
+                    }
                     skipped += n;
                 }
                 StringBuilder out = new StringBuilder(Math.min(max, 8192));
-                char[] buf = new char[8192];
-                int n;
                 while (out.length() < max
                         && (n = reader.read(buf, 0, Math.min(buf.length, max - out.length()))) != -1) {
                     out.append(buf, 0, n);
@@ -95,8 +102,12 @@ public class FileTools {
                 }
                 if (truncated) {
                     long end = skipped + out.length();
+                    for (int i = 0; i < out.length(); i++) {
+                        if (out.charAt(i) == '\n') line++;
+                    }
                     out.append("\n[... truncated at char ").append(end)
                         .append(" of ").append(total)
+                        .append(", line ").append(line)
                         .append(", continue with offset=").append(end).append("]");
                 }
                 return out.toString();
@@ -125,7 +136,9 @@ public class FileTools {
         exactly, including whitespace and line endings, and must occur exactly once: the \
         edit is refused when it matches nothing or more than once, so include enough \
         surrounding lines to make it unique. Prefer this over writeFile for changing part of \
-        a file, because only the changed text has to be sent, not the whole file.""")
+        a file, because only the changed text has to be sent, not the whole file. The result \
+        includes the lines around the edit as they now read, so the change can be checked \
+        without reading the file again.""")
     public String editFile(String relativePath, String oldText, String newText) {
         try {
             Path p = resolveSafe(relativePath);
@@ -157,9 +170,43 @@ public class FileTools {
             changes.capture(relativePath, p);
             Files.writeString(p, updated);
             return "Edited " + relativePath + " (replaced " + oldText.length()
-                + " chars with " + replacement.length() + " chars at char " + first + ")";
+                + " chars with " + replacement.length() + " chars at char " + first + ")\n"
+                + changedLines(updated, first, replacement);
         } catch (Exception e) {
             return "Error: " + e.getMessage();
         }
+    }
+
+    /** Lines shown before and after an edit in the result of {@link #editFile}. */
+    private static final int EDIT_CONTEXT_LINES = 2;
+
+    /**
+     * The lines around an edit as they now read, numbered, so the caller can see the
+     * replacement landed where it meant it to. The replaced text may span several lines;
+     * the window covers all of them plus {@link #EDIT_CONTEXT_LINES} on either side.
+     */
+    private static String changedLines(String updated, int editStart, String replacement) {
+        int startLine = 1;
+        for (int i = 0; i < editStart && i < updated.length(); i++) {
+            if (updated.charAt(i) == '\n') startLine++;
+        }
+        int endLine = startLine;
+        for (int i = 0; i < replacement.length(); i++) {
+            if (replacement.charAt(i) == '\n') endLine++;
+        }
+        String[] lines = updated.split("\n", -1);
+        // A trailing newline is the end of the last line, not a line of its own.
+        int lineCount = lines.length;
+        if (lineCount > 1 && lines[lineCount - 1].isEmpty()) {
+            lineCount--;
+        }
+        int from = Math.max(1, startLine - EDIT_CONTEXT_LINES);
+        int to = Math.min(lineCount, endLine + EDIT_CONTEXT_LINES);
+        StringBuilder sb = new StringBuilder(from == to ? "line " + from
+            : "lines " + from + '-' + to).append(" now read:");
+        for (int n = from; n <= to; n++) {
+            sb.append('\n').append(n).append("| ").append(lines[n - 1]);
+        }
+        return sb.toString();
     }
 }

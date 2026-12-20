@@ -94,7 +94,18 @@ class FileToolsTest {
 
         assertThat(result).startsWith("x".repeat(100_000));
         assertThat(result).endsWith(
-            "\n[... truncated at char 100000 of 100001, continue with offset=100000]");
+            "\n[... truncated at char 100000 of 100001, line 1, continue with offset=100000]");
+    }
+
+    @Test
+    void theTrailerNamesTheLineTheCutFellOn(@TempDir Path base) throws Exception {
+        // Three lines of ten characters each; the cut lands inside the second line.
+        Files.writeString(base.resolve("lines.txt"), "0123456789\nabcdefghij\nklmnopqrst\n");
+
+        String result = tools(base).readFile("lines.txt", null, 15);
+
+        assertThat(result).isEqualTo("0123456789\nabcd"
+            + "\n[... truncated at char 15 of 33, line 2, continue with offset=15]");
     }
 
     @Test
@@ -103,7 +114,7 @@ class FileToolsTest {
         FileTools tools = tools(base);
 
         assertThat(tools.readFile("text.txt", 3, 4))
-            .isEqualTo("3456\n[... truncated at char 7 of 10, continue with offset=7]");
+            .isEqualTo("3456\n[... truncated at char 7 of 10, line 1, continue with offset=7]");
         assertThat(tools.readFile("text.txt", 8, 100)).isEqualTo("89");
         assertThat(tools.readFile("text.txt", 20, 10)).isEqualTo("");
     }
@@ -116,7 +127,8 @@ class FileToolsTest {
         FileTools tools = tools(base);
 
         assertThat(tools.editFile("a.txt", "two", "TWO"))
-            .isEqualTo("Edited a.txt (replaced 3 chars with 3 chars at char 4)");
+            .isEqualTo("Edited a.txt (replaced 3 chars with 3 chars at char 4)\n"
+                + "lines 1-3 now read:\n1| one\n2| TWO\n3| three");
         assertThat(tools.readFile("a.txt", null, null)).isEqualTo("one\nTWO\nthree\n");
     }
 
@@ -126,7 +138,8 @@ class FileToolsTest {
         FileTools tools = tools(base);
 
         assertThat(tools.editFile("a.txt", " drop", ""))
-            .isEqualTo("Edited a.txt (replaced 5 chars with 0 chars at char 4)");
+            .isEqualTo("Edited a.txt (replaced 5 chars with 0 chars at char 4)\n"
+                + "line 1 now read:\n1| keep keep");
         assertThat(tools.readFile("a.txt", null, null)).isEqualTo("keep keep\n");
     }
 
@@ -150,6 +163,19 @@ class FileToolsTest {
             .isEqualTo("Error: oldText matches 2 times in a.txt (first at char 0). "
                 + "Nothing was changed; include more surrounding lines so the match is unique.");
         assertThat(tools.readFile("a.txt", null, null)).isEqualTo("x = 1\nx = 1\n");
+    }
+
+    @Test
+    void editShowsTheLinesAroundAMultiLineReplacement(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("a.txt"),
+            "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n");
+        FileTools tools = tools(base);
+
+        // The replaced text spans lines 5 and 6; the replacement ends on line 7, so the
+        // window is lines 3-9.
+        assertThat(tools.editFile("a.txt", "l5\nl6", "L5\nL6\nL6b"))
+            .isEqualTo("Edited a.txt (replaced 5 chars with 9 chars at char 12)\n"
+                + "lines 3-9 now read:\n3| l3\n4| l4\n5| L5\n6| L6\n7| L6b\n8| l7\n9| l8");
     }
 
     @Test
