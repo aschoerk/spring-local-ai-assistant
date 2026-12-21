@@ -183,6 +183,32 @@ plus the shell's `PASSTHROUGH_ENV` and `JAVA_HOME`, is killed after
 `SHELL_MAX_OUTPUT_CHARS`. The result reports `exitCode`, the working directory, the command
 and the console output.
 
+### Building, serving and testing an Angular project
+
+`runAngular` (`action`, optional `testFile`, optional `testGrep`, optional `relativePath`)
+drives an Angular project under the allowed base path. `relativePath` is the directory
+holding `angular.json` (e.g. `ui`). Like `runMaven`, the command is an argument list run
+directly — no shell, no approval question, no allowlist entry — so Angular development
+works with `SHELL_ENABLED=false`. `action` is one of:
+
+| Action    | What runs                                             |
+|-----------|-------------------------------------------------------|
+| `install` | `npm install --no-audit --no-fund`                     |
+| `build`   | `ng build`                                             |
+| `serve`   | `ng serve --no-open` (runs until the timeout kills it) |
+| `test`    | `ng test --watch=false` (plus `--include`/`--grep`)    |
+
+The CLI is started as `node node_modules/@angular/cli/bin/ng.js`, so no npm script name
+and no `.bin` shim is involved; `npm` is only used for `install`. `testFile` is one spec
+file relative to the project directory and `testGrep` narrows the run to matching test
+titles; both are only accepted with the `test` action. Anything else — an npm script, a
+package name, an extra argument — is refused, so the tool cannot be used to get around a
+switched-off shell. The run happens inside the bubblewrap sandbox when `bwrap` is
+available, with `HOME` and the npm cache pointed at `/tmp` rather than the real home
+directory (the configuration directory lives there), and is killed after
+`ANGULAR_TIMEOUT_SECONDS` (default 600). The result reports `exitCode`, the working
+directory, the command and the console output.
+
 ### Running shell commands without a timeout
 
 A shell command is killed after `SHELL_TIMEOUT_SECONDS` (default 60). That is too short
@@ -228,6 +254,7 @@ only be allowlisted as the **whole part**: a broad prefix such as `echo` does no
 | `SHELL_ALLOWLIST`                 | *(empty)* | Comma separated prefixes that may run without the timeout.   |
 | `SHELL_APPROVAL_TIMEOUT_SECONDS`  | `120`   | How long the approval question waits for an answer.            |
 | `MAVEN_TIMEOUT_SECONDS`           | `600`   | Runtime limit for one `runMaven` build.                        |
+| `ANGULAR_TIMEOUT_SECONDS`         | `600`   | Runtime limit for one `runAngular` action.                     |
 
 The allowlists are also available over HTTP: `GET /api/shell/allowlist`,
 `POST /api/shell/allowlist` (`{"prefix":"mvn test","scope":"session|forever"}`),

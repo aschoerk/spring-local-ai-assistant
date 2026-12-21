@@ -167,6 +167,11 @@ export function createState(overrides = {}) {
       fetchDenylist: '',
       ...(overrides.tools || {}),
     },
+    allowlist: {
+      session: overrides.allowlist?.session || [],
+      forever: overrides.allowlist?.forever || [],
+      alwaysAsk: overrides.allowlist?.alwaysAsk || [],
+    },
     changes: {
       files: overrides.changes?.files || [],
       diffs: overrides.changes?.diffs || {},
@@ -237,8 +242,71 @@ export async function mockApi(page, state) {
         latencyMs: 5,
       });
     }
+    if (method === 'PUT' && path === '/api/settings') {
+      const { apiKey, ...rest } = body || {};
+      state.settings = {
+        ...state.settings,
+        ...rest,
+        apiKeyConfigured: state.settings.apiKeyConfigured || !!apiKey,
+      };
+      return json(route, 200, state.settings);
+    }
+    if (method === 'PUT' && path === '/api/settings/tools') {
+      state.tools = { ...state.tools, ...(body || {}) };
+      return json(route, 200, state.tools);
+    }
+    if (method === 'POST' && path === '/api/settings/test-provider') {
+      return json(route, 200, {
+        ok: true,
+        provider: state.settings.provider,
+        baseUrl: (body && body.baseUrl) || state.settings.baseUrl,
+        latencyMs: 7,
+        modelCount: state.settings.models.length,
+        models: state.settings.models,
+      });
+    }
+    if (method === 'POST' && path === '/api/settings/test-model') {
+      return json(route, 200, {
+        ok: true,
+        provider: state.settings.provider,
+        baseUrl: state.settings.baseUrl,
+        model: (body && body.model) || state.settings.model,
+        latencyMs: 9,
+        reply: 'OK',
+      });
+    }
+    if (method === 'POST' && path === '/api/settings/tools/test-search') {
+      return json(route, 200, {
+        ok: true,
+        latencyMs: 11,
+        baseUrl: state.tools.searchBaseUrl,
+        preview: '1. Spring Boot — https://example.org/spring',
+      });
+    }
     if (method === 'GET' && path === '/api/shell/allowlist') {
-      return json(route, 200, { session: [], forever: [], alwaysAsk: [] });
+      return json(route, 200, state.allowlist);
+    }
+    if (method === 'POST' && path === '/api/shell/allowlist') {
+      const prefix = body && body.prefix;
+      const scope = (body && body.scope) || 'session';
+      if (!prefix || /[|&;<>`$()]/.test(prefix)) {
+        return json(route, 400, { error: 'A prefix must be one command part.' });
+      }
+      if (scope === 'always-ask') {
+        state.allowlist.alwaysAsk = [...new Set([...state.allowlist.alwaysAsk, prefix])];
+      } else if (scope === 'forever') {
+        state.allowlist.forever = [...new Set([...state.allowlist.forever, prefix])];
+      } else {
+        state.allowlist.session = [...new Set([...state.allowlist.session, prefix])];
+      }
+      return json(route, 200, state.allowlist);
+    }
+    if (method === 'DELETE' && path === '/api/shell/allowlist') {
+      const prefix = url.searchParams.get('prefix');
+      const scope = url.searchParams.get('scope') || 'session';
+      const key = scope === 'always-ask' ? 'alwaysAsk' : scope === 'forever' ? 'forever' : 'session';
+      state.allowlist[key] = state.allowlist[key].filter((p) => p !== prefix);
+      return json(route, 200, state.allowlist);
     }
     if (method === 'PUT' && path === '/api/settings/model') {
       const model = body && body.model;

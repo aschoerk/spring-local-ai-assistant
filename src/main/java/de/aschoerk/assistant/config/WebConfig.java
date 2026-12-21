@@ -1,0 +1,25 @@
+package de.aschoerk.assistant.config;
+
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+/**
+ * Forwards the Angular UI's client-side routes to its built index page.
+ *
+ * <p>The Angular bundle is built into {@code static/angular} with
+ * {@code <base href="/angular/">}. Asset requests ({@code /angular/main-*.js}) are
+ * served by the static resource handler; only the router paths need a forward, so
+ * the mappings are listed explicitly instead of using a wildcard that would swallow
+ * the assets.</p>
+ */
+@Configuration
+public class WebConfig implements WebMvcConfigurer {
+
+    @Override
+    public void addViewControllers(ViewControllerRegistry registry) {
+        registry.addViewController("/angular").setViewName("forward:/angular/index.html");
+        registry.addViewController("/angular/settings").setViewName("forward:/angular/index.html");
+        registry.addViewController("/angular/llm-log").setViewName("forward:/angular/index.html");
+    }
+}

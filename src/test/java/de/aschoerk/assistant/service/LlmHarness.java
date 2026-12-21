@@ -4,6 +4,7 @@ import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.history.AttachmentService;
 import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.tools.AngularTools;
 import de.aschoerk.assistant.tools.AttachmentConverter;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
@@ -42,6 +43,7 @@ final class LlmHarness {
                GitTools gitTools,
                MavenTools mavenTools,
                PlaywrightTools playwrightTools,
+               AngularTools angularTools,
                ShellTools shellTools,
                AttachmentTools attachmentTools) {
         this.settings = new LlmSettingsService(props);
@@ -50,7 +52,7 @@ final class LlmHarness {
         this.pricing = new ModelPricingService(probe);
         ToolRegistry tools = new ToolRegistry(props, webSearchTools, webFetchTools,
             systemTools, fileTools, searchTools, gitTools, mavenTools, playwrightTools,
-            shellTools, attachmentTools);
+            angularTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
         this.roundLimit = new RoundLimitService(props);
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props,

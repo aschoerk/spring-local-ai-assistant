@@ -45,6 +45,13 @@ public class SystemPromptBuilder {
         "question and no command execution, and runs in a sandbox with a read-only root, so prefer " +
         "it over the shell for the e2e suite.";
 
+    private static final String SYSTEM_PROMPT_ANGULAR =
+        " You can build, serve and test an Angular project under the allowed base path with " +
+        "the runAngular tool (actions: install, build, serve, test; the test action accepts " +
+        "one spec file and a title filter). It needs no approval question and no command " +
+        "execution, so use it instead of the shell for anything in an Angular project " +
+        "(npm install, ng build, ng serve, ng test).";
+
     private static final String SYSTEM_PROMPT_SHELL =
         " You can run shell commands with the shell tool; prefer the dedicated file/system tools for " +
         "simple operations and use the shell only when it is the right tool (git, process inspection, " +
@@ -94,6 +101,9 @@ public class SystemPromptBuilder {
         }
         if (tools.isEnabled("runPlaywright")) {
             prompt.append(SYSTEM_PROMPT_PLAYWRIGHT);
+        }
+        if (tools.isEnabled("runAngular")) {
+            prompt.append(SYSTEM_PROMPT_ANGULAR);
         }
         if (tools.isEnabled("runShellCommand")) {
             prompt.append(SYSTEM_PROMPT_SHELL);

@@ -35,6 +35,12 @@ public class AppProperties {
     private int playwrightTimeoutSeconds = 300;
 
     /**
+     * Maximum runtime of a single {@code runAngular} action. An Angular install or build
+     * is slower than a shell command, and {@code serve} runs until it is killed.
+     */
+    private int angularTimeoutSeconds = 600;
+
+    /**
      * Command prefixes that may run <em>without</em> the timeout, e.g. {@code mvn test}.
      * Entries are single command prefixes (command name plus optional parameters), never
      * complete command lines and never carrying a shell operator. They are edited on the
@@ -144,6 +150,8 @@ public class AppProperties {
     public void setMavenTimeoutSeconds(int mavenTimeoutSeconds) { this.mavenTimeoutSeconds = mavenTimeoutSeconds; }
     public int getPlaywrightTimeoutSeconds() { return playwrightTimeoutSeconds; }
     public void setPlaywrightTimeoutSeconds(int playwrightTimeoutSeconds) { this.playwrightTimeoutSeconds = playwrightTimeoutSeconds; }
+    public int getAngularTimeoutSeconds() { return angularTimeoutSeconds; }
+    public void setAngularTimeoutSeconds(int angularTimeoutSeconds) { this.angularTimeoutSeconds = angularTimeoutSeconds; }
     public List<String> getShellAllowlist() { return shellAllowlist; }
     public void setShellAllowlist(List<String> shellAllowlist) {
         this.shellAllowlist = shellAllowlist == null ? new ArrayList<>() : new ArrayList<>(shellAllowlist);

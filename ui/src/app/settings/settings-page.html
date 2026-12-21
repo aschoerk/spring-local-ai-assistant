@@ -1,0 +1,513 @@
+<div class="max-w-4xl mx-auto p-4 pb-16">
+
+  <!-- Header -->
+  <div class="flex items-start justify-between mb-6">
+    <div>
+      <h1 class="text-3xl font-bold text-gray-800">Settings</h1>
+      <p class="text-sm text-gray-600 mt-1">
+        LLM connection · Web search · Shell and file tools
+      </p>
+    </div>
+    <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">← Back to chat</a>
+  </div>
+
+  <!-- Global status -->
+  @if (status()) {
+    <div class="mb-4 text-sm rounded p-3 whitespace-pre-wrap"
+         [class]="statusOk()
+           ? 'bg-green-50 text-green-800 border border-green-200'
+           : 'bg-red-50 text-red-800 border border-red-200'">{{ status() }}</div>
+  }
+
+  <!-- ============================ LLM connection ============================ -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">LLM connection</h2>
+      <span class="text-xs text-gray-500">{{ llm().providerLabel ? llm().providerLabel + ' / ' + llm().model : '' }}</span>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Provider</span>
+        <select [ngModel]="llmForm().provider" (ngModelChange)="llmForm.update(f => ({ ...f, provider: $event }))"
+                (change)="onProviderChange()" class="border rounded px-2 py-1.5 bg-white">
+          @for (p of providers(); track p.id) {
+            <option [value]="p.id">{{ p.label }}</option>
+          }
+        </select>
+      </label>
+
+      <div class="flex flex-col gap-1 md:col-span-2" #modelPicker>
+        <span class="text-gray-600 flex items-center justify-between">
+          <span>Available models</span>
+          <span class="text-xs text-gray-400">{{ modelInfo() }}</span>
+        </span>
+
+        <div class="flex gap-1">
+          <button type="button" (click)="toggleModelList()"
+                  class="border rounded px-2 py-1.5 flex-1 bg-white text-left text-gray-500">
+            <span>+ Add a model…</span>
+            <span class="float-right text-gray-400">{{ modelOpen() ? '▲' : '▼' }}</span>
+          </button>
+          <button type="button" (click)="loadModels(true)" [disabled]="busy()" title="Reload model list"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">{{ loadingModels() ? '…' : '↻' }}</button>
+        </div>
+
+        @if (modelOpen()) {
+          <div class="border rounded bg-white shadow">
+            <div class="p-2 border-b">
+              <input #modelFilterInput [ngModel]="modelFilter()" (ngModelChange)="modelFilter.set($event)"
+                     (keydown.enter)="$event.preventDefault(); pickFirstMatch()"
+                     (keydown.escape)="modelOpen.set(false)"
+                     class="border rounded px-2 py-1 w-full text-sm"
+                     placeholder="Filter models…"/>
+            </div>
+            <div class="max-h-64 overflow-y-auto">
+              @for (m of filteredModels(); track m) {
+                <button type="button" (click)="addModel(m)"
+                        class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 truncate"
+                        [class]="llmForm().models.includes(m) ? 'bg-blue-100 font-medium' : ''">
+                  <span>{{ m }}</span>
+                  @if (llmForm().models.includes(m)) {
+                    <span class="float-right text-blue-600">✓</span>
+                  }
+                </button>
+              }
+              @if (filteredModels().length === 0) {
+                <div class="px-3 py-2 text-xs text-gray-500">No models match.</div>
+              }
+              @if (modelFilter().trim() && !filteredModels().includes(modelFilter().trim())) {
+                <button type="button" (click)="addModel(modelFilter().trim())"
+                        class="block w-full text-left px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50 border-t">
+                  Add custom id “{{ modelFilter().trim() }}”
+                </button>
+              }
+            </div>
+          </div>
+        }
+        @if (modelError()) {
+          <span class="text-xs text-red-600">{{ modelError() }}</span>
+        }
+
+        <!-- the models offered on the chat page -->
+        <ul class="mt-1 space-y-1">
+          @for (m of llmForm().models; track m) {
+            <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+              <input type="radio" name="active-model" [value]="m"
+                     [checked]="m === llmForm().model"
+                     (change)="llmForm.update(f => ({ ...f, model: m }))"
+                     class="accent-blue-600" [title]="'Use ' + m + ' for new messages'"/>
+              <code class="flex-1 text-xs truncate">{{ m }}</code>
+              @if (m === llmForm().model) {
+                <span class="text-xs text-gray-400">active</span>
+              }
+              <button type="button" (click)="removeModel(m)" title="Remove from the list"
+                      class="text-gray-400 hover:text-red-600">×</button>
+            </li>
+          }
+          @if (llmForm().models.length === 0) {
+            <li class="text-xs text-gray-400">No models selected — add at least one.</li>
+          }
+        </ul>
+        <span class="text-xs text-gray-500">
+          Only these models are offered in the chat page's model list. The radio button marks
+          the model used for new messages.
+        </span>
+      </div>
+
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">Base URL</span>
+        <input [ngModel]="llmForm().baseUrl" (ngModelChange)="llmForm.update(f => ({ ...f, baseUrl: $event }))"
+               class="border rounded px-2 py-1.5"
+               placeholder="https://…/v1 (leave empty for the provider default)"/>
+      </label>
+
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">
+          API key
+          @if (llm().apiKeyConfigured) {
+            <span class="text-xs text-gray-400">— currently {{ llm().apiKeyMasked }}</span>
+          }
+        </span>
+        <input [ngModel]="llmForm().apiKey" (ngModelChange)="llmForm.update(f => ({ ...f, apiKey: $event }))"
+               type="password" autocomplete="off" class="border rounded px-2 py-1.5"
+               [placeholder]="llm().apiKeyConfigured ? 'leave empty to keep the current key' : 'API key'"/>
+        @if (llm().apiKeyConfigured && llmForm().apiKey === '' && llmForm().baseUrl !== llm().baseUrl) {
+          <span class="text-xs text-amber-600">Base URL changed — the API key must be re-entered for the new host.</span>
+        }
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Temperature</span>
+        <input [ngModel]="llmForm().temperature" (ngModelChange)="llmForm.update(f => ({ ...f, temperature: +$event }))"
+               type="number" step="0.1" min="0" max="2"
+               class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <div class="flex items-end gap-2">
+        <button (click)="testProvider()" [disabled]="busy()"
+                class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test provider</button>
+        <button (click)="testModel()" [disabled]="busy()"
+                class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test model</button>
+        <button (click)="saveLlm()" [disabled]="busy()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">Save &amp; apply</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== API token ============================== -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">API token</h2>
+      <span class="text-xs" [class]="apiToken() ? 'text-green-700' : 'text-amber-600'">{{ apiToken() ? 'stored in this browser' : 'not stored' }}</span>
+    </div>
+
+    <p class="text-xs text-gray-500 mb-3">
+      The token is kept in this browser's <code>localStorage</code> and sent as
+      <code>Authorization: Bearer</code> on every <code>/api/…</code> request. The first browser
+      that opened the app received it automatically; to use another browser, copy the value here.
+    </p>
+
+    <div class="grid grid-cols-1 gap-3 text-sm">
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600 flex items-center justify-between">
+          <span>Token</span>
+          @if (apiToken()) {
+            <button type="button" (click)="showToken.set(!showToken())"
+                    class="text-xs text-blue-600">{{ showToken() ? 'Hide' : 'Show' }}</button>
+          }
+        </span>
+        <input [ngModel]="apiToken()" (ngModelChange)="apiToken.set($event)" (change)="saveApiToken()"
+               [type]="showToken() ? 'text' : 'password'"
+               autocomplete="off" class="border rounded px-2 py-1.5 font-mono text-xs"
+               placeholder="token from the first browser"/>
+        @if (!apiToken()) {
+          <span class="text-xs text-amber-600">
+            No token stored. Copy it from the browser that set the app up, or read it from the
+            token file on the server.
+          </span>
+        }
+      </label>
+    </div>
+  </section>
+
+  <!-- ============================== Web search ============================== -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">Web search (SearXNG)</h2>
+      <span class="text-xs" [class]="tools().searchEnabled ? 'text-green-700' : 'text-gray-500'">{{ tools().searchEnabled ? 'enabled' : 'disabled' }}</span>
+    </div>
+
+    <p class="text-xs text-gray-500 mb-3">
+      The instance must expose the JSON API: add <code>json</code> to <code>search.formats</code>
+      in its <code>settings.yml</code> and restart searxng. Leave the base URL empty to disable web search.
+    </p>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">SearXNG base URL</span>
+        <input [ngModel]="searchForm().searchBaseUrl"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchBaseUrl: $event }))"
+               class="border rounded px-2 py-1.5"
+               placeholder="http://localhost:8888 (empty disables web search)"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Language</span>
+        <input [ngModel]="searchForm().searchLanguage"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchLanguage: $event }))"
+               class="border rounded px-2 py-1.5" placeholder="en"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Categories</span>
+        <input [ngModel]="searchForm().searchCategories"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchCategories: $event }))"
+               class="border rounded px-2 py-1.5" placeholder="general"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Results per search</span>
+        <input [ngModel]="searchForm().searchMaxResults"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchMaxResults: +$event }))"
+               type="number" min="1" max="50" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Request timeout (s)</span>
+        <input [ngModel]="searchForm().searchTimeoutSeconds"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchTimeoutSeconds: +$event }))"
+               type="number" min="1" max="120" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">Max characters returned to the model</span>
+        <input [ngModel]="searchForm().searchMaxOutputChars"
+               (ngModelChange)="searchForm.update(f => ({ ...f, searchMaxOutputChars: +$event }))"
+               type="number" min="200" max="50000" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <div class="md:col-span-2 border-t pt-3 mt-1">
+        <div class="flex gap-2">
+          <input [ngModel]="searchQuery()" (ngModelChange)="searchQuery.set($event)"
+                 (keyup.enter)="testSearch()"
+                 class="flex-1 border rounded px-2 py-1.5" placeholder="Test query, e.g. spring boot oshi"/>
+          <button (click)="testSearch()" [disabled]="searching()"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">{{ searching() ? 'Searching…' : 'Test search' }}</button>
+        </div>
+        @if (searchPreview()) {
+          <pre class="mt-2 bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap max-h-64 overflow-y-auto"
+               [class]="searchPreviewOk() ? 'text-gray-800' : 'text-red-700'">{{ searchPreview() }}</pre>
+        }
+      </div>
+
+      <div class="flex items-end gap-2">
+        <button (click)="saveSearch()" [disabled]="busy()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+          Save search settings
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== Fetch tool ============================== -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">Fetch tool (read a web page)</h2>
+      <span class="text-xs" [class]="tools().fetchEnabled ? 'text-green-700' : 'text-gray-500'">{{ tools().fetchEnabled ? 'enabled' : 'disabled' }}</span>
+    </div>
+
+    <p class="text-xs text-gray-500 mb-3">
+      Lets the model download a page and read its text instead of trusting a search snippet.
+      Private, loopback and link-local addresses are always refused. Leave the allow list empty
+      to permit any public host.
+    </p>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <label class="flex items-center gap-2 md:col-span-2">
+        <input [ngModel]="fetchForm().fetchEnabled"
+               (ngModelChange)="fetchForm.update(f => ({ ...f, fetchEnabled: $event }))"
+               type="checkbox" class="h-4 w-4"/>
+        <span class="text-gray-700">Allow the fetch tool</span>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Request timeout (s)</span>
+        <input [ngModel]="fetchForm().fetchTimeoutSeconds"
+               (ngModelChange)="fetchForm.update(f => ({ ...f, fetchTimeoutSeconds: +$event }))"
+               type="number" min="1" max="120" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Max characters returned to the model</span>
+        <input [ngModel]="fetchForm().fetchMaxChars"
+               (ngModelChange)="fetchForm.update(f => ({ ...f, fetchMaxChars: +$event }))"
+               type="number" min="500" max="200000" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">Allow list (comma separated host suffixes, empty = any public host)</span>
+        <input [ngModel]="fetchForm().fetchAllowlist"
+               (ngModelChange)="fetchForm.update(f => ({ ...f, fetchAllowlist: $event }))"
+               class="border rounded px-2 py-1.5" placeholder="wikipedia.org, github.com"/>
+      </label>
+
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">Deny list (comma separated host suffixes)</span>
+        <input [ngModel]="fetchForm().fetchDenylist"
+               (ngModelChange)="fetchForm.update(f => ({ ...f, fetchDenylist: $event }))"
+               class="border rounded px-2 py-1.5" placeholder="example.com"/>
+      </label>
+
+      <div class="flex items-end gap-2 md:col-span-2">
+        <button (click)="saveFetch()" [disabled]="busy()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+          Save fetch settings
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================== Shell and files ============================ -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">Shell and file tools</h2>
+      <span class="text-xs" [class]="tools().shellEnabled ? 'text-green-700' : 'text-gray-500'">{{ tools().shellEnabled ? 'shell enabled' : 'shell disabled' }}</span>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <label class="flex flex-col gap-1 md:col-span-2">
+        <span class="text-gray-600">
+          Allowed base path
+          @if (tools().allowedBasePath && !tools().allowedBasePathExists) {
+            <span class="text-xs text-amber-600">— directory does not exist</span>
+          }
+        </span>
+        <input [ngModel]="toolsForm().allowedBasePath"
+               (ngModelChange)="toolsForm.update(f => ({ ...f, allowedBasePath: $event }))"
+               class="border rounded px-2 py-1.5" placeholder="/home/llmuser/shared"/>
+        <span class="text-xs text-gray-500">
+          Files and shell commands are restricted to this directory.
+        </span>
+      </label>
+
+      <label class="flex items-center gap-2 md:col-span-2 mt-1">
+        <input [ngModel]="toolsForm().shellEnabled"
+               (ngModelChange)="toolsForm.update(f => ({ ...f, shellEnabled: $event }))"
+               type="checkbox" class="h-4 w-4"/>
+        <span class="text-gray-700">Allow the shell tool</span>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Shell timeout (s)</span>
+        <input [ngModel]="toolsForm().shellTimeoutSeconds"
+               (ngModelChange)="toolsForm.update(f => ({ ...f, shellTimeoutSeconds: +$event }))"
+               type="number" min="1" max="3600" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Max characters returned to the model</span>
+        <input [ngModel]="toolsForm().shellMaxOutputChars"
+               (ngModelChange)="toolsForm.update(f => ({ ...f, shellMaxOutputChars: +$event }))"
+               type="number" min="100" max="200000" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Max tool rounds per answer</span>
+        <input [ngModel]="toolsForm().maxToolRounds"
+               (ngModelChange)="toolsForm.update(f => ({ ...f, maxToolRounds: +$event }))"
+               type="number" min="1" max="100" class="border rounded px-2 py-1.5"/>
+      </label>
+
+      <div class="flex items-end gap-2 md:col-span-2">
+        <button (click)="saveTools()" [disabled]="busy()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+          Save tool settings
+        </button>
+      </div>
+    </div>
+
+    <!-- Allowlist: command prefixes that run without the timeout -->
+    <div class="mt-4 pt-3 border-t text-sm">
+      <div class="flex items-center justify-between mb-1">
+        <h3 class="font-medium text-gray-800">Commands without timeout</h3>
+        <span class="text-xs text-gray-500">one command part each, no shell operators</span>
+      </div>
+      <p class="text-xs text-gray-500 mb-2">
+        The shell tool asks before running a command without the timeout. A pipeline or chain
+        is approved part by part, so each entry describes one part (e.g. <code>cat foo</code>
+        or <code>mvn test</code>) without the operator that follows it. Prefixes listed here
+        are allowed right away; the session list is forgotten when the app restarts.
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <div class="text-xs font-medium text-gray-600 mb-1">Forever (saved in tool-settings.json)</div>
+          <ul class="space-y-1">
+            @for (p of tools().shellAllowlist; track p) {
+              <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+                <code class="flex-1 text-xs truncate">{{ p }}</code>
+                <button (click)="removeAllowlist(p, 'forever')" title="Remove"
+                        class="text-gray-400 hover:text-red-600">×</button>
+              </li>
+            }
+            @if (tools().shellAllowlist.length === 0) {
+              <li class="text-xs text-gray-400">none</li>
+            }
+          </ul>
+        </div>
+        <div>
+          <div class="text-xs font-medium text-gray-600 mb-1">This session only</div>
+          <ul class="space-y-1">
+            @for (p of sessionAllowlist(); track p) {
+              <li class="flex items-center gap-2 bg-gray-50 border rounded px-2 py-1">
+                <code class="flex-1 text-xs truncate">{{ p }}</code>
+                <button (click)="removeAllowlist(p, 'session')" title="Remove"
+                        class="text-gray-400 hover:text-red-600">×</button>
+              </li>
+            }
+            @if (sessionAllowlist().length === 0) {
+              <li class="text-xs text-gray-400">none</li>
+            }
+          </ul>
+        </div>
+      </div>
+
+      <div class="mt-3">
+        <div class="text-xs font-medium text-gray-600 mb-1">
+          Always ask (saved in tool-settings.json)
+          <span class="font-normal text-gray-400">— asked even when an allowlist entry would match</span>
+        </div>
+        <ul class="space-y-1">
+          @for (p of alwaysAsk(); track p) {
+            <li class="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+              <code class="flex-1 text-xs truncate">{{ p }}</code>
+              <button (click)="removeAllowlist(p, 'always-ask')" title="Remove"
+                      class="text-gray-400 hover:text-red-600">×</button>
+            </li>
+          }
+          @if (alwaysAsk().length === 0) {
+            <li class="text-xs text-gray-400">none</li>
+          }
+        </ul>
+      </div>
+
+      <div class="flex gap-2 mt-2">
+        <input [ngModel]="newAllowlistPrefix()" (ngModelChange)="newAllowlistPrefix.set($event)"
+               (keyup.enter)="addAllowlist('forever')"
+               class="flex-1 border rounded px-2 py-1.5 text-sm"
+               placeholder="e.g. mvn test (command name plus optional parameters)"/>
+        <button (click)="addAllowlist('forever')" [disabled]="busy()"
+                class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-50">
+          Allow forever
+        </button>
+        <button (click)="addAllowlist('session')" [disabled]="busy()"
+                class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-50">
+          Allow this session
+        </button>
+        <button (click)="addAllowlist('always-ask')" [disabled]="busy()"
+                class="bg-amber-100 hover:bg-amber-200 px-3 py-1.5 rounded text-sm disabled:opacity-50">
+          Always ask
+        </button>
+      </div>
+    </div>
+
+    <div class="mt-3 pt-3 border-t text-xs text-gray-600 space-y-1">
+      @if (!tools().configProtectionDisabled) {
+        <p>
+          <span class="font-medium">Protected settings files:</span>
+          @for (f of tools().protectedFiles; track f) {
+            <code class="bg-gray-100 px-1 rounded mr-1">{{ f }}</code>
+          }
+          — the file and shell tools can neither read nor write them, so the API key in
+          <code>ai-settings.json</code> never reaches the model.
+          @if (tools().configDir) {
+            <span>
+              The whole directory <code class="bg-gray-100 px-1 rounded">{{ tools().configDir }}</code>
+              is hidden as well.
+            </span>
+          }
+        </p>
+      }
+      @if (tools().configProtectionDisabled) {
+        <p class="text-amber-600">
+          The settings file protection is disabled (CONFIG_DIR=off): the tools can read the
+          settings files, including the API key.
+        </p>
+      }
+      @if (!tools().configProtectionDisabled && !tools().shellSandbox) {
+        <p class="text-amber-600">
+          The shell sandbox is disabled (SHELL_SANDBOX=false): shell commands can read the
+          settings files even though the file tool refuses them.
+        </p>
+      }
+    </div>
+  </section>
+
+  <p class="text-xs text-gray-500">
+    Changes are persisted next to the application (ai-settings.json / tool-settings.json).
+    Environment variables configure the defaults for a fresh installation:
+    AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
+    ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED, CONFIG_DIR, SHELL_SANDBOX.
+  </p>
+</div>
