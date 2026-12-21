@@ -21,5 +21,7 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addViewController("/angular").setViewName("forward:/angular/index.html");
         registry.addViewController("/angular/settings").setViewName("forward:/angular/index.html");
         registry.addViewController("/angular/llm-log").setViewName("forward:/angular/index.html");
+        registry.addViewController("/angular/changes").setViewName("forward:/angular/index.html");
+        registry.addViewController("/angular/shell-test").setViewName("forward:/angular/index.html");
     }
 }

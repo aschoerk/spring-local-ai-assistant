@@ -1,7 +1,7 @@
 /**
  * Helpers for the browser-side parts of the LLM log page: the IndexedDB log script
  * (`/llm-log-db.js`, the same file the Alpine chat page loads) and the Markdown
- * renderer (marked + DOMPurify from the CDN, exactly as `llm-log.html` uses them).
+ * renderer (marked + DOMPurify from the CDN, as the chat page uses them).
  *
  * Both are loaded on demand, so the settings page does not pull them in.
  */

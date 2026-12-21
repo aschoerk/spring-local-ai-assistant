@@ -35,7 +35,7 @@ export async function installCdnRoutes(page) {
   }
 }
 
-/** The Monaco AMD loader URL that changes.html requests. */
+/** The Monaco AMD loader URL that the changes page requests. */
 export const MONACO_LOADER_URL =
   'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js';
 
@@ -130,6 +130,25 @@ export function sseBody(frames) {
     .join('');
 }
 
+/** Default SSE frames of POST /api/shell-test/run: plan, then a result. */
+export function defaultShellTestFrames(body) {
+  const command = (body && body.command) || 'ls -la';
+  return [
+    {
+      event: 'plan',
+      data: {
+        command,
+        singleCommand: true,
+        suggestedPrefix: command.split(' ')[0],
+        prefixCandidates: [command.split(' ')[0]],
+        segments: [{ text: command, separator: '' }],
+        allowlisted: false,
+      },
+    },
+    { event: 'result', data: { result: 'mock output\n', durationMs: 42 } },
+  ];
+}
+
 /** Creates the in-memory API state used by the mock. */
 export function createState(overrides = {}) {
   return {
@@ -182,6 +201,25 @@ export function createState(overrides = {}) {
     frames: overrides.frames || defaultFrames,
     streamDelayMs: overrides.streamDelayMs || 0,
     pendingApprovals: overrides.pendingApprovals || [],
+    shellTestInfo: {
+      shellEnabled: true,
+      allowedBasePath: '/tmp/shared',
+      allowedBasePathExists: true,
+      shellTimeoutSeconds: 60,
+      shellMaxOutputChars: 20000,
+      approvalTimeoutSeconds: 120,
+      shellSandbox: true,
+      sandboxAvailable: true,
+      configProtectionDisabled: false,
+      configDir: '',
+      protectedFiles: [],
+      persistentAllowlist: [],
+      sessionAllowlist: [],
+      alwaysAsk: [],
+      ...(overrides.shellTestInfo || {}),
+    },
+    shellTestFrames: overrides.shellTestFrames || defaultShellTestFrames,
+    shellTestDelayMs: overrides.shellTestDelayMs || 0,
     pendingRounds: overrides.pendingRounds || [],
     unauthorized: overrides.unauthorized || false,
     nextMessageId: overrides.nextMessageId || 1000,
@@ -442,6 +480,21 @@ export async function mockApi(page, state) {
     }
     if (method === 'DELETE' && /^\/api\/attachments\/[^/]+$/.test(path)) {
       return route.fulfill({ status: 204, body: '' });
+    }
+
+    // ---- shell test page
+    if (method === 'GET' && path === '/api/shell-test/info') {
+      return json(route, 200, state.shellTestInfo);
+    }
+    if (method === 'POST' && path === '/api/shell-test/run') {
+      if (state.shellTestDelayMs) {
+        await new Promise((r) => setTimeout(r, state.shellTestDelayMs));
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody(state.shellTestFrames(body || {})),
+      });
     }
 
     // ---- shell approval

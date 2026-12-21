@@ -28,7 +28,7 @@ docker-up:
     DEBUG_PORT={{debug_port}} {{compose}} up --build --detach
     @echo
     @echo "chat       http://localhost:4300"
-    @echo "settings   http://localhost:4300/settings.html"
+    @echo "settings   http://localhost:4300/angular/settings"
     @echo "searxng    http://localhost:8888"
     @echo "wiremock   http://localhost:9100/v1/models"
     @echo "debug      localhost:{{debug_port}} (agentlib:jdwp, suspend=n)"

@@ -111,18 +111,14 @@
         <p class="text-sm text-gray-600 mt-1">System tools · Restricted file access · Shell access · Runs as llmuser</p>
       </div>
       <div class="flex items-center gap-2">
-        <a href="/llm-log.html"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📜 LLM log</a>
-        <a href="/shell-test.html"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🐚 Shell test</a>
-        <a href="/changes.html"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📝 Changes</a>
-        <a href="/settings.html"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
-        <a href="/angular/settings"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🧪 Angular settings page</a>
         <a href="/angular/llm-log"
-           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🧪 Angular log page</a>
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📜 LLM log</a>
+        <a href="/angular/shell-test"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🐚 Shell test</a>
+        <a href="/angular/changes"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📝 Changes</a>
+        <a href="/angular/settings"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
       </div>
     </div>
 
@@ -134,7 +130,7 @@
           <span class="ml-2 text-xs font-normal text-gray-500"
                 x-text="settings.providerLabel ? settings.providerLabel : ''"></span>
         </h2>
-        <a href="/settings.html" class="text-sm text-blue-600">Manage models</a>
+        <a href="/angular/settings" class="text-sm text-blue-600">Manage models</a>
       </div>
 
       <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
@@ -148,7 +144,7 @@
           </select>
           <span class="text-xs text-gray-500" x-show="availableModels.length === 0">
             No models available — add some on the
-            <a href="/settings.html" class="text-blue-600">settings page</a>.
+            <a href="/angular/settings" class="text-blue-600">settings page</a>.
           </span>
         </label>
 
@@ -362,7 +358,7 @@
 
     <div class="mt-6 text-xs text-gray-500">
       <p>Most settings can be changed on the
-         <a href="/settings.html" class="text-blue-600">settings page</a>.
+         <a href="/angular/settings" class="text-blue-600">settings page</a>.
          Defaults come from env: AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
          ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED, CONFIG_DIR, SHELL_SANDBOX</p>
       <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
@@ -1060,7 +1056,7 @@
           this.scrollToBottom();
 
           // Everything sent to and received from the model is logged in IndexedDB so it
-          // can be inspected on /llm-log.html. Logging must never break the chat.
+          // can be inspected on /angular/llm-log. Logging must never break the chat.
           const logEntry = {
             ts: Date.now(),
             status: 'running',

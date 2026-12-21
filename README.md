@@ -317,7 +317,7 @@ As `llmuser` you can run it directly (no sudo needed).
 
 ## Settings page
 
-Open http://localhost:4300/settings.html (also reachable via **⚙ Settings** in the chat header).
+Open http://localhost:4300/angular/settings (also reachable via **⚙ Settings** in the chat header).
 It changes and persists the following without restarting the application:
 
 - **LLM connection** – provider, base URL, API key, temperature and the list of **available
@@ -526,8 +526,10 @@ The `Justfile` wraps the common tasks (run `just` to list them):
 
 #### UI tests (Playwright)
 
-`index.html` and `settings.html` are large single-file Alpine.js pages, and edits to
-them can silently break the UI. The Playwright suite under `e2e/` guards the behaviour:
+`index.html` is a large single-file Alpine.js page and edits to it can silently break
+the UI; the settings and LLM-log pages are Angular (`ui/`, built into
+`src/main/resources/static/angular`). The Playwright suite under `e2e/` guards the
+behaviour of both:
 
 ```bash
 just ui-install   # once: npm install in e2e/

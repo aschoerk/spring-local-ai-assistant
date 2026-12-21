@@ -27,7 +27,10 @@ test('page loads without errors and shows the main controls', async ({ page }) =
   await expect(page.getByPlaceholder(/Ask something/)).toBeVisible();
   await expect(page.getByRole('link', { name: /Settings/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /LLM log/ })).toBeVisible();
-  await expect(page.getByRole('link', { name: /Shell test/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Shell test/ })).toHaveAttribute(
+    'href',
+    '/angular/shell-test',
+  );
 
   // The model selector is filled from /api/settings.
   const modelSelect = page.locator('select[x-model="form.model"]');

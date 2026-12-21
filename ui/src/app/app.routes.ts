@@ -12,5 +12,15 @@ export const routes: Routes = [
     loadComponent: () => import('./llm-log/llm-log-page').then((m) => m.LlmLogPage),
     title: 'LLM communication log · Local AI Assistant',
   },
+  {
+    path: 'changes',
+    loadComponent: () => import('./changes/changes-page').then((m) => m.ChangesPage),
+    title: 'File changes · Local AI Assistant',
+  },
+  {
+    path: 'shell-test',
+    loadComponent: () => import('./shell-test/shell-test-page').then((m) => m.ShellTestPage),
+    title: 'Shell tool test · Local AI Assistant',
+  },
   { path: '**', redirectTo: 'settings' },
 ];

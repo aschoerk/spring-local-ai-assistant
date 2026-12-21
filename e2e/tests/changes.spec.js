@@ -1,3 +1,8 @@
+// Tests for the Angular changes page (ui/src/app/changes), served under /angular/
+// by static-server.mjs, the same path Spring Boot serves it on.
+//
+// The Monaco AMD loader is replaced by a recording stub (helpers.js), so the page's
+// own logic is tested without shipping the 10 MB bundle in node_modules.
 import { test, expect } from '@playwright/test';
 import {
   MONACO_LOADER_URL,
@@ -6,8 +11,9 @@ import {
   installMonacoStub,
   mockApi,
   trackErrors,
-  waitForApp,
 } from './helpers.js';
+
+const UI = '/angular/changes';
 
 const changedFiles = [
   {
@@ -69,8 +75,7 @@ test('the page asks the pinned CDN for the Monaco AMD loader', async ({ page }) 
   });
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
   await page.waitForFunction(
     () => window.__monaco && window.__monaco.config.length > 0);
 
@@ -86,8 +91,7 @@ test('the changed files are listed with their status and capture time', async ({
   const errors = trackErrors(page);
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
 
   await expect(page.getByText('src/main/Foo.java')).toBeVisible();
   await expect(page.getByText('modified · 2026-01-02 03:04:05')).toBeVisible();
@@ -100,8 +104,8 @@ test('the token from localStorage is sent as a bearer header', async ({ page }) 
   const state = withChanges();
   await mockApi(page, state);
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
 
   const list = state.requests.find((r) => r.path === '/api/changes');
   expect(list.headers.authorization).toBe('Bearer test-token');
@@ -112,8 +116,8 @@ test('opening a file creates the diff editor after the container is visible', as
   const state = withChanges();
   await mockApi(page, state);
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
 
   await page.getByText('src/main/Foo.java').click();
 
@@ -146,42 +150,10 @@ test('opening a file creates the diff editor after the container is visible', as
   expect(errors).toEqual([]);
 });
 
-test('the Monaco editor and models are kept out of Alpine reactive data', async ({ page }) => {
-  await mockApi(page, withChanges());
-
-  await page.goto('/changes.html');
-  await waitForApp(page);
-  await page.getByText('src/main/Foo.java').click();
-  await expect(page.locator('h2', { hasText: 'src/main/Foo.java' })).toBeVisible();
-
-  // Regression: assigning the editor or a model to a component property makes
-  // Alpine wrap it in a Proxy, and Monaco's internal reads then go through
-  // Alpine's get trap and hang setModel on a large file (README.md).
-  const component = await page.evaluate(() => {
-    const root = document.querySelector('[x-data]');
-    const data = root._x_dataStack[0];
-    return {
-      hasEditor: 'editor' in data,
-      hasOriginalModel: 'originalModel' in data,
-      hasModifiedModel: 'modifiedModel' in data,
-      // The stub's editor is a plain object; Alpine's proxy would expose
-      // __v_raw and __v_isReactive on it.
-      editorIsProxied: !!(data.editor && data.editor.__v_isReactive),
-    };
-  });
-  expect(component).toEqual({
-    hasEditor: false,
-    hasOriginalModel: false,
-    hasModifiedModel: false,
-    editorIsProxied: false,
-  });
-});
-
 test('the header shows the file, its status and the language', async ({ page }) => {
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
   await page.getByText('src/main/Foo.java').click();
 
   await expect(page.locator('h2', { hasText: 'src/main/Foo.java' })).toBeVisible();
@@ -191,8 +163,8 @@ test('the header shows the file, its status and the language', async ({ page }) 
 test('switching files reuses the editor and replaces both models', async ({ page }) => {
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('notes.md')).toBeVisible();
 
   await page.getByText('src/main/Foo.java').click();
   await page.getByText('notes.md').click();
@@ -213,8 +185,8 @@ test('switching files reuses the editor and replaces both models', async ({ page
 test('the view toggle updates renderSideBySide on the existing editor', async ({ page }) => {
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
   await page.getByText('src/main/Foo.java').click();
 
   await page.getByRole('button', { name: 'Inline view' }).click();
@@ -238,8 +210,8 @@ test('accepting a file posts to /api/changes/accept and clears the diff', async 
     }
   });
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
   await page.getByText('src/main/Foo.java').click();
   await page.getByRole('button', { name: '✓ Accept' }).click();
 
@@ -261,8 +233,8 @@ test('resetting a file posts to /api/changes/reset', async ({ page }) => {
     }
   });
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('notes.md')).toBeVisible();
   await page.getByText('notes.md').click();
   await page.getByRole('button', { name: '⟲ Reset' }).click();
 
@@ -281,8 +253,8 @@ test('a failed accept shows the server error and keeps the file', async ({ page 
       body: JSON.stringify({ error: 'Not a tracked file: src/main/Foo.java' }),
     }));
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
   await page.getByText('src/main/Foo.java').click();
   await page.getByRole('button', { name: '✓ Accept' }).click();
 
@@ -296,8 +268,7 @@ test('a failed list request is reported', async ({ page }) => {
   await page.route('**/api/changes', (route) =>
     route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
 
   await expect(page.getByText('Could not load the changes: HTTP 500')).toBeVisible();
 });
@@ -307,8 +278,8 @@ test('a failed diff request is reported and leaves no editor behind', async ({ p
   await page.route('**/api/changes/diff**', (route) =>
     route.fulfill({ status: 404, contentType: 'application/json', body: '{}' }));
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
   await page.getByText('src/main/Foo.java').click();
 
   await expect(page.getByText('Could not load the diff: HTTP 404')).toBeVisible();
@@ -322,8 +293,7 @@ test('without the Monaco loader the page says so instead of showing a blank box'
   await page.route(MONACO_LOADER_URL, (route) => route.abort());
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
 
   await expect(page.getByText(/Could not load the Monaco editor/)).toBeVisible();
 });
@@ -332,9 +302,8 @@ test('without an API token the page asks for one', async ({ page }) => {
   await page.addInitScript(() => localStorage.removeItem('apiToken'));
   await mockApi(page, withChanges());
 
-  await page.goto('/changes.html');
-  await waitForApp(page);
+  await page.goto(UI);
 
-  // The section is shown whenever no token is stored (x-show="!apiToken").
+  // The section is shown whenever no token is stored.
   await expect(page.locator('section', { hasText: 'API token' })).toBeVisible();
 });
