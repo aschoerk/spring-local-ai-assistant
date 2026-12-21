@@ -56,11 +56,15 @@
   </style>
 </head>
 <body class="bg-gray-100 min-h-screen" x-data="chatApp()" x-init="loadSettings()">
-  <div class="max-w-6xl mx-auto p-4 flex flex-col md:flex-row gap-4 items-stretch md:items-start">
+  <div class="max-w-6xl mx-auto p-4 flex flex-col md:flex-row gap-4 items-stretch">
 
-    <!-- saved conversations -->
-    <aside class="bg-white rounded-lg shadow p-3 md:w-64 md:shrink-0">
-      <div class="flex items-center justify-between mb-2">
+    <!-- saved conversations: the panel takes the height of the chat column
+         (the row stretches, the card is absolutely placed inside the stretched
+         aside so it cannot make the row taller itself), and the list scrolls
+         inside that height instead of at a fixed max height. -->
+    <aside class="md:w-64 md:shrink-0 md:relative">
+    <div class="bg-white rounded-lg shadow p-3 flex flex-col md:absolute md:inset-0">
+      <div class="flex items-center justify-between mb-2 shrink-0">
         <h2 class="font-semibold text-gray-800 text-sm">Chats</h2>
         <div class="flex items-center gap-2">
           <button @click="openManage()" title="Manage all chats (rename, delete, download)"
@@ -70,10 +74,12 @@
         </div>
       </div>
       <button @click="newChat()"
-              class="w-full bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-1.5 text-sm mb-2">
+              class="w-full shrink-0 bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-1.5 text-sm mb-2">
         + New chat
       </button>
-      <ul class="space-y-1 max-h-[32rem] overflow-y-auto">
+      <!-- md+: the list fills the stretched panel and scrolls there; below md the
+           panel has no height to fill, so the old cap stays. -->
+      <ul class="space-y-1 flex-1 min-h-0 overflow-y-auto max-h-[32rem] md:max-h-none">
         <template x-for="c in conversations" :key="c.id">
           <li class="flex items-start gap-1">
             <button @click="openConversation(c.id)" :title="c.title"
@@ -90,11 +96,12 @@
           No saved chats yet.
         </li>
       </ul>
-      <div class="mt-2 pt-2 border-t text-xs text-gray-500 flex items-center justify-between"
+      <div class="mt-2 pt-2 border-t text-xs text-gray-500 flex items-center justify-between shrink-0"
            x-show="totalCostLabel()">
         <span>All chats</span>
         <span x-text="totalCostLabel()"></span>
       </div>
+    </div>
     </aside>
 
     <div class="flex-1 min-w-0">
