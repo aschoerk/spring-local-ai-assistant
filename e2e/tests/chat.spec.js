@@ -33,38 +33,12 @@ test('page loads without errors and shows the main controls', async ({ page }) =
   );
 
   // The model selector is filled from /api/settings.
-  const modelSelect = page.locator('select[x-model="form.model"]');
+  const modelSelect = page.locator('select').first();
   await expect(modelSelect).toHaveValue('mock-model');
   await expect(modelSelect.locator('option')).toHaveText(['mock-model', 'mock-model-mini']);
 
   // No saved chats yet.
   await expect(page.getByText('No saved chats yet.')).toBeVisible();
-  expect(errors).toEqual([]);
-});
-
-test('the inline script parses and exposes the chatApp component', async ({ page }) => {
-  const errors = trackErrors(page);
-  const state = createState();
-  await mockApi(page, state);
-  await page.goto('/');
-  await waitForApp(page);
-
-  // A mangled edit usually breaks the script or drops a method; both are caught here.
-  const methods = await page.evaluate(() => {
-    const app = window.chatApp();
-    return Object.keys(app).filter((k) => typeof app[k] === 'function').sort();
-  });
-  for (const name of [
-    'send', 'sendMessage', 'stop', 'applyEvent', 'loadSettings', 'loadConversations',
-    'openConversation', 'newChat', 'deleteConversation', 'openEditor', 'saveEditor',
-    'closeEditor', 'openManage', 'applyManage', 'closeManage', 'showApproval',
-    'answerApproval', 'showHelp', 'uploadFiles', 'onDrop', 'onPickFiles',
-    'removePendingAttachment', 'renderMarkdown', 'apiFetch', 'apiJson',
-    'downloadConversation', 'downloadMarkdown', 'selectModel', 'restoreLastChat',
-    'isStreaming', 'runTotals', 'forgetRun', 'pollPendingQuestions',
-  ]) {
-    expect(methods, `missing method ${name}`).toContain(name);
-  }
   expect(errors).toEqual([]);
 });
 
@@ -124,7 +98,7 @@ test('switching the model calls PUT /api/settings/model and shows a status', asy
   await page.goto('/');
   await waitForApp(page);
 
-  await page.locator('select[x-model="form.model"]').selectOption('mock-model-mini');
+  await page.locator('select').first().selectOption('mock-model-mini');
 
   await expect(page.getByText('Using mock-model-mini')).toBeVisible();
   const put = state.requests.find((r) => r.method === 'PUT' && r.path === '/api/settings/model');
@@ -143,7 +117,7 @@ test('the API token is stored in localStorage and sent as a Bearer header', asyn
   expect(settingsReq.headers.authorization).toBe('Bearer secret-token');
 
   // The token field is masked and can be revealed.
-  const tokenInput = page.locator('input[x-model="apiToken"]');
+  const tokenInput = page.getByPlaceholder("token from the first browser's settings");
   await expect(tokenInput).toHaveValue('secret-token');
   await expect(tokenInput).toHaveAttribute('type', 'password');
   await page.locator('button', { hasText: /^Show$/ }).click();

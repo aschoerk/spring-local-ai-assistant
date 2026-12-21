@@ -12,6 +12,9 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * served by the static resource handler; only the router paths need a forward, so
  * the mappings are listed explicitly instead of using a wildcard that would swallow
  * the assets.</p>
+ *
+ * <p>{@code /} is not listed here: {@code IndexController} serves the same index page
+ * there, because it has to inject the API token into it.</p>
  */
 @Configuration
 public class WebConfig implements WebMvcConfigurer {

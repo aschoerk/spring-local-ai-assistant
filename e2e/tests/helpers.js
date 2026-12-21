@@ -12,23 +12,16 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const nodeModules = resolve(here, '..', 'node_modules');
 
 const vendor = {
-  'https://cdn.tailwindcss.com': null, // styling only; not needed for behaviour
   'https://cdn.jsdelivr.net/npm/marked@12/marked.min.js':
     resolve(nodeModules, 'marked/lib/marked.umd.js'),
   'https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js':
     resolve(nodeModules, 'dompurify/dist/purify.min.js'),
-  'https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js':
-    resolve(nodeModules, 'alpinejs/dist/cdn.min.js'),
 };
 
-/** Replaces the CDN scripts with local copies (or an empty script for Tailwind). */
+/** Replaces the CDN scripts (marked, DOMPurify) with local copies. */
 export async function installCdnRoutes(page) {
   for (const [url, file] of Object.entries(vendor)) {
     await page.route(url, async (route) => {
-      if (!file) {
-        await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
-        return;
-      }
       const body = await readFile(file);
       await route.fulfill({ status: 200, contentType: 'text/javascript', body });
     });
@@ -507,6 +500,9 @@ export async function mockApi(page, state) {
     if (method === 'GET' && path === '/api/rounds') {
       return json(route, 200, state.pendingRounds || []);
     }
+    if (method === 'POST' && /^\/api\/rounds\/[^/]+$/.test(path)) {
+      return json(route, 200, { ok: true, decision: (body && body.decision) || 'STOP' });
+    }
     if (method === 'POST' && /^\/api\/shell\/approvals\/[^/]+$/.test(path)) {
       return json(route, 200, { ok: true, decision: body && body.decision });
     }
@@ -515,17 +511,14 @@ export async function mockApi(page, state) {
   });
 }
 
-/** Waits until Alpine has initialised the page (the root component has its data stack). */
+/** Waits until the Angular chat page has rendered its first view. */
 export async function waitForApp(page) {
-  await page.waitForFunction(() => {
-    const root = document.querySelector('[x-data]');
-    return !!(root && root._x_dataStack && root._x_dataStack.length);
-  });
+  await page.waitForSelector('app-chat-page #messages');
 }
 
 /**
- * Narrows a locator to visible elements. Each message renders both a user and an
- * assistant section (one hidden via x-show), so text can match twice in the DOM.
+ * Narrows a locator to visible elements. Kept for the specs that narrow a locator to
+ * what the user can see; the Angular page renders only the visible branch of a message.
  */
 export function vis(locator) {
   return locator.filter({ visible: true });

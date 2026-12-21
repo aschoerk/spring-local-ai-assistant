@@ -173,8 +173,13 @@ compile:
 ui-install:
     cd e2e && npm install --no-audit --no-fund
 
+# Build the Angular UI into src/main/resources/static/angular.
+ui-build:
+    cd ui && npm install --no-audit --no-fund && npm run build
+
 # Run the Playwright UI tests against the static pages (no Java app needed).
-ui-test:
+# The tests serve the built Angular bundle, so it is rebuilt first.
+ui-test: ui-build
     cd e2e && npx playwright test
 
 # Run the UI tests headed and open the HTML report afterwards.

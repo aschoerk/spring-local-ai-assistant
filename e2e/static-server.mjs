@@ -6,7 +6,7 @@
 //
 // The Angular UI (ui/) is built into src/main/resources/static/angular and served
 // under /angular/, exactly where Spring Boot serves it. Build it first with
-// `npm run build` in ui/.
+// `npm run build` in ui/. "/" serves the same index file, as IndexController does.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -14,8 +14,8 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const alpineRoot = resolve(here, '..', 'src', 'main', 'resources', 'static');
-const angularRoot = resolve(here, '..', 'src', 'main', 'resources', 'static', 'angular');
+const staticRoot = resolve(here, '..', 'src', 'main', 'resources', 'static');
+const angularRoot = resolve(staticRoot, 'angular');
 const port = Number(process.env.E2E_PORT || 4173);
 
 const types = {
@@ -38,33 +38,36 @@ async function send(res, file) {
   res.end(body);
 }
 
+async function sendAngularIndex(res) {
+  const html = await readFile(join(angularRoot, 'index.html'), 'utf8');
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(html);
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
-    let pathname = decodeURIComponent(url.pathname);
+    const pathname = decodeURIComponent(url.pathname);
 
-    // /angular/... is inside the static directory already; the Alpine pages are
-    // everything else. Only a bare "/" needs the index file name.
-    let root = alpineRoot;
+    // "/" is the chat page, the Angular bundle's index file, as IndexController serves it.
     if (pathname === '/') {
-      pathname = '/index.html';
+      await sendAngularIndex(res);
+      return;
     }
 
     // Keep requests inside the static directory.
-    const file = normalize(join(root, pathname));
-    if (!file.startsWith(root)) {
+    const file = normalize(join(staticRoot, pathname));
+    if (!file.startsWith(staticRoot)) {
       res.writeHead(403).end('forbidden');
       return;
     }
     if (pathname.startsWith('/angular/') && !extname(pathname)) {
       // Angular's client-side router: unknown paths without an extension get index.html.
       // The bundle is built with base href="/angular/", so no rewriting is needed.
-      const html = await readFile(join(angularRoot, 'index.html'), 'utf8');
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(html);
+      await sendAngularIndex(res);
       return;
     }
     if (!existsSync(file)) {

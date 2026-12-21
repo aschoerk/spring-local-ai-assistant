@@ -1,7 +1,12 @@
 import { Routes } from '@angular/router';
 
 export const routes: Routes = [
-  { path: '', pathMatch: 'full', redirectTo: 'settings' },
+  {
+    path: '',
+    pathMatch: 'full',
+    loadComponent: () => import('./chat/chat-page').then((m) => m.ChatPage),
+    title: 'Local AI Assistant',
+  },
   {
     path: 'settings',
     loadComponent: () => import('./settings/settings-page').then((m) => m.SettingsPage),
@@ -22,5 +27,5 @@ export const routes: Routes = [
     loadComponent: () => import('./shell-test/shell-test-page').then((m) => m.ShellTestPage),
     title: 'Shell tool test · Local AI Assistant',
   },
-  { path: '**', redirectTo: 'settings' },
+  { path: '**', redirectTo: '' },
 ];

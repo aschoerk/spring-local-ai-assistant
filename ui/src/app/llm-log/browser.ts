@@ -33,8 +33,8 @@ export function loadScript(src: string): Promise<void> {
   return promise;
 }
 
-const MARKED_URL = 'https://cdn.jsdelivr.net/npm/marked@12/marked.min.js';
-const PURIFY_URL = 'https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js';
+export const MARKED_URL = 'https://cdn.jsdelivr.net/npm/marked@12/marked.min.js';
+export const PURIFY_URL = 'https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js';
 
 /**
  * Renders Markdown to sanitised HTML. Without the CDN libraries the text is escaped and
@@ -63,9 +63,38 @@ function escapeHtml(text: string): string {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/**
+ * Renders Markdown synchronously, for templates that re-render on every streamed delta.
+ *
+ * The CDN libraries are loaded once up front with {@link prepareMarkdown}; until they
+ * have arrived the text is escaped and line breaks become <br>, so the result is always
+ * safe to bind with innerHTML. Callers that render the same text repeatedly should cache
+ * the result themselves.
+ */
+export function renderMarkdownSync(text: string): string {
+  if (!text) {
+    return '';
+  }
+  const marked = (window as unknown as { marked?: { parse(src: string, opts: object): string } })
+    .marked;
+  const purify = (window as unknown as { DOMPurify?: { sanitize(html: string, opts: object): string } })
+    .DOMPurify;
+  if (marked) {
+    const html = marked.parse(text, { gfm: true, breaks: true });
+    return purify ? purify.sanitize(html, { USE_PROFILES: { html: true } }) : escapeHtml(text).replace(/\n/g, '<br>');
+  }
+  return escapeHtml(text).replace(/\n/g, '<br>');
+}
+
+/** Loads marked and DOMPurify so {@link renderMarkdownSync} can render. Never rejects. */
+export async function prepareMarkdown(): Promise<void> {
+  await Promise.allSettled([loadScript(MARKED_URL), loadScript(PURIFY_URL)]);
+}
+
 /** The IndexedDB API that `static/llm-log-db.js` puts on `window.LlmLog`. */
 export interface LlmLogApi {
   MAX_BYTES: number;
+  record(entry: LlmLogEntry): Promise<number>;
   list(options?: { limit?: number; beforeTs?: number }): Promise<LlmLogEntry[]>;
   remove(id: number): Promise<void>;
   clear(): Promise<void>;
@@ -84,6 +113,9 @@ export interface LlmLogEntry {
   status?: string;
   durationMs?: number | null;
   model?: string;
+  provider?: string;
+  baseUrl?: string;
+  temperature?: number;
   conversationId?: string;
   request?: LogRequest;
   response?: LogResponse;

@@ -526,10 +526,15 @@ The `Justfile` wraps the common tasks (run `just` to list them):
 
 #### UI tests (Playwright)
 
-`index.html` is a large single-file Alpine.js page and edits to it can silently break
-the UI; the settings and LLM-log pages are Angular (`ui/`, built into
-`src/main/resources/static/angular`). The Playwright suite under `e2e/` guards the
-behaviour of both:
+The whole UI is Angular (`ui/`, built into `src/main/resources/static/angular`): the
+chat page at `/`, the settings, LLM-log, changes and shell-test pages under
+`/angular/`. Build the bundle before running the app or the UI tests:
+
+```bash
+cd ui && npm install && npm run build
+```
+
+The Playwright suite under `e2e/` guards the behaviour of the pages:
 
 ```bash
 just ui-install   # once: npm install in e2e/
