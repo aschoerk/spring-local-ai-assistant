@@ -4,7 +4,9 @@
        stretches, the card is absolutely placed inside the stretched aside so it cannot
        make the row taller itself), and the list scrolls inside that height instead of at
        a fixed max height. -->
-  <aside class="md:w-64 md:shrink-0 md:relative">
+  <aside #sidebar
+         class="sidebar-width md:shrink-0 md:relative"
+         [style.--sidebar-width]="(sidebarWidth() ?? 256) + 'px'">
     <div class="bg-white rounded-lg shadow p-3 flex flex-col md:absolute md:inset-0">
       <div class="flex items-center justify-between mb-2 shrink-0">
         <h2 class="font-semibold text-gray-800 text-sm">Chats</h2>
@@ -46,6 +48,12 @@
       }
     </div>
   </aside>
+
+  <!-- Drag the right edge of the chat list. Only from md up, where the page is a row;
+       below md the list is full width and there is nothing to drag. -->
+  <div class="sidebar-handle hidden md:block w-2 shrink-0 -mx-4 rounded"
+       title="Drag to resize the chat list"
+       (pointerdown)="startSidebarDrag($event, sidebar)"></div>
 
   <div class="flex-1 min-w-0">
     <div class="flex items-start justify-between mb-6">

@@ -6,6 +6,17 @@
    detected by the scanner, so they are listed here. */
 @source inline("{text-green-700,text-gray-500,text-amber-600,text-amber-700,text-red-700,text-gray-800,text-gray-600,text-blue-600,bg-green-50,text-green-800,border-green-200,bg-red-50,text-red-800,border-red-200,bg-blue-100,font-medium,ring-1,ring-2,ring-amber-300,ring-amber-400,ring-blue-400,bg-blue-50/80}");
 
+/* The chat list: 16rem unless the user dragged its handlebar out. The width only
+   applies from md up, where the page is a row; below md the list is full width. */
+@media (min-width: 48rem) {
+  .sidebar-width { width: var(--sidebar-width, 16rem); }
+}
+
+/* The handlebar between the chat list and the chat column: a thin strip that is
+   easy to grab without taking visible space. */
+.sidebar-handle { cursor: col-resize; touch-action: none; }
+.sidebar-handle:hover, .sidebar-handle:active { background-color: rgba(59, 130, 246, 0.35); }
+
 /* Compact GitHub-flavoured Markdown styling for chat bubbles and the editor preview. */
 .md { line-height: 1.5; }
 .md > :first-child { margin-top: 0; }

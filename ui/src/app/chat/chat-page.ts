@@ -26,7 +26,7 @@ import {
   prepareMarkdown,
   renderMarkdownSync,
 } from '../llm-log/browser';
-import { PanelKey, loadPanelSizes, savePanelSize } from './panel-sizes';
+import { PanelKey, PanelSize, loadPanelSizes, savePanelSize } from './panel-sizes';
 
 /** One tool call of an assistant answer. */
 export interface ChatTool {
@@ -200,6 +200,15 @@ interface SettingsView {
 const ACTIVE_CHAT_KEY = 'activeConversationId';
 const POLL_INTERVAL_MS = 3000;
 
+/** Bounds of the chat list: narrower and the titles are unreadable, wider and the
+ *  chat column has no room left. */
+const SIDEBAR_MIN_WIDTH = 160;
+const SIDEBAR_MAX_WIDTH = 640;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 @Component({
   selector: 'app-chat-page',
   imports: [FormsModule],
@@ -234,6 +243,8 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   readonly dragOver = signal(false);
   readonly mediaUrls = signal<Record<string, string>>({});
 
+  /** Width of the chat list in px; null keeps the CSS default of 16rem. */
+  readonly sidebarWidth = signal<number | null>(null);
   /** Size of the thread frame in px; null keeps the CSS default of 24rem. */
   readonly threadWidth = signal<number | null>(null);
   readonly threadHeight = signal<number | null>(null);
@@ -289,77 +300,83 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   }
 
   /**
-   * Restores the two sizes the user dragged out and keeps them current. Both handles
-   * are the browser's own CSS `resize` corners: the drag writes the new size into the
-   * element's inline style, so the size is read back from the element when the drag
-   * ends. Nothing is stored unless the size actually changed, so a plain click in the
-   * message box does not lock its width.
+   * Restores the sizes the user dragged out and keeps them current. The thread frame
+   * and the message box are the browser's own CSS `resize` corners: a drag writes the
+   * new size into the element's inline style, and that write is what is watched here.
+   * Pointer events are not used, because the browser handles the corner itself and
+   * need not deliver them.
    */
   ngAfterViewInit(): void {
     const stored = loadPanelSizes();
-    const thread = this.threadEl()?.nativeElement;
-    const input = this.inputEl()?.nativeElement;
+    const sidebarSize = stored['sidebar'];
+    if (sidebarSize?.w !== undefined) {
+      this.sidebarWidth.set(clamp(sidebarSize.w, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH));
+    }
     const threadSize = stored['thread'];
     if (threadSize?.w !== undefined) this.threadWidth.set(threadSize.w);
     if (threadSize?.h !== undefined) this.threadHeight.set(threadSize.h);
     const inputSize = stored['input'];
     if (inputSize?.w !== undefined) this.inputWidth.set(inputSize.w);
     if (inputSize?.h !== undefined) this.inputHeight.set(inputSize.h);
-    this.trackResize('thread', thread);
-    this.trackResize('input', input);
+    this.trackResize('thread', this.threadEl()?.nativeElement);
+    this.trackResize('input', this.inputEl()?.nativeElement);
   }
 
   /**
-   * Follows a drag of the element's resize corner. The signals are updated while the
-   * drag is running so a re-render (a streaming answer, say) cannot write the old size
-   * back over the one the browser just set; the final size is stored on release.
+   * Follows a drag of the element's resize corner by watching the inline style the
+   * browser writes into it. The signals are updated on every write so a re-render (a
+   * streaming answer, say) cannot put the old size back over the one the browser just
+   * set; the new size is stored straight away, so a reload right after the drag keeps
+   * it. A write that leaves the size unchanged (Angular setting the value it was just
+   * given) ends the loop, because the signal does not change a second time.
    */
   private trackResize(key: PanelKey, el: HTMLElement | undefined): void {
-    if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      return { w: Math.round(rect.width), h: Math.round(rect.height) };
-    };
-    const apply = (size: { w: number; h: number }) => {
+    if (!el || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      const w = Math.round(parseFloat(el.style.width));
+      const h = Math.round(parseFloat(el.style.height));
+      const size: PanelSize = {};
+      if (Number.isFinite(w) && w > 0) size.w = w;
+      if (Number.isFinite(h) && h > 0) size.h = h;
+      if (size.w === undefined && size.h === undefined) return;
       if (key === 'thread') {
-        this.threadWidth.set(size.w);
-        this.threadHeight.set(size.h);
+        if (size.w !== undefined) this.threadWidth.set(size.w);
+        if (size.h !== undefined) this.threadHeight.set(size.h);
       } else {
-        this.inputWidth.set(size.w);
-        this.inputHeight.set(size.h);
+        if (size.w !== undefined) this.inputWidth.set(size.w);
+        if (size.h !== undefined) this.inputHeight.set(size.h);
       }
-    };
-    let start: { w: number; h: number } | null = null;
-    let observer: ResizeObserver | null = null;
-    const onDown = () => {
-      start = measure();
-      if (observer || typeof ResizeObserver === 'undefined') return;
-      observer = new ResizeObserver(() => {
-        const now = measure();
-        if (now.w > 0 && now.h > 0) apply(now);
-      });
-      observer.observe(el);
+      savePanelSize(key, size);
+    });
+    observer.observe(el, { attributes: true, attributeFilter: ['style'] });
+    this.panelCleanup.push(() => observer.disconnect());
+  }
+
+  /**
+   * Drags the chat list's right edge. The handlebar is an ordinary element, so the
+   * pointer events arrive here; the width is clamped to the two bounds and stored on
+   * release.
+   */
+  startSidebarDrag(ev: PointerEvent, aside: HTMLElement): void {
+    if (!aside) return;
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startWidth = aside.getBoundingClientRect().width;
+    const onMove = (e: PointerEvent) => {
+      this.sidebarWidth.set(
+        clamp(Math.round(startWidth + (e.clientX - startX)), SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
+      );
     };
     const onUp = () => {
-      if (!start) return;
-      observer?.disconnect();
-      observer = null;
-      const now = measure();
-      const moved = now.w !== start.w || now.h !== start.h;
-      start = null;
-      if (!moved || now.w <= 0 || now.h <= 0) return;
-      apply(now);
-      savePanelSize(key, now);
-    };
-    el.addEventListener('pointerdown', onDown);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    this.panelCleanup.push(() => {
-      observer?.disconnect();
-      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-    });
+      const w = this.sidebarWidth();
+      if (w !== null) savePanelSize('sidebar', { w });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   ngOnDestroy(): void {

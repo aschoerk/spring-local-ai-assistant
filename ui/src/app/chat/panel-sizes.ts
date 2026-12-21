@@ -5,7 +5,7 @@
  * One JSON object under one key: the panels are independent, but a single entry is
  * easy to inspect and to clear.
  */
-export type PanelKey = 'thread' | 'input';
+export type PanelKey = 'sidebar' | 'thread' | 'input';
 
 export interface PanelSize {
   w?: number;
@@ -20,7 +20,7 @@ const STORAGE_KEY = 'chatPanelSizes';
 const MIN_PX = 40;
 const MAX_PX = 4096;
 
-const KEYS: PanelKey[] = ['thread', 'input'];
+const KEYS: PanelKey[] = ['sidebar', 'thread', 'input'];
 
 function px(value: unknown): number | undefined {
   const n = Number(value);
