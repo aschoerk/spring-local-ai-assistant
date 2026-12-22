@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +39,7 @@ public class ChatService {
     private final ModelCapabilityService capabilities;
     private final AppProperties props;
     private final RoundLimitService roundLimit;
+    private final SteerService steers;
 
     public ChatService(LlmSettingsService settings,
                        ModelPricingService pricing,
@@ -46,13 +48,15 @@ public class ChatService {
                        ProviderHttp http,
                        AppProperties props,
                        ModelCapabilityService capabilities,
-                       RoundLimitService roundLimit) {
+                       RoundLimitService roundLimit,
+                       SteerService steers) {
         this.settings = settings;
         this.tools = tools;
         this.prompts = prompts;
         this.capabilities = capabilities;
         this.props = props;
         this.roundLimit = roundLimit;
+        this.steers = steers;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
             props.getAi().getStreamIdleTimeoutSeconds(), props.getAi().getStreamMaxBufferBytes());
         this.toolExecutor = new ToolCallExecutor(tools);
@@ -177,6 +181,18 @@ public class ChatService {
             if (elided > 0) {
                 LOG.info("Round {}: elided {} char(s) from earlier tool outputs", step + 1, elided);
             }
+            // A steer that arrived while the previous round was streaming is read before
+            // this round starts, so the model answers it instead of finishing its old plan.
+            String pendingSteer = steers.drain(conversationId);
+            if (pendingSteer != null) {
+                input.add(ConversationItems.userMessageItem(pendingSteer, List.of()));
+                Map<String, Object> steerEvent = new LinkedHashMap<>();
+                steerEvent.put("text", pendingSteer);
+                steerEvent.put("skipped", 0);
+                events.onEvent("steer", steerEvent);
+                LOG.info("Steer applied before round {}: {}", step + 1,
+                    Texts.abbreviate(pendingSteer));
+            }
             StreamRound round = runRound(endpoint, active, input, toolSchemas, events, step,
                 systemPrompt, imageGeneration);
             totals.add(round);
@@ -184,16 +200,66 @@ public class ChatService {
             media.addAll(round.media);
 
             if (round.toolCalls.isEmpty()) {
-                toolLimitReached = false;
-                break;
+                // A steer that arrived while the model was writing its answer still has to
+                // be read: it gets one more round instead of being dropped.
+                String lateSteer = steers.drain(conversationId);
+                if (lateSteer == null || step + 1 >= limit) {
+                    if (lateSteer != null) {
+                        // No round left to read it in: keep it for the next message.
+                        steers.steer(conversationId, lateSteer);
+                    }
+                    toolLimitReached = false;
+                    break;
+                }
+                if (!round.text.isEmpty()) {
+                    // The text the model already wrote stays in the conversation, so it
+                    // knows what the steer is a reaction to.
+                    input.add(ConversationItems.assistantTextItem(round.text.toString()));
+                }
+                input.add(ConversationItems.userMessageItem(lateSteer, List.of()));
+                Map<String, Object> lateEvent = new LinkedHashMap<>();
+                lateEvent.put("text", lateSteer);
+                lateEvent.put("skipped", 0);
+                events.onEvent("steer", lateEvent);
+                LOG.info("Steer applied after the answer of round {}: {}", step + 1,
+                    Texts.abbreviate(lateSteer));
+                continue;
+            }
+            // The reasoning of this round is replayed ahead of its tool calls, so the next
+            // round knows why the model asked for them instead of deriving its plan again.
+            for (Map<String, Object> reasoning : round.reasoningItems.values()) {
+                input.add(ConversationItems.reasoningItem(reasoning));
             }
             if (!round.text.isEmpty()) {
                 // Keep the intermediate text in the conversation replayed to the model.
                 input.add(ConversationItems.assistantTextItem(round.text.toString()));
             }
-            for (ToolCallDraft call : round.toolCalls.values()) {
+            List<ToolCallDraft> calls = new ArrayList<>(round.toolCalls.values());
+            for (int i = 0; i < calls.size(); i++) {
+                ToolCallDraft call = calls.get(i);
                 // A function call and its output belong together, in that order.
                 input.add(ConversationItems.functionCallItem(call));
+                // A steer the user sent while this answer was running cuts the round short:
+                // the remaining calls are answered as skipped and the next round reads the
+                // steer instead of the plan the model made before it.
+                String steer = steers.drain(conversationId);
+                if (steer != null) {
+                    for (int j = i; j < calls.size(); j++) {
+                        ToolCallDraft skipped = calls.get(j);
+                        if (j > i) {
+                            input.add(ConversationItems.functionCallItem(skipped));
+                        }
+                        input.add(ConversationItems.skippedCallOutput(skipped, steer));
+                    }
+                    input.add(ConversationItems.userMessageItem(steer, List.of()));
+                    Map<String, Object> steerEvent = new LinkedHashMap<>();
+                    steerEvent.put("text", steer);
+                    steerEvent.put("skipped", calls.size() - i);
+                    events.onEvent("steer", steerEvent);
+                    LOG.info("Steer applied after {} of {} call(s): {}", i, calls.size(),
+                        Texts.abbreviate(steer));
+                    break;
+                }
                 toolExecutor.execute(call, input, events, fetchCalls, conversationId, toolCallRecords);
             }
             if (step + 1 == limit && toolLimitReached && !askedForMoreRounds) {

@@ -1,0 +1,264 @@
+<div class="max-w-5xl mx-auto p-4 pb-16">
+
+  <!-- Header -->
+  <div class="flex items-start justify-between mb-6">
+    <div>
+      <h1 class="text-3xl font-bold text-gray-800">Shell tool test</h1>
+      <p class="text-sm text-gray-600 mt-1">
+        Runs a command through the real <code>ShellTools</code> — approval dialog,
+        allowlists, timeout and directory restrictions included.
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Chat</a>
+      <a href="/angular/settings" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+    </div>
+  </div>
+
+  <!-- Effective configuration -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="font-semibold text-gray-800">Effective configuration</h2>
+      <button type="button" (click)="loadInfo()" class="text-sm text-blue-600">↻ Reload</button>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 text-sm">
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Shell tool</span>
+        <span [class]="info().shellEnabled ? 'text-green-700' : 'text-red-700'">{{ info().shellEnabled ? 'enabled' : 'disabled' }}</span>
+      </div>
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Timeout</span>
+        <span>{{ info().shellTimeoutSeconds }} s</span>
+      </div>
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Approval wait</span>
+        <span>{{ info().approvalTimeoutSeconds }} s</span>
+      </div>
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Max output</span>
+        <span>{{ info().shellMaxOutputChars }} chars</span>
+      </div>
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Sandbox</span>
+        <span [class]="sandboxOk() ? 'text-green-700' : 'text-amber-700'">{{ sandboxLabel() }}</span>
+      </div>
+      <div class="flex justify-between border-b py-1">
+        <span class="text-gray-600">Config protection</span>
+        <span [class]="info().configProtectionDisabled ? 'text-amber-700' : 'text-green-700'">{{ info().configProtectionDisabled ? 'disabled (CONFIG_DIR=off)' : 'active' }}</span>
+      </div>
+      <div class="flex justify-between border-b py-1 md:col-span-2">
+        <span class="text-gray-600">Allowed base path</span>
+        <span class="font-mono text-xs" [class]="info().allowedBasePathExists ? '' : 'text-amber-700'">{{ info().allowedBasePath }}{{ info().allowedBasePathExists ? '' : ' (does not exist)' }}</span>
+      </div>
+      @if (info().configDir) {
+        <div class="flex justify-between border-b py-1 md:col-span-2">
+          <span class="text-gray-600">Hidden config directory</span>
+          <span class="font-mono text-xs">{{ info().configDir }}</span>
+        </div>
+      }
+      @if ((info().protectedFiles || []).length) {
+        <div class="md:col-span-2 py-1">
+          <span class="text-gray-600">Hidden settings files:</span>
+          @for (f of info().protectedFiles || []; track f) {
+            <code class="bg-gray-100 px-1 rounded text-xs mr-1">{{ f }}</code>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="mt-3 pt-3 border-t text-xs text-gray-600 grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div>
+        <div class="font-medium text-gray-700 mb-1">Allowlist — forever</div>
+        @for (p of info().persistentAllowlist || []; track p) {
+          <code class="block bg-gray-50 border rounded px-2 py-0.5 mb-1">{{ p }}</code>
+        }
+        @if (!(info().persistentAllowlist || []).length) {
+          <div class="text-gray-400">none</div>
+        }
+      </div>
+      <div>
+        <div class="font-medium text-gray-700 mb-1">Allowlist — this session</div>
+        @for (p of info().sessionAllowlist || []; track p) {
+          <code class="block bg-gray-50 border rounded px-2 py-0.5 mb-1">{{ p }}</code>
+        }
+        @if (!(info().sessionAllowlist || []).length) {
+          <div class="text-gray-400">none</div>
+        }
+      </div>
+      <div>
+        <div class="font-medium text-gray-700 mb-1">Always ask</div>
+        @for (p of info().alwaysAsk || []; track p) {
+          <code class="block bg-amber-50 border border-amber-200 rounded px-2 py-0.5 mb-1">{{ p }}</code>
+        }
+        @if (!(info().alwaysAsk || []).length) {
+          <div class="text-gray-400">none</div>
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- Run a command -->
+  <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <h2 class="font-semibold text-gray-800 mb-3">Run a command</h2>
+
+    <div class="space-y-3 text-sm">
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Command</span>
+        <textarea [ngModel]="command()" (ngModelChange)="command.set($event)" rows="3" spellcheck="false"
+                  (keydown.control.enter)="$event.preventDefault(); run()"
+                  (keydown.meta.enter)="$event.preventDefault(); run()"
+                  class="border rounded px-2 py-1.5 font-mono text-sm"
+                  placeholder="e.g. ls -la   ·   cat ../ai-settings.json   ·   mvn -o test"></textarea>
+      </label>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">
+          Working directory
+          <span class="text-xs text-gray-400">(relative to the allowed base path, empty = base path)</span>
+        </span>
+        <input [ngModel]="workingDirectory()" (ngModelChange)="workingDirectory.set($event)"
+               class="border rounded px-2 py-1.5 font-mono text-sm"
+               placeholder=". or a subdirectory"/>
+      </label>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" (click)="run()" [disabled]="running()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-4 py-1.5 rounded disabled:opacity-50">{{ running() ? 'Running…' : 'Run' }}</button>
+        @if (running()) {
+          <button type="button" (click)="stop()"
+                  class="bg-red-600 text-white hover:bg-red-700 px-4 py-1.5 rounded">Stop</button>
+        }
+        <span class="text-xs text-gray-500">Ctrl/⌘+Enter runs</span>
+      </div>
+
+      <!-- What the tool will do with this command -->
+      @if (plan()) {
+        <div class="text-xs bg-gray-50 border rounded p-2 space-y-0.5">
+          <div>
+            Single command:
+            <span [class]="plan()!.singleCommand ? 'text-green-700' : 'text-amber-700'">{{ plan()!.singleCommand ? 'yes' : 'no — approved part by part' }}</span>
+          </div>
+          @if (plan()!.segments && plan()!.segments.length > 1) {
+            <div>
+              Parts:
+              @for (s of plan()!.segments; track $index) {
+                <code class="bg-white border px-1 rounded mr-1">{{ s.text }}{{ s.separator ? ' ' + s.separator : '' }}</code>
+              }
+            </div>
+          }
+          @if (plan()!.suggestedPrefix) {
+            <div>
+              Suggested allowlist prefix:
+              <code class="bg-white border px-1 rounded">{{ plan()!.suggestedPrefix }}</code>
+            </div>
+          }
+          @if (plan()!.prefixCandidates && plan()!.prefixCandidates.length) {
+            <div>
+              Offered prefixes:
+              @for (p of plan()!.prefixCandidates; track p) {
+                <code class="bg-white border px-1 rounded mr-1">{{ p }}</code>
+              }
+            </div>
+          }
+          <div>
+            Already allowlisted:
+            <span [class]="plan()!.allowlisted ? 'text-green-700' : 'text-gray-600'">{{ plan()!.allowlisted ? 'yes — runs without a timeout, no question' : 'no — the approval dialog will appear' }}</span>
+          </div>
+        </div>
+      }
+
+      <!-- Quick examples -->
+      <div class="text-xs text-gray-600">
+        <span class="mr-1">Try:</span>
+        @for (example of examples; track example) {
+          <button type="button" (click)="useExample(example)"
+                  class="bg-gray-100 hover:bg-gray-200 border rounded px-2 py-0.5 mr-1 mb-1 font-mono">{{ example }}</button>
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- Result -->
+  @if (result() || error() || running()) {
+    <section class="bg-white rounded-lg shadow p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="font-semibold text-gray-800">Result</h2>
+        @if (durationMs() !== null) {
+          <span class="text-xs text-gray-500">{{ durationMs() }} ms</span>
+        }
+      </div>
+      @if (error()) {
+        <div class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2">{{ error() }}</div>
+      }
+      @if (result()) {
+        <pre class="bg-gray-900 text-gray-100 rounded p-3 text-xs whitespace-pre-wrap break-words max-h-[32rem] overflow-auto">{{ result() }}</pre>
+      }
+      @if (running() && !result()) {
+        <div class="text-xs text-gray-500 flex items-center gap-1">
+          <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+          <span>waiting for the command…</span>
+        </div>
+      }
+    </section>
+  }
+
+  <!-- Approval dialog: identical to the one in the chat -->
+  @if (approval().open) {
+    <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+      <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl flex flex-col">
+        <div class="px-4 py-2 border-b">
+          <h2 class="font-semibold text-gray-800 text-sm">Run this command without a timeout?</h2>
+        </div>
+        <div class="p-4 text-sm space-y-3">
+          <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto">{{ approval().command }}</pre>
+          @if (approval().segment && approval().segment !== approval().command) {
+            <p class="text-xs text-gray-600">
+              Approving this part:
+              <code class="bg-gray-100 px-1 rounded">{{ approval().segment }}</code>
+              @if (approval().separator) {
+                <span> {{ approval().separator }}</span>
+              }
+            </p>
+          }
+          <div class="text-xs text-gray-600">
+            <p class="mb-1">Allowlist prefix — commands starting with it run unbounded from now on:</p>
+            <div class="space-y-1 max-h-40 overflow-auto">
+              @for (p of approval().prefixes; track p) {
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="radio" name="approval-prefix" [value]="p"
+                         [checked]="approval().selectedPrefix === p"
+                         (change)="selectPrefix(p)" class="accent-blue-600">
+                  <code class="bg-gray-100 px-1 rounded">{{ p }}</code>
+                </label>
+              }
+            </div>
+          </div>
+          @if (approval().remaining > 0) {
+            <p class="text-xs text-amber-700">
+              Without an answer the command runs with the normal timeout in
+              {{ approval().remaining }} s.
+            </p>
+          } @else {
+            <p class="text-xs text-gray-500">
+              No answer in time — the command runs with the normal timeout.
+            </p>
+          }
+          <div class="flex flex-wrap gap-2">
+            <button type="button" (click)="answerApproval('ALLOW_ONCE')"
+                    class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow once</button>
+            <button type="button" (click)="answerApproval('ALLOW_SESSION')"
+                    class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
+            <button type="button" (click)="answerApproval('ALLOW_FOREVER')"
+                    class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+            <button type="button" (click)="answerApproval('ALWAYS_ASK')"
+                    class="bg-amber-600 text-white hover:bg-amber-700 px-3 py-1.5 rounded text-sm"
+                    title="Run with the normal timeout and ask again next time, even if an allowlist entry would match">Always ask</button>
+            <button type="button" (click)="answerApproval('DENY')"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  }
+</div>

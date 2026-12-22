@@ -1,0 +1,105 @@
+<!-- The page is one viewport tall: the header and the token form keep their natural
+     height, the diff column takes the rest, and the Monaco editor fills that column. -->
+<div class="p-4 flex flex-col h-dvh overflow-y-auto">
+
+  <div class="flex items-start justify-between mb-6 shrink-0">
+    <div>
+      <h1 class="text-3xl font-bold text-gray-800">File changes</h1>
+      <p class="text-sm text-gray-600 mt-1">
+        Files the assistant overwrote. The original was captured before the first write
+        and is kept until you accept the change.
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Chat</a>
+      <a href="/angular/settings" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+    </div>
+  </div>
+
+  <!-- API token, shared with the other pages via localStorage -->
+  @if (!apiToken()) {
+    <section class="bg-white rounded-lg shadow p-4 mb-5 shrink-0">
+      <h2 class="font-semibold text-gray-800 mb-2 text-sm">API token</h2>
+      <div class="flex items-center gap-2 text-sm">
+        <input [ngModel]="apiToken()" (ngModelChange)="apiToken.set($event)" (change)="saveApiToken()"
+               type="password" autocomplete="off"
+               class="flex-1 border rounded px-2 py-1 font-mono text-xs"
+               placeholder="paste the token from the settings page"/>
+        <span class="text-xs text-amber-600">required — the server refused the request without it</span>
+      </div>
+    </section>
+  }
+
+  <div class="changes-layout grid gap-4 lg:gap-1 flex-1 min-h-0"
+       [style.--sidebar-width]="sidebarWidth() + 'px'">
+
+    <!-- tracked files: scrolls inside its column instead of growing the page -->
+    <aside #sidebar
+           class="bg-white rounded-lg shadow p-3 min-h-0 overflow-y-auto max-h-[40vh] lg:max-h-none">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="font-semibold text-gray-800 text-sm">Changed files</h2>
+        <button type="button" (click)="loadList()" title="Reload"
+                class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+      </div>
+      <ul class="space-y-1">
+        @for (f of files(); track f.path) {
+          <li class="flex items-start gap-1">
+            <button type="button" (click)="open(f.path)" [title]="f.path"
+                    class="flex-1 min-w-0 text-left rounded px-2 py-1.5"
+                    [class]="selected() === f.path ? 'bg-blue-100' : 'hover:bg-gray-100'">
+              <span class="block text-sm truncate font-mono">{{ f.path }}</span>
+              <span class="block text-xs" [class]="statusClass(f.status)">{{ statusLabel(f.status) }} · {{ capturedAt(f) }}</span>
+            </button>
+            <button type="button" (click)="reset(f.path)" title="Reset to the original"
+                    class="text-gray-400 hover:text-red-600 px-1 leading-6">⟲</button>
+            <button type="button" (click)="accept(f.path)" title="Accept the change"
+                    class="text-gray-400 hover:text-green-600 px-1 leading-6">✓</button>
+          </li>
+        }
+        @if (files().length === 0) {
+          <li class="text-xs text-gray-500 px-2 py-1">No tracked changes yet.</li>
+        }
+      </ul>
+    </aside>
+
+    <!-- Drag the right edge of the file list. Only from lg up, where the page is a row;
+         below lg the list is full width and there is nothing to drag. -->
+    <div class="sidebar-handle hidden lg:block w-2 self-stretch rounded"
+         title="Drag to resize the file list"
+         (pointerdown)="startSidebarDrag($event, sidebar)"></div>
+
+    <!-- diff: a column, so the editor below the toolbar takes the remaining height -->
+    <main class="bg-white rounded-lg shadow p-4 flex flex-col min-h-0">
+      <div class="flex items-center justify-between mb-3 gap-2 flex-wrap shrink-0">
+        <div class="min-w-0">
+          <h2 class="font-semibold text-gray-800 text-sm font-mono truncate">{{ selected() || 'Select a file' }}</h2>
+          @if (diff()) {
+            <span class="text-xs text-gray-500">{{ statusLabel(diff()!.status) }} · {{ diff()!.language }}</span>
+          }
+        </div>
+        @if (diff()) {
+          <div class="flex items-center gap-2 text-sm">
+            <button type="button" (click)="toggleSideBySide()"
+                    class="bg-gray-200 hover:bg-gray-300 px-3 py-1 rounded">{{ sideBySide() ? 'Inline view' : 'Side-by-side view' }}</button>
+            <button type="button" (click)="reset(selected())"
+                    class="bg-red-600 text-white hover:bg-red-700 px-3 py-1 rounded">⟲ Reset</button>
+            <button type="button" (click)="accept(selected())"
+                    class="bg-green-600 text-white hover:bg-green-700 px-3 py-1 rounded">✓ Accept</button>
+          </div>
+        }
+      </div>
+
+      @if (error()) {
+        <div class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2 shrink-0">{{ error() }}</div>
+      }
+
+      @if (!diff() && !error()) {
+        <div class="text-sm text-gray-500 shrink-0">Pick a file on the left to see its diff.</div>
+      }
+
+      <!-- Kept in the DOM and hidden rather than removed: the Monaco editor is created
+           once and reused for every file. -->
+      <div id="diff" #diffHost [style.display]="diff() ? '' : 'none'"></div>
+    </main>
+  </div>
+</div>

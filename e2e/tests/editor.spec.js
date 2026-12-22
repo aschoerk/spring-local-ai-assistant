@@ -23,6 +23,9 @@ const withMessages = () =>
     },
   });
 
+/** The Markdown source textarea of the open editor dialog. */
+const editorText = (page) => page.locator('textarea[placeholder="Markdown source…"]');
+
 test('double-clicking an answer opens the Markdown editor and saves', async ({ page }) => {
   const errors = trackErrors(page);
   const state = withMessages();
@@ -33,7 +36,7 @@ test('double-clicking an answer opens the Markdown editor and saves', async ({ p
 
   await page.locator('#messages .md').last().dblclick();
   await expect(page.getByText('Edit Markdown')).toBeVisible();
-  const textarea = page.locator('textarea[x-model="editor.text"]');
+  const textarea = editorText(page);
   await expect(textarea).toHaveValue('original **answer**');
 
   await textarea.fill('edited **answer**');
@@ -56,7 +59,7 @@ test('the editor preview renders Markdown and toggles back to Write', async ({ p
   await waitForApp(page);
 
   await page.locator('#messages .md').last().dblclick();
-  await page.locator('textarea[x-model="editor.text"]').fill('# Heading\n\n**bold**');
+  await editorText(page).fill('# Heading\n\n**bold**');
   await page.getByRole('button', { name: 'Preview' }).click();
 
   const preview = page.locator('div.md.p-4');
@@ -64,7 +67,7 @@ test('the editor preview renders Markdown and toggles back to Write', async ({ p
   await expect(preview.locator('strong')).toHaveText('bold');
 
   await page.getByRole('button', { name: 'Write' }).click();
-  await expect(page.locator('textarea[x-model="editor.text"]')).toBeVisible();
+  await expect(editorText(page)).toBeVisible();
 });
 
 test('the editor closes with Escape and Cancel without saving', async ({ page }) => {
@@ -75,7 +78,7 @@ test('the editor closes with Escape and Cancel without saving', async ({ page })
   await waitForApp(page);
 
   await page.locator('#messages .md').last().dblclick();
-  await page.locator('textarea[x-model="editor.text"]').fill('changed');
+  await editorText(page).fill('changed');
   await page.keyboard.press('Escape');
   await expect(page.getByText('Edit Markdown')).toBeHidden();
   await expect(page.locator('#messages .md').last()).toContainText('original answer');
@@ -95,7 +98,7 @@ test('editing a user message re-sends it with editMessageId', async ({ page }) =
 
   await vis(page.locator('#messages').getByText('original question')).dblclick();
   await expect(page.getByText('Edit message')).toBeVisible();
-  const textarea = page.locator('textarea[x-model="editor.text"]');
+  const textarea = editorText(page);
   await expect(textarea).toHaveValue('original question');
   await textarea.fill('edited question');
   await page.getByRole('button', { name: 'Save & resend' }).click();
@@ -120,7 +123,7 @@ test('the edit button on a user message opens the editor', async ({ page }) => {
 
   await vis(page.locator('#messages button[title="Edit and re-send this message"]')).click();
   await expect(page.getByText('Edit message')).toBeVisible();
-  await expect(page.locator('textarea[x-model="editor.text"]')).toHaveValue('original question');
+  await expect(editorText(page)).toHaveValue('original question');
 });
 
 test('saving an empty answer shows an error and keeps the editor open', async ({ page }) => {
@@ -131,7 +134,7 @@ test('saving an empty answer shows an error and keeps the editor open', async ({
   await waitForApp(page);
 
   await page.locator('#messages .md').last().dblclick();
-  await page.locator('textarea[x-model="editor.text"]').fill('   ');
+  await editorText(page).fill('   ');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(page.getByText('Content must not be empty.')).toBeVisible();

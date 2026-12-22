@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
  * directory restrictions can be exercised without involving the model.
  *
  * <ul>
- *   <li>{@code GET  /shell-test.html}          – the page</li>
+ *   <li>{@code GET  /angular/shell-test}       – the page</li>
  *   <li>{@code GET  /api/shell-test/info}      – effective settings and restrictions</li>
  *   <li>{@code POST /api/shell-test/run}       – run a command, streaming SSE events
  *       ({@code shell-approval}, {@code result}, {@code error})</li>

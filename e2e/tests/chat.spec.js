@@ -27,41 +27,18 @@ test('page loads without errors and shows the main controls', async ({ page }) =
   await expect(page.getByPlaceholder(/Ask something/)).toBeVisible();
   await expect(page.getByRole('link', { name: /Settings/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /LLM log/ })).toBeVisible();
-  await expect(page.getByRole('link', { name: /Shell test/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Shell test/ })).toHaveAttribute(
+    'href',
+    '/angular/shell-test',
+  );
 
   // The model selector is filled from /api/settings.
-  const modelSelect = page.locator('select[x-model="form.model"]');
+  const modelSelect = page.locator('select').first();
   await expect(modelSelect).toHaveValue('mock-model');
   await expect(modelSelect.locator('option')).toHaveText(['mock-model', 'mock-model-mini']);
 
   // No saved chats yet.
   await expect(page.getByText('No saved chats yet.')).toBeVisible();
-  expect(errors).toEqual([]);
-});
-
-test('the inline script parses and exposes the chatApp component', async ({ page }) => {
-  const errors = trackErrors(page);
-  const state = createState();
-  await mockApi(page, state);
-  await page.goto('/');
-  await waitForApp(page);
-
-  // A mangled edit usually breaks the script or drops a method; both are caught here.
-  const methods = await page.evaluate(() => {
-    const app = window.chatApp();
-    return Object.keys(app).filter((k) => typeof app[k] === 'function').sort();
-  });
-  for (const name of [
-    'send', 'sendMessage', 'stop', 'applyEvent', 'loadSettings', 'loadConversations',
-    'openConversation', 'newChat', 'deleteConversation', 'openEditor', 'saveEditor',
-    'closeEditor', 'openManage', 'applyManage', 'closeManage', 'showApproval',
-    'answerApproval', 'showHelp', 'uploadFiles', 'onDrop', 'onPickFiles',
-    'removePendingAttachment', 'renderMarkdown', 'apiFetch', 'apiJson',
-    'downloadConversation', 'downloadMarkdown', 'selectModel', 'restoreLastChat',
-    'isStreaming', 'runTotals', 'forgetRun', 'pollPendingQuestions',
-  ]) {
-    expect(methods, `missing method ${name}`).toContain(name);
-  }
   expect(errors).toEqual([]);
 });
 
@@ -121,7 +98,7 @@ test('switching the model calls PUT /api/settings/model and shows a status', asy
   await page.goto('/');
   await waitForApp(page);
 
-  await page.locator('select[x-model="form.model"]').selectOption('mock-model-mini');
+  await page.locator('select').first().selectOption('mock-model-mini');
 
   await expect(page.getByText('Using mock-model-mini')).toBeVisible();
   const put = state.requests.find((r) => r.method === 'PUT' && r.path === '/api/settings/model');
@@ -140,7 +117,7 @@ test('the API token is stored in localStorage and sent as a Bearer header', asyn
   expect(settingsReq.headers.authorization).toBe('Bearer secret-token');
 
   // The token field is masked and can be revealed.
-  const tokenInput = page.locator('input[x-model="apiToken"]');
+  const tokenInput = page.getByPlaceholder("token from the first browser's settings");
   await expect(tokenInput).toHaveValue('secret-token');
   await expect(tokenInput).toHaveAttribute('type', 'password');
   await page.locator('button', { hasText: /^Show$/ }).click();
@@ -393,4 +370,100 @@ test('the last open chat is restored after a reload', async ({ page }) => {
   await expect(page.locator('#messages .md').last().locator('strong')).toHaveText('answer');
   await expect(page.locator('aside').getByText('Earlier chat')).toBeVisible();
   await expect(page.locator('aside').getByText(/2 messages/)).toBeVisible();
+});
+
+test('the dragged sizes of the chat list, thread frame and message box survive a reload', async ({
+  page,
+}) => {
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto('/');
+  await waitForApp(page);
+
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('chatPanelSizes') || '{}'));
+  const widthOf = (selector) =>
+    page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().width), selector);
+  const heightOf = (selector) =>
+    page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().height), selector);
+
+  // A plain click in the message box must not lock its size.
+  await page.locator('textarea').first().click();
+  expect(await stored()).toEqual({});
+
+  // The chat list: drag its handlebar 120px to the right. The handle spans the whole
+  // row, so the grab point is taken inside the visible part of it.
+  const handle = await page.locator('.sidebar-handle').boundingBox();
+  const viewport = page.viewportSize();
+  const grabX = handle.x + handle.width / 2;
+  const grabY = Math.min(Math.max(handle.y + 40, 20), viewport.height - 20);
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.mouse.move(grabX + 120, grabY, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(() => widthOf('aside')).toBe(376);
+
+  // The thread frame and the message box: drag the browser's own resize corner.
+  const dragCorner = async (selector, dx, dy) => {
+    const locator = page.locator(selector).first();
+    await locator.scrollIntoViewIfNeeded();
+    const b = await locator.boundingBox();
+    await page.mouse.move(b.x + b.width - 4, b.y + b.height - 4);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width - 4 + dx, b.y + b.height - 4 + dy, { steps: 8 });
+    await page.mouse.up();
+  };
+  await dragCorner('.resize', -120, -60);
+  await expect.poll(() => heightOf('.resize')).toBe(324);
+  await dragCorner('textarea', -100, 40);
+  await expect.poll(() => heightOf('textarea')).toBe(154);
+
+  const before = await stored();
+  expect(before.sidebar.w).toBe(376);
+  expect(before.thread.h).toBe(324);
+  expect(before.input.h).toBe(154);
+
+  // After a reload the three sizes are back and the stored values are unchanged.
+  await page.reload();
+  await waitForApp(page);
+  await expect.poll(() => widthOf('aside')).toBe(before.sidebar.w);
+  await expect.poll(() => widthOf('.resize')).toBe(before.thread.w);
+  await expect.poll(() => heightOf('.resize')).toBe(before.thread.h);
+  await expect.poll(() => widthOf('textarea')).toBe(before.input.w);
+  await expect.poll(() => heightOf('textarea')).toBe(before.input.h);
+  expect(await stored()).toEqual(before);
+});
+
+test('the chat list width is clamped to its bounds and ignored below md', async ({ page }) => {
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto('/');
+  await waitForApp(page);
+
+  const widthOf = (selector) =>
+    page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().width), selector);
+  const dragHandle = async (dx) => {
+    const hb = await page.locator('.sidebar-handle').boundingBox();
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(hb.x + hb.width / 2 + dx, hb.y + 40, { steps: 10 });
+    await page.mouse.up();
+  };
+
+  await dragHandle(-500);
+  await expect.poll(() => widthOf('aside')).toBe(160);
+  await dragHandle(2000);
+  await expect.poll(() => widthOf('aside')).toBe(640);
+
+  // A stored width above the maximum is clamped when the page comes back.
+  await page.evaluate(() =>
+    localStorage.setItem('chatPanelSizes', JSON.stringify({ sidebar: { w: 1000 } })),
+  );
+  await page.reload();
+  await waitForApp(page);
+  await expect.poll(() => widthOf('aside')).toBe(640);
+
+  // Below md the page is a column: the list is full width and the handle is gone.
+  await page.setViewportSize({ width: 500, height: 800 });
+  await expect(page.locator('.sidebar-handle')).toBeHidden();
+  expect(await widthOf('aside')).toBeGreaterThan(400);
 });

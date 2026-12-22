@@ -1,5 +1,6 @@
 package de.aschoerk.assistant.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -73,6 +74,8 @@ final class StreamEventParser {
                 JsonNode item = node.path("item");
                 trackFunctionCall(node.path("output_index").asInt(round.toolCalls.size()),
                     item, true, round);
+                trackReasoningItem(node.path("output_index").asInt(round.reasoningItems.size()),
+                    item, round);
                 // Images, audio and video arrive as finished output items.
                 MediaItems.fromOutputItem(item, round);
             }
@@ -161,6 +164,8 @@ final class StreamEventParser {
             String itemType = item.path("type").asText("");
             if ("function_call".equals(itemType)) {
                 trackFunctionCall(index, item, true, round);
+            } else if ("reasoning".equals(itemType)) {
+                trackReasoningItem(index, item, round);
             } else if ("message".equals(itemType)) {
                 for (JsonNode part : item.path("content")) {
                     String piece = part.path("text").asText("");
@@ -206,6 +211,31 @@ final class StreamEventParser {
         if (complete) {
             draft.setArguments(item.path("arguments").asText(""));
         }
+    }
+
+    /**
+     * Records a {@code reasoning} output item as received, so the next round can replay
+     * it. The item is kept verbatim: with {@code store: false} the provider returns the
+     * chain of thought only as {@code encrypted_content}, and any field dropped here
+     * would make the replay invalid.
+     *
+     * <p>The final {@code response} repeats the item that already streamed, so an item
+     * with a known id replaces its earlier version instead of being added twice.</p>
+     */
+    private void trackReasoningItem(int index, JsonNode item, StreamRound round) {
+        if (!"reasoning".equals(item.path("type").asText(""))) {
+            return;
+        }
+        Map<String, Object> asMap;
+        try {
+            asMap = mapper.convertValue(item, new TypeReference<Map<String, Object>>() { });
+        } catch (IllegalArgumentException e) {
+            LOG.debug("Ignoring unreadable reasoning item: {}", e.toString());
+            return;
+        }
+        String id = item.path("id").asText("");
+        String key = id.isEmpty() ? "index-" + index : id;
+        round.reasoningItems.put(key, asMap);
     }
 
     private static ToolCallDraft findByCallId(String callId, StreamRound round) {

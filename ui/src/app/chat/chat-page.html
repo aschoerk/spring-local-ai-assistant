@@ -1,0 +1,613 @@
+<div class="max-w-6xl mx-auto p-4 flex flex-col md:flex-row gap-4 items-stretch">
+
+  <!-- saved conversations: the panel takes the height of the chat column (the row
+       stretches, the card is absolutely placed inside the stretched aside so it cannot
+       make the row taller itself), and the list scrolls inside that height instead of at
+       a fixed max height. -->
+  <aside #sidebar
+         class="sidebar-width md:shrink-0 md:relative"
+         [style.--sidebar-width]="(sidebarWidth() ?? 256) + 'px'">
+    <div class="bg-white rounded-lg shadow p-3 flex flex-col md:absolute md:inset-0">
+      <div class="flex items-center justify-between mb-2 shrink-0">
+        <h2 class="font-semibold text-gray-800 text-sm">Chats</h2>
+        <div class="flex items-center gap-2">
+          <button type="button" (click)="openManage()" title="Manage all chats (rename, delete, download)"
+                  class="text-gray-400 hover:text-blue-600 text-sm">⚙</button>
+          <button type="button" (click)="loadConversations()" title="Reload chat list"
+                  class="text-gray-400 hover:text-gray-700 text-sm">↻</button>
+        </div>
+      </div>
+      <button type="button" (click)="newChat()"
+              class="w-full shrink-0 bg-blue-600 hover:bg-blue-700 text-white rounded px-3 py-1.5 text-sm mb-2">
+        + New chat
+      </button>
+      <!-- md+: the list fills the stretched panel and scrolls there; below md the panel
+           has no height to fill, so the old cap stays. -->
+      <ul class="space-y-1 flex-1 min-h-0 overflow-y-auto max-h-[32rem] md:max-h-none">
+        @for (c of conversations(); track c.id) {
+          <li class="flex items-center gap-1">
+            <button type="button" (click)="openConversation(c.id)"
+                    class="flex-1 min-w-0 text-left rounded px-2 py-1.5"
+                    [class]="c.id === activeConversationId() ? 'bg-blue-100' : 'hover:bg-gray-100'">
+              <span class="block text-sm truncate">{{ c.title }}</span>
+              <span class="block text-xs text-gray-500 truncate">{{ sidebarSubtitle(c) }}</span>
+            </button>
+            <button type="button" (click)="deleteConversation(c.id)" title="Delete chat"
+                    class="text-gray-400 hover:text-red-600 px-1 leading-6">×</button>
+          </li>
+        }
+        @if (conversations().length === 0) {
+          <li class="text-xs text-gray-500 px-2 py-1">No saved chats yet.</li>
+        }
+      </ul>
+      @if (totalCostLabel()) {
+        <div class="mt-2 pt-2 border-t text-xs text-gray-500 flex items-center justify-between shrink-0">
+          <span>All chats</span>
+          <span>{{ totalCostLabel() }}</span>
+        </div>
+      }
+    </div>
+  </aside>
+
+  <!-- Drag the right edge of the chat list. Only from md up, where the page is a row;
+       below md the list is full width and there is nothing to drag. -->
+  <div class="sidebar-handle hidden md:block w-2 shrink-0 -mx-4 rounded"
+       title="Drag to resize the chat list"
+       (pointerdown)="startSidebarDrag($event, sidebar)"></div>
+
+  <div class="flex-1 min-w-0">
+    <div class="flex items-start justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold text-gray-800">Local AI Assistant</h1>
+        <p class="text-sm text-gray-600 mt-1">System tools · Restricted file access · Shell access · Runs as llmuser</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/angular/llm-log"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📜 LLM log</a>
+        <a href="/angular/shell-test"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">🐚 Shell test</a>
+        <a href="/angular/changes"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">📝 Changes</a>
+        <a href="/angular/settings"
+           class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      </div>
+    </div>
+
+    <!-- Model selection: the models are chosen on the settings page -->
+    <div class="bg-white rounded-lg shadow p-4 mb-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-gray-800">
+          Model
+          <span class="ml-2 text-xs font-normal text-gray-500">{{ settings().providerLabel || '' }}</span>
+        </h2>
+        <a href="/angular/settings" class="text-sm text-blue-600">Manage models</a>
+      </div>
+
+      <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600">Model for new messages</span>
+          <select [ngModel]="model()" (ngModelChange)="model.set($event); selectModel()"
+                  [disabled]="busy() || streaming()"
+                  class="border rounded px-2 py-1.5 bg-white disabled:opacity-50">
+            @for (m of availableModels(); track m) {
+              <option [value]="m">{{ m }}</option>
+            }
+          </select>
+          @if (availableModels().length === 0) {
+            <span class="text-xs text-gray-500">
+              No models available — add some on the
+              <a href="/angular/settings" class="text-blue-600">settings page</a>.
+            </span>
+          }
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-gray-600 flex items-center justify-between">
+            <span>
+              API token
+              @if (apiToken()) {
+                <span class="text-xs text-gray-400">— sent as Authorization: Bearer</span>
+              }
+            </span>
+            @if (apiToken()) {
+              <button type="button" (click)="showToken.set(!showToken())"
+                      class="text-xs text-blue-600">{{ showToken() ? 'Hide' : 'Show' }}</button>
+            }
+          </span>
+          <input [ngModel]="apiToken()" (ngModelChange)="apiToken.set($event)"
+                 (change)="saveApiToken()" [type]="showToken() ? 'text' : 'password'"
+                 autocomplete="off" class="border rounded px-2 py-1.5"
+                 placeholder="token from the first browser's settings"/>
+          @if (!apiToken()) {
+            <span class="text-xs text-amber-600">
+              No token stored. The first browser that opened the app received it automatically.
+            </span>
+          }
+        </label>
+
+        @if (status()) {
+          <div class="md:col-span-2 text-xs rounded p-2 whitespace-pre-wrap"
+               [class]="statusOk() ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'">{{ status() }}</div>
+        }
+      </div>
+    </div>
+
+    <!-- Resizable in both directions: drag the bottom-right corner. The dragged size is
+         stored and restored on the next visit. -->
+    <div #threadFrame
+         class="bg-white rounded-lg shadow mb-4 resize overflow-hidden min-w-[16rem] flex flex-col"
+         [style.width]="threadWidth() === null ? null : threadWidth() + 'px'"
+         [style.height]="threadHeight() === null ? '24rem' : threadHeight() + 'px'"
+         style="min-height: 8rem;">
+      <!-- Header pinned to the top of the thread frame; only the messages scroll. -->
+      <div class="shrink-0 px-4 py-2 border-b flex items-center gap-2">
+        <span class="text-xs text-gray-400">{{ activeTitle() }}</span>
+        @if (chatTotals()) {
+          <span class="text-xs text-gray-400">{{ chatTotals() }}</span>
+        }
+        @if (activeConversationId()) {
+          <button type="button" (click)="downloadMarkdown()"
+                  class="ml-auto text-xs text-blue-600 hover:underline whitespace-nowrap"
+                  title="Download this chat as a Markdown file">⬇ Download .md</button>
+        }
+      </div>
+      <div #messagesBox id="messages" class="flex-1 min-h-0 overflow-auto p-4">
+        @for (msg of messages(); track msg.id) {
+          <div class="mb-3" [class]="msg.role === 'user' ? 'text-right' : 'text-left'">
+            @if (msg.role === 'user') {
+              <!-- user messages: plain text, preserve line breaks; double-click or ✎ to edit -->
+              <span (dblclick)="openEditor(msg)"
+                    [title]="msg.dbId ? 'Double-click to edit and re-send this message' : 'Double-click to edit (not saved yet)'"
+                    class="inline-block px-4 py-2 rounded-lg bg-blue-500 text-white whitespace-pre-wrap break-words max-w-full cursor-text">{{ msg.content }}</span>
+              @if (msg.dbId && !msg.streaming) {
+                <button type="button" (click)="openEditor(msg)"
+                        class="ml-1 align-middle text-xs text-gray-400 hover:text-blue-600"
+                        title="Edit and re-send this message">✎</button>
+              }
+              @if (msg.attachments && msg.attachments.length) {
+                <div class="mt-1 flex flex-wrap gap-1 justify-end">
+                  @for (a of msg.attachments; track a.id) {
+                    <a [href]="a.url" target="_blank" rel="noopener"
+                       class="inline-flex items-center gap-1 bg-white border rounded px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-50"
+                       [title]="a.filename + ' (' + a.mimeType + ')'">
+                      <span>{{ attachmentIcon(a.mimeType) }}</span>
+                      <span class="max-w-[14rem] truncate">{{ a.filename }}</span>
+                      <span class="text-gray-400">{{ formatBytes(a.sizeBytes) }}</span>
+                    </a>
+                  }
+                </div>
+              }
+            } @else {
+              <!-- assistant messages: tool activity, thinking and streamed Markdown -->
+              <div class="text-left max-w-full">
+
+                <!-- tools the model called while working on the answer -->
+                @if (msg.tools && msg.tools.length) {
+                  <div class="mb-1 space-y-1">
+                    @for (tool of msg.tools; track tool.key) {
+                      <div class="border border-gray-300 rounded bg-gray-50 text-xs overflow-hidden">
+                        <button type="button" (click)="tool.open = !tool.open"
+                                class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                          <span>{{ tool.state === 'running' ? '⏳' : (tool.ok ? '✅' : '⚠️') }}</span>
+                          <code class="font-semibold text-gray-800">{{ tool.name }}</code>
+                          <span class="flex-1 truncate text-gray-500">{{ tool.summary }}</span>
+                          <span class="text-gray-400 whitespace-nowrap">{{ tool.durationMs != null ? tool.durationMs + ' ms' : 'running…' }}</span>
+                          <span class="text-gray-400">{{ tool.open ? '▾' : '▸' }}</span>
+                        </button>
+                        @if (tool.open) {
+                          <pre class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-64 overflow-auto">{{ tool.result }}</pre>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+
+                <!-- reasoning stream, kept separate from the answer -->
+                @if (msg.thinking) {
+                  <details class="mb-1 border-l-4 border-purple-300 bg-purple-50 rounded px-2 py-1 text-xs text-gray-600">
+                    <summary class="cursor-pointer select-none text-purple-700">Thinking…</summary>
+                    <pre class="mt-1 whitespace-pre-wrap break-words max-h-64 overflow-auto">{{ msg.thinking }}</pre>
+                  </details>
+                }
+
+                <!-- double-click opens the Markdown source in an editor -->
+                @if (msg.content) {
+                  <div (dblclick)="openEditor(msg)"
+                       [title]="msg.dbId ? 'Double-click to edit the Markdown' : 'Double-click to edit (not saved yet)'"
+                       class="md inline-block px-4 py-2 rounded-lg bg-gray-200 text-gray-800 max-w-full overflow-hidden break-words cursor-text"
+                       [class]="msg.edited ? 'ring-1 ring-amber-300' : ''"
+                       [innerHTML]="markdownFor(msg.content)"></div>
+                }
+                @if (msg.edited) {
+                  <div class="text-xs text-amber-600 mt-0.5">edited by you</div>
+                }
+
+                <!-- images, audio and video the model produced -->
+                @if (mediaOf(msg).length) {
+                  <div class="mt-1 space-y-1">
+                    @for (a of mediaOf(msg); track a.id) {
+                      <div class="border border-gray-300 rounded bg-white p-1 max-w-full">
+                        @if (a.mimeType && a.mimeType.startsWith('image/')) {
+                          <a [href]="mediaSrc(a)" target="_blank" rel="noopener" [title]="a.filename">
+                            <img [src]="mediaSrc(a)" [alt]="a.filename"
+                                 class="max-w-full max-h-96 rounded cursor-zoom-in">
+                          </a>
+                        }
+                        @if (a.mimeType && a.mimeType.startsWith('audio/')) {
+                          <div>
+                            <audio [src]="mediaSrc(a)" controls class="w-full"></audio>
+                            <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
+                              <span>🎵</span>
+                              <span class="truncate">{{ a.filename }}</span>
+                              <a [href]="mediaSrc(a)" [download]="a.filename"
+                                 class="text-blue-600 hover:underline">download</a>
+                            </div>
+                          </div>
+                        }
+                        @if (a.mimeType && a.mimeType.startsWith('video/')) {
+                          <div>
+                            <video [src]="mediaSrc(a)" controls class="max-w-full max-h-96 rounded"></video>
+                            <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
+                              <span>🎬</span>
+                              <span class="truncate">{{ a.filename }}</span>
+                              <a [href]="mediaSrc(a)" [download]="a.filename"
+                                 class="text-blue-600 hover:underline">download</a>
+                            </div>
+                          </div>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+
+                <!-- what the assistant is doing right now -->
+                @if (msg.streaming) {
+                  <div class="text-xs text-gray-500 mt-1 flex items-center gap-1">
+                    <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+                    <span>{{ msg.content ? 'streaming…'
+                      : (msg.tools && msg.tools.some(t => t.state === 'running') ? 'running tool…' : 'waiting for the model…') }}</span>
+                  </div>
+                }
+
+                @if (usageLine(msg)) {
+                  <div class="text-xs text-gray-400 mt-0.5">{{ usageLine(msg) }}</div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </div>
+
+    <div class="flex gap-2 items-start"
+         (dragover)="onDragOver($event)"
+         (dragleave)="onDragLeave($event)"
+         (drop)="onDrop($event)">
+      <!-- Enter sends, Shift+Enter inserts a newline; drag the corner to resize the box.
+           The textarea lives in a block wrapper because a flex-1 item with flex-basis:0
+           would ignore the width set by the resize handle. -->
+      <div class="flex-1 min-w-0">
+        <!-- attachments staged for the next message -->
+        @if (pendingAttachments().length || uploading()) {
+          <div class="flex flex-wrap gap-1 mb-1">
+            @for (a of pendingAttachments(); track a.id) {
+              <span class="inline-flex items-center gap-1 bg-gray-200 rounded px-2 py-0.5 text-xs">
+                <span>{{ attachmentIcon(a.mimeType) }}</span>
+                <span class="max-w-[12rem] truncate" [title]="a.filename">{{ a.filename }}</span>
+                <span class="text-gray-500">{{ formatBytes(a.sizeBytes) }}</span>
+                <button type="button" (click)="removePendingAttachment(a.id)"
+                        class="text-gray-500 hover:text-red-600" title="Remove">×</button>
+              </span>
+            }
+            @if (uploading()) {
+              <span class="text-xs text-gray-500">uploading…</span>
+            }
+          </div>
+        }
+        <div class="relative">
+          <textarea #inputBox [ngModel]="input()" (ngModelChange)="input.set($event)" rows="4"
+                    (keydown.enter)="onEnter($event)"
+                    class="w-full border rounded px-3 py-2 resize min-w-[16rem] max-w-full font-sans"
+                    [style.width]="inputWidth() === null ? null : inputWidth() + 'px'"
+                    [style.height]="inputHeight() === null ? null : inputHeight() + 'px'"
+                    style="min-height: 6.5rem;"
+                    [class]="dragOver() ? 'ring-2 ring-blue-400' : ''"
+                    placeholder="Ask something... (Enter to send, Shift+Enter for a new line, drop files to attach)"></textarea>
+          @if (dragOver()) {
+            <div class="absolute inset-0 flex items-center justify-center bg-blue-50/80 rounded pointer-events-none text-sm text-blue-700">
+              Drop files to attach
+            </div>
+          }
+        </div>
+        <div class="flex items-center gap-2 mt-1 flex-wrap">
+          <label class="text-xs text-blue-600 cursor-pointer hover:underline">
+            📎 Attach files
+            <input type="file" multiple class="hidden" (change)="onPickFiles($event)">
+          </label>
+          <span class="text-xs text-gray-400">or drag &amp; drop onto the box</span>
+          <!-- Per-message model: only this message uses it, the active model is unchanged. -->
+          <label class="ml-auto flex items-center gap-1 text-xs text-gray-600"
+                 title="Use another model for this message only (e.g. an image-generation model). The active model stays unchanged.">
+            <span>Model</span>
+            <select [ngModel]="messageModel()" (ngModelChange)="messageModel.set($event)"
+                    [disabled]="streaming() || uploading()"
+                    class="border rounded px-1.5 py-0.5 bg-white text-xs disabled:opacity-50 max-w-[16rem]">
+              <option value="">active — {{ model() || 'default' }}</option>
+              @for (m of availableModels(); track m) {
+                <option [value]="m">{{ m }}</option>
+              }
+            </select>
+          </label>
+        </div>
+      </div>
+      @if (streaming()) {
+        <!-- While an answer runs, the input steers it: the server reads the text before
+             its next tool call, so the model changes course without a new question. -->
+        <button type="button" (click)="steer()" [disabled]="uploading() || !input().trim()"
+                title="Send this into the running answer — the model reads it before its next tool call"
+                class="bg-amber-600 text-white px-4 py-2 rounded hover:bg-amber-700 disabled:opacity-50">Steer</button>
+        <button type="button" (click)="stop()"
+                class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">Stop</button>
+      } @else {
+        <button type="button" (click)="send()" [disabled]="streaming() || uploading()"
+                class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">Send</button>
+      }
+    </div>
+
+    <div class="mt-6 text-xs text-gray-500">
+      <p>Most settings can be changed on the
+         <a href="/angular/settings" class="text-blue-600">settings page</a>.
+         Defaults come from env: AI_PROVIDER, AI_BASE_URL, AI_API_KEY / OPENROUTER_API_KEY, AI_MODEL,
+         ALLOWED_BASE_PATH, SEARXNG_BASE_URL, SHELL_ENABLED, CONFIG_DIR, SHELL_SANDBOX</p>
+      <p>Repo: <a href="https://github.com/aschoerk/spring-local-ai-assistant" class="text-blue-600">github.com/aschoerk/spring-local-ai-assistant</a></p>
+    </div>
+  </div>
+</div>
+
+<!-- Shell approval: the model wants to run a command without the timeout -->
+@if (approval().open) {
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl flex flex-col">
+      <div class="px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Run this command without a timeout?</h2>
+      </div>
+      <div class="p-4 text-sm space-y-3">
+        <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto">{{ approval().command }}</pre>
+        @if (approval().segment && approval().segment !== approval().command) {
+          <p class="text-xs text-gray-600">
+            Approving this part:
+            <code class="bg-gray-100 px-1 rounded">{{ approval().segment }}</code>
+            @if (approval().separator) {
+              <span> {{ approval().separator }}</span>
+            }
+          </p>
+        }
+        <div class="text-xs text-gray-600">
+          <p class="mb-1">Allowlist prefix — commands starting with it run unbounded from now on:</p>
+          <div class="space-y-1 max-h-40 overflow-auto">
+            @for (p of approval().prefixes; track p) {
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="approval-prefix" [value]="p" [checked]="p === approval().selectedPrefix"
+                       (change)="selectPrefix(p)" class="accent-blue-600">
+                <code class="bg-gray-100 px-1 rounded">{{ p }}</code>
+              </label>
+            }
+          </div>
+        </div>
+        @if (approval().remaining > 0) {
+          <p class="text-xs text-amber-700">
+            Without an answer the command runs with the normal timeout in
+            {{ approval().remaining }} s.
+          </p>
+        } @else {
+          <p class="text-xs text-gray-500">
+            No answer in time — the command runs with the normal timeout.
+          </p>
+        }
+        @if (approval().help.open) {
+          <div class="border rounded bg-gray-50">
+            <div class="flex items-center justify-between px-2 py-1 border-b bg-gray-100">
+              <span class="text-xs text-gray-600">
+                Help for <code class="bg-white px-1 rounded">{{ approval().help.name }}</code>
+                @if (approval().help.via) {
+                  <span class="text-gray-400"> · {{ approval().help.via }}</span>
+                }
+              </span>
+              <button type="button" (click)="closeHelp()" class="text-xs text-gray-500 hover:text-gray-800">Close</button>
+            </div>
+            @if (approval().help.loading) {
+              <p class="px-2 py-1 text-xs text-gray-500">Loading…</p>
+            } @else {
+              <pre class="px-2 py-1 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto">{{ approval().help.text }}</pre>
+            }
+            @if (approval().remaining > 0) {
+              <p class="px-2 pb-1 text-xs text-amber-700">
+                This approval may expire while you read.
+              </p>
+            }
+          </div>
+        }
+        <div class="flex flex-wrap gap-2">
+          <button type="button" (click)="showHelp()"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm"
+                  title="Show the manual page or --help output for this command">Show help</button>
+          <button type="button" (click)="answerApproval('ALLOW_ONCE')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow once</button>
+          <button type="button" (click)="answerApproval('ALLOW_SESSION')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Allow for this session</button>
+          <button type="button" (click)="answerApproval('ALLOW_FOREVER')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Always allow</button>
+          <button type="button" (click)="answerApproval('ALWAYS_ASK')"
+                  class="bg-amber-600 text-white hover:bg-amber-700 px-3 py-1.5 rounded text-sm"
+                  title="Run with the normal timeout and ask again next time, even if an allowlist entry would match">Always ask</button>
+          <button type="button" (click)="answerApproval('DENY')"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Deny</button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
+
+<!-- Round limit: the model wants more tool rounds than configured -->
+@if (roundLimit().open) {
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-lg flex flex-col">
+      <div class="px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Allow more tool rounds?</h2>
+      </div>
+      <div class="p-4 text-sm space-y-3">
+        <p class="text-gray-700">
+          The model has used all
+          <span class="font-semibold">{{ roundLimit().limit }}</span>
+          tool rounds and still wants to call tools.
+        </p>
+        <p class="text-xs text-gray-600">
+          Continue for up to
+          <span class="font-semibold">{{ roundLimit().offeredRounds }}</span>
+          more rounds, or stop and ask for a summary of what it found.
+        </p>
+        @if (roundLimit().remaining > 0) {
+          <p class="text-xs text-amber-700">
+            Without an answer the tools are withheld and the model summarizes in
+            {{ roundLimit().remaining }} s.
+          </p>
+        } @else {
+          <p class="text-xs text-gray-500">
+            No answer in time — the tools are withheld and the model summarizes.
+          </p>
+        }
+        <div class="flex flex-wrap gap-2">
+          <button type="button" (click)="answerRoundLimit('CONTINUE')"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded text-sm">Continue</button>
+          <button type="button" (click)="answerRoundLimit('STOP')"
+                  class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm">Stop and summarize</button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
+
+<!-- Manage all chats: mark for deletion, edit titles, download as Markdown -->
+@if (manage().open) {
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50"
+       (document:keydown.escape)="closeManage()">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-3xl flex flex-col max-h-[90vh]">
+      <div class="flex items-center justify-between px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">Manage chats</h2>
+        <button type="button" (click)="closeManage()" class="text-gray-400 hover:text-gray-700">✕</button>
+      </div>
+
+      <div class="flex-1 min-h-0 overflow-auto p-3">
+        <p class="text-xs text-gray-500 mb-2">
+          Edit a title to rename the chat, tick the box to mark it for deletion, or download it as Markdown.
+          Changes are applied when you click <span class="font-semibold">Apply</span>.
+        </p>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left text-xs text-gray-500 border-b">
+              <th class="py-1 pr-2 w-8" title="Mark for deletion">Del</th>
+              <th class="py-1 pr-2">Title</th>
+              <th class="py-1 pr-2 w-24">Messages</th>
+              <th class="py-1 w-24"></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of manage().rows; track row.id; let i = $index) {
+              <tr class="border-b last:border-b-0" [class]="row.del ? 'bg-red-50' : ''">
+                <td class="py-1 pr-2 align-middle">
+                  <input type="checkbox" [checked]="row.del" (change)="setRowDelete(i, $any($event.target).checked)"
+                         class="accent-red-600" [title]="'Mark ' + row.title + ' for deletion'">
+                </td>
+                <td class="py-1 pr-2">
+                  <input type="text" [ngModel]="row.title" (ngModelChange)="setRowTitle(i, $event)"
+                         [disabled]="row.del"
+                         class="w-full border rounded px-2 py-1 text-sm disabled:opacity-50"
+                         [class]="row.title !== row.originalTitle ? 'ring-1 ring-amber-400' : ''">
+                </td>
+                <td class="py-1 pr-2 text-xs text-gray-500 whitespace-nowrap">
+                  {{ row.messageCount + (row.messageCount === 1 ? ' msg' : ' msgs') }}
+                </td>
+                <td class="py-1 text-right">
+                  <button type="button" (click)="downloadConversation(row.id, row.title)"
+                          class="text-xs text-blue-600 hover:underline whitespace-nowrap"
+                          title="Download this chat as a Markdown file">⬇ .md</button>
+                </td>
+              </tr>
+            }
+            @if (manage().rows.length === 0) {
+              <tr>
+                <td colspan="4" class="py-2 text-xs text-gray-500">No saved chats.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
+        @if (manage().error) {
+          <span class="text-red-600">{{ manage().error }}</span>
+        } @else {
+          <span class="text-gray-500">{{ manageSummary() }}</span>
+        }
+        <div class="flex gap-2 text-sm">
+          <button type="button" (click)="closeManage()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
+          <button type="button" (click)="applyManage()" [disabled]="manage().busy || !manageDirty()"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">{{ manage().busy ? 'Applying…' : 'Apply' }}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
+
+<!-- Markdown editor, opened by double-clicking an answer -->
+@if (editor().open) {
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50"
+       (document:keydown.escape)="closeEditor()"
+       (document:keydown.control.enter)="$event.preventDefault(); saveEditor()"
+       (document:keydown.meta.enter)="$event.preventDefault(); saveEditor()">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-4xl flex flex-col max-h-[90vh]">
+      <div class="flex items-center justify-between px-4 py-2 border-b">
+        <h2 class="font-semibold text-gray-800 text-sm">
+          {{ editor().role === 'user' ? 'Edit message' : 'Edit Markdown' }}
+          @if (editor().tokens) {
+            <span class="ml-2 text-xs font-normal text-gray-500">({{ editor().tokens }}{{ editor().model ? ' · ' + editor().model : '' }})</span>
+          }
+        </h2>
+        <div class="flex items-center gap-2 text-sm">
+          <button type="button" (click)="toggleEditorPreview()" class="text-blue-600">{{ editor().preview ? 'Write' : 'Preview' }}</button>
+          <button type="button" (click)="closeEditor()" class="text-gray-400 hover:text-gray-700">✕</button>
+        </div>
+      </div>
+
+      <div class="flex-1 min-h-0 overflow-auto">
+        @if (!editor().preview) {
+          <textarea #editorText [ngModel]="editor().text" (ngModelChange)="setEditorText($event)"
+                    spellcheck="false"
+                    class="w-full h-[60vh] p-3 font-mono text-sm outline-none resize-none"
+                    placeholder="Markdown source…"></textarea>
+        } @else {
+          <div class="md p-4" [innerHTML]="markdownFor(editor().text)"></div>
+        }
+      </div>
+
+      <div class="flex items-center justify-between gap-3 px-4 py-2 border-t text-xs">
+        @if (editor().error) {
+          <span class="text-red-600">{{ editor().error }}</span>
+        } @else {
+          <span class="text-gray-500">
+            @if (editor().role === 'user') {
+              {{ editor().dbId ? 'Saving re-sends this message and removes everything after it · Ctrl/⌘+Enter' : 'This message is not stored yet — it cannot be saved' }}
+            } @else {
+              {{ editor().dbId ? 'Edit in the upper textarea · Saves to the chat history · Ctrl/⌘+Enter' : 'This answer is not stored yet — it cannot be saved' }}
+            }
+          </span>
+        }
+        <div class="flex gap-2 text-sm">
+          <button type="button" (click)="closeEditor()" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded">Cancel</button>
+          <button type="button" (click)="saveEditor()" [disabled]="editor().saving || !editor().dbId"
+                  class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">{{ editor().saving ? 'Saving…' : (editor().role === 'user' ? 'Save & resend' : 'Save') }}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+}

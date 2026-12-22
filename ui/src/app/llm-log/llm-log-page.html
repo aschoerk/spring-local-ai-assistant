@@ -1,0 +1,219 @@
+<div class="max-w-6xl mx-auto p-4 pb-16">
+
+  <!-- Header -->
+  <div class="flex items-start justify-between mb-4">
+    <div>
+      <h1 class="text-3xl font-bold text-gray-800">LLM communication log</h1>
+      <p class="text-sm text-gray-600 mt-1">
+        Requests and responses stored in this browser (IndexedDB, capped at 50 MB).
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <a href="/angular/settings"
+         class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">⚙ Settings</a>
+      <a href="/" class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm whitespace-nowrap">← Back to chat</a>
+    </div>
+  </div>
+
+  <!-- usage / actions -->
+  <div class="bg-white rounded-lg shadow p-3 mb-4 flex flex-wrap items-center gap-3 text-sm">
+    <div class="flex-1 min-w-[14rem]">
+      <div class="flex items-center justify-between text-xs text-gray-600 mb-1">
+        <span>{{ usageLabel() }}</span>
+        <span>{{ entries().length }} loaded</span>
+      </div>
+      <div class="h-2 bg-gray-200 rounded overflow-hidden">
+        <div class="h-full bg-blue-500" [style.width.%]="usagePercent()"></div>
+      </div>
+    </div>
+    <input [ngModel]="filter()" (ngModelChange)="filter.set($event)"
+           class="border rounded px-2 py-1.5 flex-1 min-w-[12rem]"
+           placeholder="Filter by text, model or conversation…"/>
+    <button type="button" (click)="reload()" [disabled]="loading()"
+            class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">↻ Reload</button>
+    <button type="button" (click)="loadMore()" [disabled]="!hasMore() || loading()"
+            class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Load more</button>
+    <button type="button" (click)="clearAll()"
+            class="bg-red-600 text-white hover:bg-red-700 px-3 py-1.5 rounded">Clear log</button>
+  </div>
+
+  @if (error()) {
+    <div class="mb-4 text-sm rounded p-3 bg-red-50 text-red-800 border border-red-200">{{ error() }}</div>
+  }
+
+  <!-- entries -->
+  <div class="space-y-2">
+    @for (entry of filtered(); track entry.id) {
+      <div class="bg-white rounded-lg shadow overflow-hidden">
+        <button type="button" (click)="toggle(entry)"
+                class="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-gray-50">
+          <span>{{ entry.status === 'ok' ? '✅' : (entry.status === 'aborted' ? '⏹' : '⚠️') }}</span>
+          <span class="text-xs text-gray-500 whitespace-nowrap">{{ formatTime(entry.ts) }}</span>
+          <span class="text-xs text-gray-400 whitespace-nowrap">{{ entry.durationMs != null ? entry.durationMs + ' ms' : '' }}</span>
+          <span class="text-xs font-mono text-gray-600 whitespace-nowrap">{{ entry.model || '' }}</span>
+          <span class="flex-1 min-w-0 truncate text-sm text-gray-800">{{ entry.request?.message }}</span>
+          <span class="text-xs text-gray-400 whitespace-nowrap">{{ entry.response?.content ? entry.response?.content?.length + ' chars' : '' }}</span>
+          <span class="text-gray-400">{{ entry.open ? '▾' : '▸' }}</span>
+        </button>
+
+        <!-- The answer stays visible while collapsed, so logged responses are obvious. -->
+        @if (!entry.open && entry.response?.content) {
+          <div class="px-3 pb-2 -mt-1">
+            <div class="text-xs text-gray-500 line-clamp-2 whitespace-pre-wrap break-words">{{ (entry.response?.content || '').slice(0, 300) }}</div>
+          </div>
+        }
+
+        @if (entry.open) {
+          <div class="border-t px-3 py-3 text-sm space-y-3">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Request</div>
+                <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto">{{ requestSummary(entry.request) }}</pre>
+              </div>
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Usage</div>
+                <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto">{{ pretty(entry.response?.usage) }}</pre>
+              </div>
+            </div>
+
+            @if (entry.response?.headers) {
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">
+                  Response headers
+                  <span class="ml-1 normal-case font-normal text-gray-400">{{ entry.response?.status ? 'HTTP ' + entry.response?.status : '' }}</span>
+                </div>
+                <pre class="bg-gray-50 border rounded p-2 text-xs whitespace-pre-wrap break-words max-h-48 overflow-auto">{{ pretty(entry.response?.headers) }}</pre>
+              </div>
+            }
+
+            @if (entry.rounds.length) {
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Provider requests</div>
+                <div class="space-y-1">
+                  @for (round of entry.rounds; track $index) {
+                    <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                      <button type="button" (click)="toggleRound(entry, round)"
+                              class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                        <span class="font-semibold">round {{ round.round || ($index + 1) }}</span>
+                        <span class="text-gray-500">{{ round.method || 'POST' }}</span>
+                        <span class="flex-1 truncate text-gray-500">{{ round.url }}</span>
+                        <span class="text-gray-400">{{ round.open ? '▾' : '▸' }}</span>
+                      </button>
+                      @if (round.open) {
+                        <div class="px-2 pb-2 space-y-2">
+                          <div>
+                            <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">Headers</div>
+                            <pre class="bg-white border rounded p-2 whitespace-pre-wrap break-words text-gray-600 max-h-40 overflow-auto">{{ pretty(round.headers) }}</pre>
+                          </div>
+                          @if (round.items.length) {
+                            <div>
+                              <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">
+                                Input sent to the model
+                                <span class="normal-case font-normal">(what the model sees, in order)</span>
+                              </div>
+                              <div class="bg-white border rounded divide-y">
+                                @for (item of round.items; track $index) {
+                                  <div class="px-2 py-1">
+                                    <div class="flex items-center gap-2">
+                                      <span class="font-semibold"
+                                            [class]="item.kind === 'function_call_output' ? 'text-green-700'
+                                              : (item.kind === 'function_call' ? 'text-blue-700' : 'text-gray-700')">{{ item.label }}</span>
+                                      <span class="text-gray-400">{{ item.chars }} chars</span>
+                                    </div>
+                                    <pre class="mt-0.5 whitespace-pre-wrap break-words text-gray-600 max-h-40 overflow-auto">{{ item.preview }}</pre>
+                                  </div>
+                                }
+                              </div>
+                            </div>
+                          }
+                          <div>
+                            <div class="text-[0.65rem] font-semibold text-gray-400 uppercase mb-0.5">Body</div>
+                            <pre class="bg-white border rounded p-2 whitespace-pre-wrap break-words text-gray-600 max-h-96 overflow-auto">{{ pretty(round.body) }}</pre>
+                          </div>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (entry.response?.thinking) {
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Thinking</div>
+                <pre class="bg-purple-50 border border-purple-200 rounded p-2 text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto">{{ entry.response?.thinking }}</pre>
+              </div>
+            }
+
+            @if (entry.raws.length) {
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Provider responses (raw SSE)</div>
+                <div class="space-y-1">
+                  @for (raw of entry.raws; track $index) {
+                    <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                      <button type="button" (click)="toggleRaw(entry, raw)"
+                              class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                        <span class="font-semibold">round {{ raw.round || ($index + 1) }}</span>
+                        <span class="flex-1 truncate text-gray-500">{{ raw.text.length }} chars{{ raw.truncated ? ' (truncated)' : '' }}</span>
+                        <span class="text-gray-400">{{ raw.open ? '▾' : '▸' }}</span>
+                      </button>
+                      @if (raw.open) {
+                        <pre class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-96 overflow-auto">{{ raw.text }}</pre>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (entry.tools.length) {
+              <div>
+                <div class="text-xs font-semibold text-gray-500 uppercase mb-1">
+                  Tool calls
+                  <span class="ml-1 normal-case font-normal text-gray-400">
+                    (each result is sent back to the model as a function_call_output in the next request)
+                  </span>
+                </div>
+                <div class="space-y-1">
+                  @for (tool of entry.tools; track $index) {
+                    <div class="border rounded bg-gray-50 text-xs overflow-hidden">
+                      <button type="button" (click)="toggleTool(entry, tool)"
+                              class="w-full flex items-center gap-2 px-2 py-1 text-left hover:bg-gray-100">
+                        <span>{{ tool.ok === false ? '⚠️' : '✅' }}</span>
+                        <code class="font-semibold">{{ tool.name }}</code>
+                        <span class="flex-1 truncate text-gray-500">{{ tool.arguments }}</span>
+                        <span class="text-gray-400">{{ tool.durationMs != null ? tool.durationMs + ' ms' : '' }}</span>
+                        <span class="text-gray-400">{{ tool.open ? '▾' : '▸' }}</span>
+                      </button>
+                      @if (tool.open) {
+                        <pre class="px-2 pb-2 whitespace-pre-wrap break-words text-gray-600 max-h-64 overflow-auto">{{ fullToolResult(entry, tool) }}</pre>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            <div>
+              <div class="text-xs font-semibold text-gray-500 uppercase mb-1">Response</div>
+              @if (entry.response?.error) {
+                <div class="text-red-700 bg-red-50 border border-red-200 rounded p-2 text-xs mb-2">{{ entry.response?.error }}</div>
+              }
+              <div class="border rounded p-2 max-h-96 overflow-auto" [innerHTML]="markdownFor(entry)"></div>
+            </div>
+
+            <div class="flex justify-end">
+              <button type="button" (click)="removeEntry(entry)" class="text-xs text-red-600 hover:underline">Delete entry</button>
+            </div>
+          </div>
+        }
+      </div>
+    }
+
+    @if (filtered().length === 0) {
+      <div class="bg-white rounded-lg shadow p-4 text-sm text-gray-500">
+        No log entries yet. Chat with the assistant and the requests/responses will appear here.
+      </div>
+    }
+  </div>
+</div>

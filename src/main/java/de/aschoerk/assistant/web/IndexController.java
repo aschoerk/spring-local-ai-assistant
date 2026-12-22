@@ -18,6 +18,10 @@ import java.nio.charset.StandardCharsets;
 /**
  * Serves the chat page and hands the freshly generated API token to the first browser.
  *
+ * <p>The page is the Angular bundle's index file, the same one {@code /angular/} serves.
+ * Its {@code <base href="/angular/">} makes the bundle's asset URLs resolve under
+ * {@code /angular/} and the router see an empty path, which is the chat route.</p>
+ *
  * <p>When this process generated the token (no {@code API_TOKEN}, no existing token file),
  * the first {@code GET /} injects a script that stores it in {@code localStorage}. The claim
  * is consumed by that request, so only one browser gets it automatically. A token read from
@@ -30,7 +34,7 @@ import java.nio.charset.StandardCharsets;
 @RestController
 public class IndexController {
 
-    private static final String RESOURCE = "static/index.html";
+    private static final String RESOURCE = "static/angular/index.html";
     private static final String HEAD_END = "</head>";
 
     private final ApiTokenProvider tokens;

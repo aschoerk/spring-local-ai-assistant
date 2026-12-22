@@ -71,6 +71,30 @@ final class ConversationItems {
         return call;
     }
 
+    /**
+     * Replays a reasoning item of an earlier round. The item is passed through as the
+     * provider returned it: with {@code store: false} its {@code encrypted_content} is
+     * the only replayable form of the chain of thought, and the provider rejects a
+     * reasoning item whose fields were altered.
+     */
+    static Map<String, Object> reasoningItem(Map<String, Object> item) {
+        return new LinkedHashMap<>(item);
+    }
+
+    /**
+     * The output of a tool call that was not executed because the user steered the answer
+     * in another direction. The call still has to be answered — an unanswered
+     * {@code function_call} makes the next request invalid — so it gets an output saying
+     * that it was skipped.
+     */
+    static Map<String, Object> skippedCallOutput(ToolCallDraft draft, String steer) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("type", "function_call_output");
+        output.put("call_id", draft.resolvedId());
+        output.put("output", "Not executed: the user interrupted this answer and said: " + steer);
+        return output;
+    }
+
     /** A stored tool call replayed as a {@code function_call} input item. */
     static Map<String, Object> functionCallItem(ChatAnswer.ToolCallRecord record) {
         Map<String, Object> call = new LinkedHashMap<>();

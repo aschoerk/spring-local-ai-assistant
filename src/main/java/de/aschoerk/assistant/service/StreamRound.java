@@ -13,6 +13,17 @@ final class StreamRound {
 
     final StringBuilder text = new StringBuilder();
     final Map<Integer, ToolCallDraft> toolCalls = new LinkedHashMap<>();
+    /**
+     * The reasoning items of this round, in stream order, keyed by item id so a repeated
+     * item (the final {@code response} repeats what already streamed) replaces the
+     * earlier, incomplete version instead of being collected twice.
+     *
+     * <p>These are kept because the model's chain of thought is otherwise lost between
+     * rounds: the next request replays them as input items, so the model still knows why
+     * it was doing what it was doing. With {@code store: false} the replayable form is
+     * the item as received, {@code encrypted_content} included.</p>
+     */
+    final Map<String, Map<String, Object>> reasoningItems = new LinkedHashMap<>();
     /** Images, audio and video the model produced in this round. */
     final List<GeneratedMedia> media = new ArrayList<>();
     /** Identity keys of {@link #media}, so a repeated item is not collected twice. */

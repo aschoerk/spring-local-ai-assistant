@@ -22,6 +22,9 @@ import java.util.Map;
  *       without the timeout ({@code id}, {@code command}, {@code segment},
  *       {@code separator}, {@code prefix}, {@code prefixes}, {@code timeoutSeconds});
  *       answer it with {@code POST /api/shell/approvals/{id}}</li>
+ *   <li>{@code steer} – a message the user queued with {@code POST /api/steer/{conversationId}}
+ *       was taken into the running answer ({@code text}, {@code skipped} = tool calls of
+ *       the round that were answered as not executed)</li>
  * </ul>
  */
 @FunctionalInterface

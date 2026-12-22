@@ -12,30 +12,23 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const nodeModules = resolve(here, '..', 'node_modules');
 
 const vendor = {
-  'https://cdn.tailwindcss.com': null, // styling only; not needed for behaviour
   'https://cdn.jsdelivr.net/npm/marked@12/marked.min.js':
     resolve(nodeModules, 'marked/lib/marked.umd.js'),
   'https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js':
     resolve(nodeModules, 'dompurify/dist/purify.min.js'),
-  'https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js':
-    resolve(nodeModules, 'alpinejs/dist/cdn.min.js'),
 };
 
-/** Replaces the CDN scripts with local copies (or an empty script for Tailwind). */
+/** Replaces the CDN scripts (marked, DOMPurify) with local copies. */
 export async function installCdnRoutes(page) {
   for (const [url, file] of Object.entries(vendor)) {
     await page.route(url, async (route) => {
-      if (!file) {
-        await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
-        return;
-      }
       const body = await readFile(file);
       await route.fulfill({ status: 200, contentType: 'text/javascript', body });
     });
   }
 }
 
-/** The Monaco AMD loader URL that changes.html requests. */
+/** The Monaco AMD loader URL that the changes page requests. */
 export const MONACO_LOADER_URL =
   'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js';
 
@@ -130,6 +123,25 @@ export function sseBody(frames) {
     .join('');
 }
 
+/** Default SSE frames of POST /api/shell-test/run: plan, then a result. */
+export function defaultShellTestFrames(body) {
+  const command = (body && body.command) || 'ls -la';
+  return [
+    {
+      event: 'plan',
+      data: {
+        command,
+        singleCommand: true,
+        suggestedPrefix: command.split(' ')[0],
+        prefixCandidates: [command.split(' ')[0]],
+        segments: [{ text: command, separator: '' }],
+        allowlisted: false,
+      },
+    },
+    { event: 'result', data: { result: 'mock output\n', durationMs: 42 } },
+  ];
+}
+
 /** Creates the in-memory API state used by the mock. */
 export function createState(overrides = {}) {
   return {
@@ -167,6 +179,11 @@ export function createState(overrides = {}) {
       fetchDenylist: '',
       ...(overrides.tools || {}),
     },
+    allowlist: {
+      session: overrides.allowlist?.session || [],
+      forever: overrides.allowlist?.forever || [],
+      alwaysAsk: overrides.allowlist?.alwaysAsk || [],
+    },
     changes: {
       files: overrides.changes?.files || [],
       diffs: overrides.changes?.diffs || {},
@@ -177,6 +194,25 @@ export function createState(overrides = {}) {
     frames: overrides.frames || defaultFrames,
     streamDelayMs: overrides.streamDelayMs || 0,
     pendingApprovals: overrides.pendingApprovals || [],
+    shellTestInfo: {
+      shellEnabled: true,
+      allowedBasePath: '/tmp/shared',
+      allowedBasePathExists: true,
+      shellTimeoutSeconds: 60,
+      shellMaxOutputChars: 20000,
+      approvalTimeoutSeconds: 120,
+      shellSandbox: true,
+      sandboxAvailable: true,
+      configProtectionDisabled: false,
+      configDir: '',
+      protectedFiles: [],
+      persistentAllowlist: [],
+      sessionAllowlist: [],
+      alwaysAsk: [],
+      ...(overrides.shellTestInfo || {}),
+    },
+    shellTestFrames: overrides.shellTestFrames || defaultShellTestFrames,
+    shellTestDelayMs: overrides.shellTestDelayMs || 0,
     pendingRounds: overrides.pendingRounds || [],
     unauthorized: overrides.unauthorized || false,
     nextMessageId: overrides.nextMessageId || 1000,
@@ -237,8 +273,71 @@ export async function mockApi(page, state) {
         latencyMs: 5,
       });
     }
+    if (method === 'PUT' && path === '/api/settings') {
+      const { apiKey, ...rest } = body || {};
+      state.settings = {
+        ...state.settings,
+        ...rest,
+        apiKeyConfigured: state.settings.apiKeyConfigured || !!apiKey,
+      };
+      return json(route, 200, state.settings);
+    }
+    if (method === 'PUT' && path === '/api/settings/tools') {
+      state.tools = { ...state.tools, ...(body || {}) };
+      return json(route, 200, state.tools);
+    }
+    if (method === 'POST' && path === '/api/settings/test-provider') {
+      return json(route, 200, {
+        ok: true,
+        provider: state.settings.provider,
+        baseUrl: (body && body.baseUrl) || state.settings.baseUrl,
+        latencyMs: 7,
+        modelCount: state.settings.models.length,
+        models: state.settings.models,
+      });
+    }
+    if (method === 'POST' && path === '/api/settings/test-model') {
+      return json(route, 200, {
+        ok: true,
+        provider: state.settings.provider,
+        baseUrl: state.settings.baseUrl,
+        model: (body && body.model) || state.settings.model,
+        latencyMs: 9,
+        reply: 'OK',
+      });
+    }
+    if (method === 'POST' && path === '/api/settings/tools/test-search') {
+      return json(route, 200, {
+        ok: true,
+        latencyMs: 11,
+        baseUrl: state.tools.searchBaseUrl,
+        preview: '1. Spring Boot — https://example.org/spring',
+      });
+    }
     if (method === 'GET' && path === '/api/shell/allowlist') {
-      return json(route, 200, { session: [], forever: [], alwaysAsk: [] });
+      return json(route, 200, state.allowlist);
+    }
+    if (method === 'POST' && path === '/api/shell/allowlist') {
+      const prefix = body && body.prefix;
+      const scope = (body && body.scope) || 'session';
+      if (!prefix || /[|&;<>`$()]/.test(prefix)) {
+        return json(route, 400, { error: 'A prefix must be one command part.' });
+      }
+      if (scope === 'always-ask') {
+        state.allowlist.alwaysAsk = [...new Set([...state.allowlist.alwaysAsk, prefix])];
+      } else if (scope === 'forever') {
+        state.allowlist.forever = [...new Set([...state.allowlist.forever, prefix])];
+      } else {
+        state.allowlist.session = [...new Set([...state.allowlist.session, prefix])];
+      }
+      return json(route, 200, state.allowlist);
+    }
+    if (method === 'DELETE' && path === '/api/shell/allowlist') {
+      const prefix = url.searchParams.get('prefix');
+      const scope = url.searchParams.get('scope') || 'session';
+      const key = scope === 'always-ask' ? 'alwaysAsk' : scope === 'forever' ? 'forever' : 'session';
+      state.allowlist[key] = state.allowlist[key].filter((p) => p !== prefix);
+      return json(route, 200, state.allowlist);
     }
     if (method === 'PUT' && path === '/api/settings/model') {
       const model = body && body.model;
@@ -376,6 +475,21 @@ export async function mockApi(page, state) {
       return route.fulfill({ status: 204, body: '' });
     }
 
+    // ---- shell test page
+    if (method === 'GET' && path === '/api/shell-test/info') {
+      return json(route, 200, state.shellTestInfo);
+    }
+    if (method === 'POST' && path === '/api/shell-test/run') {
+      if (state.shellTestDelayMs) {
+        await new Promise((r) => setTimeout(r, state.shellTestDelayMs));
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody(state.shellTestFrames(body || {})),
+      });
+    }
+
     // ---- shell approval
     if (method === 'GET' && path === '/api/shell/help') {
       return json(route, 200, { text: 'git help text', via: 'man' });
@@ -386,6 +500,9 @@ export async function mockApi(page, state) {
     if (method === 'GET' && path === '/api/rounds') {
       return json(route, 200, state.pendingRounds || []);
     }
+    if (method === 'POST' && /^\/api\/rounds\/[^/]+$/.test(path)) {
+      return json(route, 200, { ok: true, decision: (body && body.decision) || 'STOP' });
+    }
     if (method === 'POST' && /^\/api\/shell\/approvals\/[^/]+$/.test(path)) {
       return json(route, 200, { ok: true, decision: body && body.decision });
     }
@@ -394,17 +511,14 @@ export async function mockApi(page, state) {
   });
 }
 
-/** Waits until Alpine has initialised the page (the root component has its data stack). */
+/** Waits until the Angular chat page has rendered its first view. */
 export async function waitForApp(page) {
-  await page.waitForFunction(() => {
-    const root = document.querySelector('[x-data]');
-    return !!(root && root._x_dataStack && root._x_dataStack.length);
-  });
+  await page.waitForSelector('app-chat-page #messages');
 }
 
 /**
- * Narrows a locator to visible elements. Each message renders both a user and an
- * assistant section (one hidden via x-show), so text can match twice in the DOM.
+ * Narrows a locator to visible elements. Kept for the specs that narrow a locator to
+ * what the user can see; the Angular page renders only the visible branch of a message.
  */
 export function vis(locator) {
   return locator.filter({ visible: true });

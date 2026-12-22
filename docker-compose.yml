@@ -5,7 +5,7 @@
 #   docker compose up --build
 #
 #   app        http://localhost:4300           (chat UI)
-#   app        http://localhost:4300/settings.html
+#   app        http://localhost:4300/angular/settings
 #   app        localhost:5005                  (JDWP remote debugging)
 #   SearXNG    http://localhost:8888           (JSON API enabled)
 #   WireMock   http://localhost:9100/v1/models (mock model API)

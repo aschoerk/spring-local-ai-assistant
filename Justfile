@@ -28,7 +28,7 @@ docker-up:
     DEBUG_PORT={{debug_port}} {{compose}} up --build --detach
     @echo
     @echo "chat       http://localhost:4300"
-    @echo "settings   http://localhost:4300/settings.html"
+    @echo "settings   http://localhost:4300/angular/settings"
     @echo "searxng    http://localhost:8888"
     @echo "wiremock   http://localhost:9100/v1/models"
     @echo "debug      localhost:{{debug_port}} (agentlib:jdwp, suspend=n)"
@@ -173,8 +173,13 @@ compile:
 ui-install:
     cd e2e && npm install --no-audit --no-fund
 
+# Build the Angular UI into src/main/resources/static/angular.
+ui-build:
+    cd ui && npm install --no-audit --no-fund && npm run build
+
 # Run the Playwright UI tests against the static pages (no Java app needed).
-ui-test:
+# The tests serve the built Angular bundle, so it is rebuilt first.
+ui-test: ui-build
     cd e2e && npx playwright test
 
 # Run the UI tests headed and open the HTML report afterwards.

@@ -76,6 +76,10 @@ final class ResponsesStreamClient {
         // Nothing is kept provider-side: every round carries the whole conversation, so no
         // previous_response_id is needed and no conversation data lingers at the provider.
         body.put("store", false);
+        // With store=false the reasoning items are only replayable if the provider hands
+        // out their encrypted form; without it the chain of thought of a round is lost
+        // and the next round has to re-derive its plan.
+        body.put("include", List.of("reasoning.encrypted_content"));
         body.put("temperature", active.temperature());
         // OpenRouter additionally reports the actual charge (including cache discounts).
         // The flag is OpenRouter-specific, so only send it there.

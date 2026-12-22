@@ -16,3 +16,9 @@ chat-history*.db
 e2e/node_modules/
 e2e/test-results/
 e2e/playwright-report/
+# Angular build output (built from ui/ into the static resources, `npm run build` in ui/)
+src/main/resources/static/angular/
+# Angular dependencies and local build cache
+ui/node_modules/
+ui/.angular/
+ui/dist/

@@ -797,4 +797,165 @@ class ChatServiceWireMockTest {
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("not in the list of available models");
     }
+
+    /**
+     * The chain of thought of a round is replayed into the next request. With
+     * {@code store: false} the only replayable form is the encrypted one, so the request
+     * has to ask for it and the item has to be passed through unchanged.
+     */
+    @Test
+    void reasoningOfARoundIsReplayedIntoTheNextRequest(WireMockRuntimeInfo wm,
+                                                       @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"check the machine first "}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"check the machine first"}],"encrypted_content":"ENCRYPTED-BLOB"}}
+
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-r1","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"8 cores"}
+
+                data: {"type":"response.completed","response":{"id":"resp-r2","status":"completed","usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.streamChat(List.of(), "which cpu?", (type, data) -> { }).content())
+            .isEqualTo("8 cores");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"include\":[\"reasoning.encrypted_content\"]")));
+        // The second request replays the reasoning item verbatim, ahead of the call.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"reasoning\""))
+            .withRequestBody(containing("\"encrypted_content\":\"ENCRYPTED-BLOB\""))
+            .withRequestBody(containing("\"id\":\"rs_1\"")));
+    }
+
+    /**
+     * A message the user sends while the answer is running cuts the tool round short: the
+     * call in progress is executed, the remaining calls of that round are answered as
+     * skipped, and the next round reads the steer instead of the plan the model made
+     * before it.
+     */
+    @Test
+    void aSteerSkipsTheRemainingCallsOfTheRoundAndReachesTheModel(WireMockRuntimeInfo wm,
+                                                                 @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-s1","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("stop, look at the memory instead"))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"memory is fine"}
+
+                data: {"type":"response.completed","response":{"id":"resp-s2","status":"completed","usage":{"input_tokens":9,"output_tokens":3,"total_tokens":12}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> events = new ArrayList<>();
+        ChatEventListener listener = new ChatEventListener() {
+            @Override
+            public void onEvent(String type, Map<String, Object> data) {
+                events.add(type);
+                if ("tool-result".equals(type)) {
+                    // The user types while the first tool runs.
+                    service.steers().steer("conv-steer", "stop, look at the memory instead");
+                }
+            }
+
+            @Override
+            public boolean interactive() {
+                return true;
+            }
+        };
+
+        ChatAnswer answer = service.streamChat(List.of(), "which cpu?", listener, "conv-steer");
+
+        assertThat(answer.content()).isEqualTo("memory is fine");
+        // Only the call that was already running was executed.
+        assertThat(answer.toolCalls()).hasSize(1);
+        assertThat(answer.toolCalls().get(0).callId()).isEqualTo("call_1");
+        assertThat(events).contains("steer");
+        // The skipped call is answered so the next request stays valid, and the steer is
+        // in the input the model reads.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_2\""))
+            .withRequestBody(containing("Not executed"))
+            .withRequestBody(containing("stop, look at the memory instead")));
+    }
+
+    /**
+     * A steer that arrives while the model is writing its final answer is not dropped: it
+     * gets one more round, and the text already written stays in the conversation.
+     */
+    @Test
+    void aSteerDuringTheFinalAnswerGetsAnotherRound(WireMockRuntimeInfo wm,
+                                                    @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-l1","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"8 cores, "}
+
+                data: {"type":"response.completed","response":{"id":"resp-l2","status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("and the memory?"))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"64 GB"}
+
+                data: {"type":"response.completed","response":{"id":"resp-l3","status":"completed","usage":{"input_tokens":6,"output_tokens":2,"total_tokens":8}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        boolean[] steered = {false};
+        ChatEventListener listener = (type, data) -> {
+            // The user types while the final answer is streaming.
+            if ("delta".equals(type) && !steered[0]) {
+                steered[0] = true;
+                service.steers().steer("conv-late", "and the memory?");
+            }
+        };
+
+        ChatAnswer answer = service.streamChat(List.of(), "which cpu?", listener, "conv-late");
+
+        assertThat(answer.content()).isEqualTo("8 cores, 64 GB");
+        verify(3, postRequestedFor(urlPathEqualTo("/v1/responses")));
+        // The text the model had already written is replayed before the steer.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("8 cores, "))
+            .withRequestBody(containing("and the memory?")));
+    }
 }
