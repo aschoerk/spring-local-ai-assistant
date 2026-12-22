@@ -340,11 +340,17 @@
           </label>
         </div>
       </div>
-      <button type="button" (click)="send()" [disabled]="streaming() || uploading()"
-              class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">Send</button>
       @if (streaming()) {
+        <!-- While an answer runs, the input steers it: the server reads the text before
+             its next tool call, so the model changes course without a new question. -->
+        <button type="button" (click)="steer()" [disabled]="uploading() || !input().trim()"
+                title="Send this into the running answer — the model reads it before its next tool call"
+                class="bg-amber-600 text-white px-4 py-2 rounded hover:bg-amber-700 disabled:opacity-50">Steer</button>
         <button type="button" (click)="stop()"
                 class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">Stop</button>
+      } @else {
+        <button type="button" (click)="send()" [disabled]="streaming() || uploading()"
+                class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">Send</button>
       }
     </div>
 

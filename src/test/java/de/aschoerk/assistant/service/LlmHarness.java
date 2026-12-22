@@ -32,6 +32,7 @@ final class LlmHarness {
     private final ProviderProbeService probe;
     private final ModelPricingService pricing;
     private final RoundLimitService roundLimit;
+    private final SteerService steers;
     private final ChatService chat;
 
     LlmHarness(AppProperties props,
@@ -55,13 +56,19 @@ final class LlmHarness {
             angularTools, shellTools, attachmentTools);
         SystemPromptBuilder prompts = new SystemPromptBuilder(props, tools);
         this.roundLimit = new RoundLimitService(props);
+        this.steers = new SteerService();
         this.chat = new ChatService(settings, pricing, tools, prompts, http, props,
-            new ModelCapabilityService(probe), roundLimit);
+            new ModelCapabilityService(probe), roundLimit, steers);
     }
 
     /** The round-limit question service, so a test can answer a pending question. */
     RoundLimitService roundLimit() {
         return roundLimit;
+    }
+
+    /** The steer queue, so a test can send a message into a running answer. */
+    SteerService steers() {
+        return steers;
     }
 
     AiSettings current() {

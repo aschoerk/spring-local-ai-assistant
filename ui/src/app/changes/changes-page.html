@@ -1,6 +1,8 @@
-<div class="max-w-7xl mx-auto p-4 pb-16">
+<!-- The page is one viewport tall: the header and the token form keep their natural
+     height, the diff column takes the rest, and the Monaco editor fills that column. -->
+<div class="p-4 flex flex-col h-dvh overflow-y-auto">
 
-  <div class="flex items-start justify-between mb-6">
+  <div class="flex items-start justify-between mb-6 shrink-0">
     <div>
       <h1 class="text-3xl font-bold text-gray-800">File changes</h1>
       <p class="text-sm text-gray-600 mt-1">
@@ -16,7 +18,7 @@
 
   <!-- API token, shared with the other pages via localStorage -->
   @if (!apiToken()) {
-    <section class="bg-white rounded-lg shadow p-4 mb-5">
+    <section class="bg-white rounded-lg shadow p-4 mb-5 shrink-0">
       <h2 class="font-semibold text-gray-800 mb-2 text-sm">API token</h2>
       <div class="flex items-center gap-2 text-sm">
         <input [ngModel]="apiToken()" (ngModelChange)="apiToken.set($event)" (change)="saveApiToken()"
@@ -28,10 +30,12 @@
     </section>
   }
 
-  <div class="grid grid-cols-1 lg:grid-cols-[18rem_1fr] gap-4 items-start">
+  <div class="changes-layout grid gap-4 lg:gap-1 flex-1 min-h-0"
+       [style.--sidebar-width]="sidebarWidth() + 'px'">
 
-    <!-- tracked files -->
-    <aside class="bg-white rounded-lg shadow p-3">
+    <!-- tracked files: scrolls inside its column instead of growing the page -->
+    <aside #sidebar
+           class="bg-white rounded-lg shadow p-3 min-h-0 overflow-y-auto max-h-[40vh] lg:max-h-none">
       <div class="flex items-center justify-between mb-2">
         <h2 class="font-semibold text-gray-800 text-sm">Changed files</h2>
         <button type="button" (click)="loadList()" title="Reload"
@@ -58,9 +62,15 @@
       </ul>
     </aside>
 
-    <!-- diff -->
-    <main class="bg-white rounded-lg shadow p-4">
-      <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
+    <!-- Drag the right edge of the file list. Only from lg up, where the page is a row;
+         below lg the list is full width and there is nothing to drag. -->
+    <div class="sidebar-handle hidden lg:block w-2 self-stretch rounded"
+         title="Drag to resize the file list"
+         (pointerdown)="startSidebarDrag($event, sidebar)"></div>
+
+    <!-- diff: a column, so the editor below the toolbar takes the remaining height -->
+    <main class="bg-white rounded-lg shadow p-4 flex flex-col min-h-0">
+      <div class="flex items-center justify-between mb-3 gap-2 flex-wrap shrink-0">
         <div class="min-w-0">
           <h2 class="font-semibold text-gray-800 text-sm font-mono truncate">{{ selected() || 'Select a file' }}</h2>
           @if (diff()) {
@@ -80,11 +90,11 @@
       </div>
 
       @if (error()) {
-        <div class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2">{{ error() }}</div>
+        <div class="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-2 shrink-0">{{ error() }}</div>
       }
 
       @if (!diff() && !error()) {
-        <div class="text-sm text-gray-500">Pick a file on the left to see its diff.</div>
+        <div class="text-sm text-gray-500 shrink-0">Pick a file on the left to see its diff.</div>
       }
 
       <!-- Kept in the DOM and hidden rather than removed: the Monaco editor is created

@@ -16,6 +16,16 @@ import {
   loadMonaco,
   queueRender,
 } from './monaco';
+import { loadPanelSizes, savePanelSize } from '../chat/panel-sizes';
+
+/** The width the file list had before it became draggable, 18rem. */
+const SIDEBAR_DEFAULT_WIDTH = 288;
+const SIDEBAR_MIN_WIDTH = 160;
+const SIDEBAR_MAX_WIDTH = 640;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
 
 @Component({
   selector: 'app-changes-page',
@@ -24,11 +34,29 @@ import {
   templateUrl: './changes-page.html',
   styles: [
     `
+      /* The editor takes whatever height the diff column has left over, so it grows
+         and shrinks with the window. 12rem is the floor for a very short viewport;
+         below that the page scrolls instead of squeezing the comparison to nothing. */
       #diff {
-        height: 70vh;
-        min-height: 24rem;
+        flex: 1 1 0;
+        min-height: 12rem;
         border: 1px solid #e5e7eb;
         border-radius: 0.375rem;
+        overflow: hidden;
+      }
+
+      /* The file list: 18rem unless the user dragged its handlebar out. The row layout
+         only applies from lg up; below lg the list sits above the diff, full width and
+         capped by max-h-[40vh] so it cannot push the editor off the screen. */
+      .changes-layout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+      @media (min-width: 64rem) {
+        .changes-layout {
+          grid-template-columns: var(--sidebar-width, 18rem) 0.5rem minmax(0, 1fr);
+          grid-template-rows: minmax(0, 1fr);
+        }
       }
     `,
   ],
@@ -42,6 +70,8 @@ export class ChangesPage implements OnInit {
   readonly diff = signal<FileDiff | null>(null);
   readonly error = signal('');
   readonly sideBySide = signal(true);
+  /** Width of the file list in px; the grid reads it through --sidebar-width. */
+  readonly sidebarWidth = signal(SIDEBAR_DEFAULT_WIDTH);
 
   private monacoReady = false;
 
@@ -50,6 +80,10 @@ export class ChangesPage implements OnInit {
 
   ngOnInit(): void {
     this.apiToken.set(this.api.readToken());
+    const stored = loadPanelSizes()['sidebar']?.w;
+    if (stored !== undefined) {
+      this.sidebarWidth.set(clamp(stored, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH));
+    }
     // The AMD loader is asynchronous; load Monaco while the list is fetched.
     void this.loadList();
     loadMonaco().then(
@@ -110,6 +144,32 @@ export class ChangesPage implements OnInit {
   toggleSideBySide(): void {
     this.sideBySide.update((v) => !v);
     this.renderDiff();
+  }
+
+  /**
+   * Drags the file list's right edge. The handlebar is an ordinary element, so the
+   * pointer events arrive here; the width is clamped to the two bounds and stored on
+   * release.
+   */
+  startSidebarDrag(ev: PointerEvent, aside: HTMLElement): void {
+    if (!aside) return;
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startWidth = aside.getBoundingClientRect().width;
+    const onMove = (e: PointerEvent) => {
+      this.sidebarWidth.set(
+        clamp(Math.round(startWidth + (e.clientX - startX)), SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      savePanelSize('sidebar', { w: this.sidebarWidth() });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   async accept(path: string): Promise<void> {

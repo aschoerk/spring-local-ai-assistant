@@ -160,6 +160,35 @@ test('the header shows the file, its status and the language', async ({ page }) 
   await expect(page.getByText('modified · java')).toBeVisible();
 });
 
+test('the editor fills the height the page leaves, at any window size', async ({ page }) => {
+  await mockApi(page, withChanges());
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
+  await page.getByText('src/main/Foo.java').click();
+  await expect(page.locator('#diff')).toBeVisible();
+
+  // p-4 on the page and p-4 on the diff card: 16px each.
+  const boxOf = async (selector) => {
+    const b = await page.locator(selector).boundingBox();
+    return { bottom: Math.round(b.y + b.height), height: Math.round(b.height) };
+  };
+
+  const at900 = await boxOf('#diff');
+  expect(at900.bottom).toBe(900 - 32);
+
+  // A taller window gives the editor exactly the extra room.
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await expect.poll(async () => (await boxOf('#diff')).height).toBe(at900.height + 300);
+  expect((await boxOf('#diff')).bottom).toBe(1200 - 32);
+
+  // Below lg the file list sits above the diff; the editor still reaches the bottom.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect.poll(async () => (await boxOf('#diff')).bottom).toBe(900 - 32);
+  const aside = await page.locator('aside').boundingBox();
+  expect(Math.round(aside.height)).toBeLessThanOrEqual(Math.round(900 * 0.4));
+});
+
 test('switching files reuses the editor and replaces both models', async ({ page }) => {
   await mockApi(page, withChanges());
 
@@ -296,6 +325,49 @@ test('without the Monaco loader the page says so instead of showing a blank box'
   await page.goto(UI);
 
   await expect(page.getByText(/Could not load the Monaco editor/)).toBeVisible();
+});
+
+test('the file list width is dragged by its handlebar, clamped and remembered', async ({ page }) => {
+  await mockApi(page, withChanges());
+  await page.goto(UI);
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
+
+  const widthOf = (selector) =>
+    page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().width), selector);
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('chatPanelSizes') || '{}'));
+  const dragHandle = async (dx) => {
+    const hb = await page.locator('.sidebar-handle').boundingBox();
+    const x = hb.x + hb.width / 2;
+    const y = hb.y + 40;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 10 });
+    await page.mouse.up();
+  };
+
+  // 18rem until the handle is dragged.
+  expect(await widthOf('aside')).toBe(288);
+
+  await dragHandle(120);
+  await expect.poll(() => widthOf('aside')).toBe(408);
+  expect(await stored()).toEqual({ sidebar: { w: 408 } });
+
+  await dragHandle(-1000);
+  await expect.poll(() => widthOf('aside')).toBe(160);
+  await dragHandle(2000);
+  await expect.poll(() => widthOf('aside')).toBe(640);
+
+  // The dragged width comes back after a reload.
+  await dragHandle(-440);
+  await expect.poll(() => widthOf('aside')).toBe(200);
+  await page.reload();
+  await expect(page.getByText('src/main/Foo.java')).toBeVisible();
+  await expect.poll(() => widthOf('aside')).toBe(200);
+
+  // Below lg the page is a column: the list is full width and the handle is gone.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(page.locator('.sidebar-handle')).toBeHidden();
+  expect(await widthOf('aside')).toBeGreaterThan(700);
 });
 
 test('without an API token the page asks for one', async ({ page }) => {

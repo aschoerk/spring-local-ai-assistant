@@ -15,6 +15,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  *
  * <p>{@code /} is not listed here: {@code IndexController} serves the same index page
  * there, because it has to inject the API token into it.</p>
+ *
+ * <p>{@code /angular/} (with the trailing slash) is listed on its own: since Spring
+ * Framework 6 a mapping for {@code /angular} no longer matches the trailing-slash form,
+ * and without the mapping a refresh on the chat page's URL was answered by the static
+ * resource handler with a listing of the bundle directory instead of the page.</p>
  */
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
@@ -22,6 +27,7 @@ public class WebConfig implements WebMvcConfigurer {
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {
         registry.addViewController("/angular").setViewName("forward:/angular/index.html");
+        registry.addViewController("/angular/").setViewName("forward:/angular/index.html");
         registry.addViewController("/angular/settings").setViewName("forward:/angular/index.html");
         registry.addViewController("/angular/llm-log").setViewName("forward:/angular/index.html");
         registry.addViewController("/angular/changes").setViewName("forward:/angular/index.html");

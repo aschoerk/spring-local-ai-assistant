@@ -123,6 +123,23 @@ export class ChatApi {
     return (await res.json()) as T;
   }
 
+  /**
+   * Queues a message for an answer that is still running. The server's tool loop picks
+   * it up before its next tool call, so the user does not have to wait for the answer
+   * to end before correcting the model's direction.
+   */
+  async steer(conversationId: string, message: string): Promise<number> {
+    const res = await this.json<{ waiting?: number }>(
+      '/api/steer/' + encodeURIComponent(conversationId),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      },
+    );
+    return res.waiting ?? 0;
+  }
+
   /** POST /api/chat/stream and yields the decoded SSE frames. */
   async *streamChat(
     body: unknown,

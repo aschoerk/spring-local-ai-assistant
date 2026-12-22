@@ -852,19 +852,70 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
 
   // ------------------------------------------------------------- sending
 
-  /** Enter sends, Shift+Enter inserts a newline. */
+  /**
+   * Enter sends, Shift+Enter inserts a newline. While an answer is running, Enter steers
+   * it instead: the same key does what the button next to the box does.
+   */
   onEnter(event: Event): void {
     const key = event as KeyboardEvent;
     if (key.isComposing) return;
     if (!key.shiftKey) {
       event.preventDefault();
-      void this.send();
+      if (this.isStreaming()) {
+        void this.steer();
+      } else {
+        void this.send();
+      }
     }
   }
 
   /** Sends the input and consumes /api/chat/stream (Server-Sent Events). */
   async send(): Promise<void> {
     await this.sendMessage(this.input().trim(), this.pendingAttachments().slice(), null);
+  }
+
+  /**
+   * Sends the input into the answer that is currently running, instead of waiting for it
+   * to end. The server takes the steer before its next tool call, so the model changes
+   * course without the user having to stop and ask again.
+   */
+  async steer(): Promise<void> {
+    const text = this.input().trim();
+    const run = this.runs[this.activeKey];
+    const conversationId = run?.conversationId || this.activeConversationId();
+    if (!text || !conversationId || !this.isStreaming()) return;
+    try {
+      await this.api.steer(conversationId, text);
+      this.input.set('');
+      // The steer is shown as a user message of its own, so the thread reads in the
+      // order the user typed rather than hiding the correction inside the answer.
+      const steerMsg: ChatMessage = {
+        id: this.nextId++,
+        dbId: null,
+        role: 'user',
+        content: text,
+        thinking: '',
+        tools: [],
+        requests: [],
+        responseMeta: null,
+        rawResponses: [],
+        attachments: [],
+        streaming: false,
+        done: true,
+        edited: false,
+        model: null,
+        promptTokens: null,
+        completionTokens: null,
+        cacheReadTokens: null,
+        costUsd: null,
+        costSource: null,
+      };
+      this.messages.update((list) => [...list, steerMsg]);
+      this.setStatus('Steer sent — the model reads it before its next tool call.', true);
+      this.scrollToBottom();
+    } catch (e) {
+      this.setStatus('Could not send the steer: ' + message(e), false);
+    }
   }
 
   /**
@@ -1117,6 +1168,18 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
       case 'round-limit':
         this.showRoundLimit(payload as unknown as RoundLimitPayload);
         break;
+      case 'steer': {
+        // The server took a queued steer into the running answer. The skipped count is
+        // how many tool calls of that round were answered as not executed.
+        const skipped = num(payload['skipped']) || 0;
+        if (skipped > 0) {
+          this.setStatus(
+            'Steer applied — ' + skipped + ' planned tool call(s) were skipped.',
+            true,
+          );
+        }
+        break;
+      }
       case 'tool-result': {
         const id = str(payload['id']);
         const tool =
