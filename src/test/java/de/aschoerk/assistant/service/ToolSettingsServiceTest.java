@@ -427,4 +427,122 @@ class ToolSettingsServiceTest {
             .containsExactlyInAnyOrder(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
                 java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
     }
+
+    // ------------------------------------------------------------- host file
+
+    private static AppProperties hostProps(Path dir, String hostId) {
+        AppProperties props = props(dir);
+        props.setHostId(hostId);
+        return props;
+    }
+
+    @Test
+    void theMachineFileWinsOverTheSharedValues(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("tool-settings.json"), """
+            { "allowedBasePath": "/shared/base", "searchBaseUrl": "http://shared:8888",
+              "shellEnabled": true, "shellTimeoutSeconds": 30 }
+            """);
+        Files.writeString(dir.resolve("host-settings.laptop.json"), """
+            { "allowedBasePath": "/laptop/base", "shellTimeoutSeconds": 90 }
+            """);
+
+        AppProperties props = hostProps(dir, "laptop");
+        ToolSettingsService service = new ToolSettingsService(props);
+
+        assertThat(service.current().allowedBasePath()).isEqualTo("/laptop/base");
+        assertThat(service.current().shellTimeoutSeconds()).isEqualTo(90);
+        // Not in the machine file: the shared value still applies.
+        assertThat(service.current().searchBaseUrl()).isEqualTo("http://shared:8888");
+        assertThat(service.currentView().get("host")).asInstanceOf(
+                org.assertj.core.api.InstanceOfAssertFactories.MAP)
+            .containsEntry("id", "laptop")
+            .containsEntry("exists", true);
+    }
+
+    @Test
+    void anotherMachineStartsWithTheSharedValues(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("host-settings.laptop.json"),
+            "{ \"allowedBasePath\": \"/laptop/base\" }");
+
+        ToolSettingsService service = new ToolSettingsService(hostProps(dir, "desktop"));
+
+        assertThat(service.current().allowedBasePath()).isEqualTo(dir.toString());
+    }
+
+    @Test
+    void machineClassKeysGoToTheHostFileAndTheRestStaysShared(@TempDir Path dir) throws Exception {
+        ToolSettingsService service = new ToolSettingsService(hostProps(dir, "laptop"));
+
+        service.update(new ToolSettingsRequest(null, null, 45, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null, 900, null, null));
+
+        JsonNode host = new ObjectMapper()
+            .readTree(Files.readString(dir.resolve("host-settings.laptop.json")));
+        JsonNode shared = new ObjectMapper()
+            .readTree(Files.readString(dir.resolve("tool-settings.json")));
+
+        // Machine-class: base path, shell timeout, maven timeout go into the host file.
+        assertThat(host.path("allowedBasePath").asText()).isEqualTo(dir.toString());
+        assertThat(host.path("shellTimeoutSeconds").asInt()).isEqualTo(45);
+        assertThat(host.path("mavenTimeoutSeconds").asInt()).isEqualTo(900);
+        // The shared file keeps every key, but its machine-class values are the shared
+        // defaults, not this machine's new ones.
+        assertThat(shared.path("shellTimeoutSeconds").asInt()).isEqualTo(60);
+        assertThat(shared.path("mavenTimeoutSeconds").asInt()).isEqualTo(600);
+        assertThat(shared.path("allowedBasePath").asText()).isEqualTo(dir.toString());
+        // Global-class: the shared file takes the new values.
+        assertThat(shared.path("maxToolRounds").asInt()).isEqualTo(service.current().maxToolRounds());
+        assertThat(shared.path("fetchEnabled").asBoolean()).isTrue();
+    }
+
+    @Test
+    void withoutAHostIdEverythingStaysInTheSharedFile(@TempDir Path dir) throws Exception {
+        AppProperties props = props(dir);
+        // HOST_ID=off switches the host file off: nothing is read from or written to one.
+        props.setHostId("off");
+        ToolSettingsService service = new ToolSettingsService(props);
+
+        service.update(shell(null, 45, null, null, null));
+
+        JsonNode shared = new ObjectMapper()
+            .readTree(Files.readString(dir.resolve("tool-settings.json")));
+        assertThat(shared.path("shellTimeoutSeconds").asInt()).isEqualTo(45);
+        assertThat(shared.path("allowedBasePath").asText()).isEqualTo(dir.toString());
+        try (var files = Files.list(dir)) {
+            assertThat(files.map(p -> p.getFileName().toString()))
+                .noneMatch(name -> name.startsWith("host-settings."));
+        }
+    }
+
+    @Test
+    void resettingTheHostOverridesFallsBackToTheSharedValues(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("tool-settings.json"),
+            "{ \"allowedBasePath\": \"/shared/base\", \"shellTimeoutSeconds\": 30 }");
+        ToolSettingsService service = new ToolSettingsService(hostProps(dir, "laptop"));
+        service.update(shell(null, 90, null, null, null));
+        assertThat(service.current().shellTimeoutSeconds()).isEqualTo(90);
+
+        service.resetHostOverrides();
+
+        assertThat(service.current().shellTimeoutSeconds()).isEqualTo(30);
+        assertThat(service.current().allowedBasePath()).isEqualTo("/shared/base");
+        assertThat(Files.exists(dir.resolve("host-settings.laptop.json"))).isFalse();
+    }
+
+    @Test
+    void theBuildTimeoutsAreEditableAndValidated(@TempDir Path dir) {
+        ToolSettingsService service = new ToolSettingsService(hostProps(dir, "laptop"));
+
+        service.update(new ToolSettingsRequest(null, null, null, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null, 600, 700, 800));
+
+        assertThat(service.current().mavenTimeoutSeconds()).isEqualTo(600);
+        assertThat(service.current().playwrightTimeoutSeconds()).isEqualTo(700);
+        assertThat(service.current().angularTimeoutSeconds()).isEqualTo(800);
+        assertThatThrownBy(() -> service.update(new ToolSettingsRequest(null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+            1, null, null)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Maven timeout");
+    }
 }

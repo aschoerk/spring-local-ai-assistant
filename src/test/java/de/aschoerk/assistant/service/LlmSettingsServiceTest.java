@@ -6,6 +6,7 @@ import de.aschoerk.assistant.config.AiProvider;
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.config.LlmConnection;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.web.ConnectionRequest;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,10 @@ class LlmSettingsServiceTest {
     private static AppProperties props(Path dir) {
         AppProperties props = new AppProperties();
         props.getAi().setSettingsFile(dir.resolve("ai-settings.json").toString());
+        // The per-host file is derived from the tool settings file's directory; without
+        // this it would land in the working directory instead of the test temp dir.
+        props.setToolsSettingsFile(dir.resolve("tool-settings.json").toString());
+        props.setHostId("testhost");
         return props;
     }
 
@@ -557,5 +562,121 @@ class LlmSettingsServiceTest {
         LlmSettingsService service = new LlmSettingsService(props(dir));
 
         assertThat(service.availableModels()).containsExactly("gpt-4o");
+    }
+
+    // ------------------------------------------------------ per-model settings
+
+    @Test
+    void aModelOverrideResolvesBeforeTheConnectionDefaultBeforeTheGlobalValue(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.updateSettings(request("openai", "http://x/v1", "k", "gpt-4o", 0.9));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2", "qwen3"), 0.5,
+            null,
+            Map.of("qwen3", new ModelSettings(0.2, null, null, null, null, null, Map.of()))));
+        service.activateConnection("second");
+
+        // The connection default applies to a model without its own layer.
+        assertThat(service.current().effectiveTemperature()).isEqualTo(0.5);
+        // The model layer wins over the connection default.
+        service.selectModel("qwen3");
+        assertThat(service.current().effectiveTemperature()).isEqualTo(0.2);
+        // The global value is still untouched by the connection's temperature.
+        assertThat(service.current().temperature()).isEqualTo(0.9);
+    }
+
+    @Test
+    void theConnectionTemperatureDoesNotChangeTheGlobalValue(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.updateSettings(request("openai", "http://x/v1", "k", "gpt-4o", 0.9));
+
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2"), 0.3));
+
+        assertThat(service.current().temperature()).isEqualTo(0.9);
+        assertThat(service.connection("second").defaults().temperature()).isEqualTo(0.3);
+        assertThat(service.connection("default").defaults().temperature()).isNull();
+    }
+
+    @Test
+    void sendTemperatureFalseRoundTripsThroughTheFile(@TempDir Path dir) throws Exception {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2", "qwen3"), null, null,
+            Map.of("qwen3", new ModelSettings(null, false, null, null, null, null, Map.of()))));
+
+        JsonNode persisted = new ObjectMapper()
+            .readTree(Files.readString(dir.resolve("ai-settings.json")));
+        JsonNode layer = persisted.path("connections").get(1).path("modelSettings").path("qwen3");
+        assertThat(layer.path("sendTemperature").asBoolean(true)).isFalse();
+
+        LlmSettingsService reloaded = new LlmSettingsService(props(dir));
+        reloaded.activateConnection("second");
+        reloaded.selectModel("qwen3");
+        assertThat(reloaded.current().sendsTemperature()).isFalse();
+        reloaded.selectModel("llama3.2");
+        assertThat(reloaded.current().sendsTemperature()).isTrue();
+    }
+
+    @Test
+    void perModelToolSwitchesAndRoundsArePersisted(@TempDir Path dir) throws Exception {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2"), null, null,
+            Map.of("llama3.2", new ModelSettings(null, null, 5, "yes", "no", 4096,
+                Map.of("runShellCommand", false)))));
+
+        LlmSettingsService reloaded = new LlmSettingsService(props(dir));
+        reloaded.activateConnection("second");
+
+        ModelSettings layer = reloaded.current().modelSettings();
+        assertThat(layer.maxToolRounds()).isEqualTo(5);
+        assertThat(layer.imageInput()).isEqualTo("yes");
+        assertThat(layer.imageOutput()).isEqualTo("no");
+        assertThat(layer.maxOutputTokens()).isEqualTo(4096);
+        assertThat(layer.toolEnabled("runShellCommand")).isFalse();
+        assertThat(layer.toolEnabled("webSearch")).isNull();
+        assertThat(reloaded.current().maxToolRounds(12)).isEqualTo(5);
+    }
+
+    @Test
+    void aModelWithoutRoundsFallsBackToTheGlobalValue(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        assertThat(service.current().maxToolRounds(12)).isEqualTo(12);
+    }
+
+    @Test
+    void validateConnectionRejectsAnOutOfRangeModelTemperature(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        assertThatThrownBy(() -> service.addConnection(new ConnectionRequest(null, "Second",
+            "ollama", "http://x/v1", null, "llama3.2", List.of("llama3.2"), null, null,
+            Map.of("llama3.2", new ModelSettings(5.0, null, null, null, null, null, Map.of())))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Temperature must be between 0 and 2");
+    }
+
+    @Test
+    void theActiveConnectionAndModelAreRememberedPerMachine(@TempDir Path dir) throws Exception {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2", "qwen3")));
+        service.selectConnectionModel("second", "qwen3");
+
+        // The host file records the choice; the shared file keeps its own default.
+        JsonNode host = new ObjectMapper().readTree(
+            Files.readString(dir.resolve("host-settings.testhost.json")));
+        assertThat(host.path("activeConnection").asText()).isEqualTo("second");
+        assertThat(host.path("model").asText()).isEqualTo("qwen3");
+        JsonNode shared = new ObjectMapper()
+            .readTree(Files.readString(dir.resolve("ai-settings.json")));
+        assertThat(shared.path("activeConnection").asText()).isEqualTo("default");
+
+        // Another host reading the same shared file starts from the shared default.
+        AppProperties other = props(dir);
+        other.setHostId("otherhost");
+        LlmSettingsService otherService = new LlmSettingsService(other);
+        assertThat(otherService.currentConnection()).isEqualTo("default");
     }
 }

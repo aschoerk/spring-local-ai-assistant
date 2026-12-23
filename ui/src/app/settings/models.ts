@@ -7,12 +7,33 @@ export interface LlmView {
   model: string;
   models: string[];
   temperature: number;
+  /** The temperature actually sent: model layer, else connection default, else global. */
+  effectiveTemperature?: number;
+  /** False when the active model must not receive a temperature parameter at all. */
+  sendsTemperature?: boolean;
+  /** The merged per-model layer of the active model. */
+  modelSettings?: ModelSettingsView;
   /** True only for the server-side fallback key (app.ai.api-key); browser keys never show here. */
   apiKeyConfigured: boolean;
   apiKeyMasked: string;
   apiKeyRequired: boolean;
   activeConnection: string;
   connections: LlmConnection[];
+}
+
+/**
+ * One layer of per-model settings. `null` means "inherit from the layer below"; for the
+ * image flags "auto" means "decide from the provider's model list".
+ */
+export interface ModelSettingsView {
+  temperature: number | null;
+  sendTemperature: boolean | null;
+  maxToolRounds: number | null;
+  imageInput: string;
+  imageOutput: string;
+  maxOutputTokens: number | null;
+  /** Tool name -> false when the model must not get that tool. */
+  tools: Record<string, boolean>;
 }
 
 /** One configured endpoint. The API key is not part of it — it lives in the browser. */
@@ -25,6 +46,10 @@ export interface LlmConnection {
   model: string;
   models: string[];
   requiresApiKey: boolean;
+  /** Applies to every model of this connection. */
+  defaults?: ModelSettingsView;
+  /** Per model id overrides. */
+  modelSettings?: Record<string, ModelSettingsView>;
 }
 
 /** What POST/PUT /api/settings/connections accept. */
@@ -35,9 +60,28 @@ export interface ConnectionPayload {
   baseUrl: string;
   model: string;
   models: string[];
+  /** The connection's default temperature; not the installation-wide value. */
   temperature?: number;
+  defaults?: Partial<ModelSettingsView>;
+  modelSettings?: Record<string, Partial<ModelSettingsView>>;
   /** Used to validate and test the connection; never stored. */
   apiKey?: string;
+}
+
+/** One entry of the tool catalog the settings page offers as per-model switches. */
+export interface ToolCatalogEntry {
+  name: string;
+  description: string;
+  enabledGlobally: boolean;
+}
+
+/** Where this machine's settings file lives and which keys it overrides. */
+export interface HostView {
+  id: string;
+  file: string;
+  available: boolean;
+  exists: boolean;
+  overriddenKeys: string[];
 }
 
 export interface ProviderPreset {
@@ -69,10 +113,17 @@ export interface ToolsView {
   fetchMaxChars: number;
   fetchAllowlist: string;
   fetchDenylist: string;
+  mavenTimeoutSeconds: number;
+  playwrightTimeoutSeconds: number;
+  angularTimeoutSeconds: number;
   configDir: string;
   configProtectionDisabled: boolean;
   protectedFiles: string[];
   shellSandbox: boolean;
+  /** Where this machine's settings file lives and which keys it overrides. */
+  host: HostView;
+  /** The keys that belong to this machine and are stored in the host file. */
+  machineKeys: string[];
 }
 
 export interface AllowlistView {
@@ -120,6 +171,21 @@ export interface ToolsForm {
   shellTimeoutSeconds: number;
   shellMaxOutputChars: number;
   maxToolRounds: number;
+  mavenTimeoutSeconds: number;
+  playwrightTimeoutSeconds: number;
+  angularTimeoutSeconds: number;
+}
+
+/** What the per-model expander edits for one model id. */
+export interface ModelDraft {
+  temperature: number | null;
+  sendTemperature: boolean;
+  maxToolRounds: number | null;
+  imageInput: string;
+  imageOutput: string;
+  maxOutputTokens: number | null;
+  /** Tools switched off for this model; everything else stays as the machine allows. */
+  toolsOff: string[];
 }
 
 export interface SearchForm {

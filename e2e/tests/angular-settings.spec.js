@@ -83,8 +83,11 @@ test('the model picker filters, adds and removes models', async ({ page }) => {
   const filter = page.locator('input[placeholder="Filter models…"]');
   await expect(filter).toBeVisible();
   await filter.fill('mini');
-  await expect(page.getByRole('button', { name: /mock-model-mini/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^mock-model$/ })).toHaveCount(0);
+  // The picker is the scrolling list under the filter field; the per-model list of the
+  // form carries the same model names, so the locator is scoped to the picker.
+  const picker = page.locator('div.max-h-64');
+  await expect(picker.getByRole('button', { name: /mock-model-mini/ })).toBeVisible();
+  await expect(picker.getByRole('button', { name: /^mock-model$/ })).toHaveCount(0);
   await filter.press('Enter');
 
   // Added to the selected list, and the picker closed again.
@@ -224,4 +227,91 @@ test('the test search shows the preview and its latency', async ({ page }) => {
   await page.locator('input[placeholder^="Test query"]').fill('spring boot oshi');
   await page.getByRole('button', { name: 'Test search' }).click();
   await expect(page.locator('pre')).toContainText('ms');
+});
+
+test('a temperature set for one model survives a reload and leaves the other model alone', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  // The per-model list is the last list of the LLM connections section (the two before
+  // it are the connection list and the selected-models list of the form).
+  const perModel = page.locator('section').first().locator('ul').last();
+  const miniRow = perModel.locator('li', { hasText: 'mock-model-mini' });
+  await miniRow.getByRole('button').first().click();
+  await miniRow.getByRole('spinbutton', { name: /^Temperature/ }).fill('0.2');
+
+  await page.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page.getByText(/Saved Custom \/ mock-model/)).toBeVisible();
+
+  const put = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/default',
+  );
+  expect(put.body.modelSettings['mock-model-mini'].temperature).toBe(0.2);
+  // Only the model that was edited carries a layer.
+  expect(put.body.modelSettings['mock-model']).toBeUndefined();
+
+  // A reload reads the layer back; the other model's temperature is still empty.
+  await page.reload();
+  const perModelAfter = page.locator('section').first().locator('ul').last();
+  const miniAfter = perModelAfter.locator('li', { hasText: 'mock-model-mini' });
+  await miniAfter.getByRole('button').first().click();
+  await expect(miniAfter.getByRole('spinbutton', { name: /^Temperature/ })).toHaveValue('0.2');
+
+  const other = perModelAfter.locator('li').first();
+  await other.getByRole('button').first().click();
+  await expect(other.getByRole('spinbutton', { name: /^Temperature/ })).toHaveValue('');
+  expect(errors).toEqual([]);
+});
+
+test('a tool switch for one model is sent with the connection', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  const perModel = page.locator('section').first().locator('ul').last();
+  const row = perModel.locator('li').first();
+  await row.getByRole('button').first().click();
+  await row.locator('label', { hasText: 'runShellCommand' }).locator('input').uncheck();
+
+  await page.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page.getByText(/Saved Custom \/ mock-model/)).toBeVisible();
+
+  const put = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/default',
+  );
+  expect(put.body.modelSettings['mock-model'].tools).toEqual({ runShellCommand: false });
+  expect(errors).toEqual([]);
+});
+
+test('the machine settings file is named with the host id and can be reset', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState({
+    tools: {
+      host: {
+        id: 'laptop',
+        file: '/tmp/host-settings.laptop.json',
+        available: true,
+        exists: true,
+        overriddenKeys: ['allowedBasePath'],
+      },
+    },
+  });
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  await expect(page.getByText('/tmp/host-settings.laptop.json')).toBeVisible();
+  await expect(page.getByText('laptop', { exact: true })).toBeVisible();
+  await expect(page.getByText('this machine only').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Reset machine settings' }).click();
+  await expect(page.getByText(/shared values apply again/)).toBeVisible();
+  const del = state.requests.find(
+    (r) => r.method === 'DELETE' && r.path === '/api/settings/host',
+  );
+  expect(del).toBeTruthy();
+  await expect(page.getByRole('button', { name: 'Reset machine settings' })).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

@@ -114,6 +114,21 @@ public class AppProperties {
     private String toolsSettingsFile = "tool-settings.json";
 
     /**
+     * Name of the machine this server runs on, used to pick the per-host settings file.
+     * Empty means "use the host name". Set it explicitly where the host name is not
+     * stable or not meaningful — inside a container it is the random container id, so
+     * {@code docker-compose.yml} sets {@code HOST_ID=docker}.
+     */
+    private String hostId = "";
+
+    /**
+     * File the machine-dependent settings are written to. Empty derives
+     * {@code host-settings.<hostId>.json} next to {@link #toolsSettingsFile}; a
+     * {@code {host}} placeholder in a configured name is replaced by the host id.
+     */
+    private String hostSettingsFile = "";
+
+    /**
      * Optional Markdown file whose contents are appended to the system prompt. It is
      * resolved against {@link #configDirectory()} when that is set, otherwise against
      * the working directory. A missing file is ignored.
@@ -182,6 +197,12 @@ public class AppProperties {
     public void setApiToken(String apiToken) { this.apiToken = apiToken; }
     public String getToolsSettingsFile() { return toolsSettingsFile; }
     public void setToolsSettingsFile(String toolsSettingsFile) { this.toolsSettingsFile = toolsSettingsFile; }
+    public String getHostId() { return hostId; }
+    public void setHostId(String hostId) { this.hostId = hostId == null ? "" : hostId.trim(); }
+    public String getHostSettingsFile() { return hostSettingsFile; }
+    public void setHostSettingsFile(String hostSettingsFile) {
+        this.hostSettingsFile = hostSettingsFile == null ? "" : hostSettingsFile.trim();
+    }
     public String getPersonaFile() { return personaFile; }
     public void setPersonaFile(String personaFile) { this.personaFile = personaFile; }
     public int getPersonaMaxChars() { return personaMaxChars; }
@@ -223,7 +244,70 @@ public class AppProperties {
             files.add(Paths.get(file.trim()).toAbsolutePath().normalize());
         }
         files.add(apiTokenPath());
+        Path host = hostSettingsPath();
+        if (host != null) {
+            files.add(host);
+        }
         return new ArrayList<>(files);
+    }
+
+    /**
+     * The sanitised id of the machine this server runs on: {@code app.host-id} when set,
+     * otherwise the host name. Empty when neither is usable — or when the host file is
+     * switched off with {@code app.host-id=off} — in which case no per-host settings file
+     * is read or written and every value stays in the shared file.
+     */
+    public String hostId() {
+        String raw = hostId;
+        if (raw != null && "off".equalsIgnoreCase(raw.trim())) {
+            return "";
+        }
+        if (raw == null || raw.isBlank()) {
+            try {
+                raw = java.net.InetAddress.getLocalHost().getHostName();
+            } catch (Exception e) {
+                raw = "";
+            }
+        }
+        String slug = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[^a-z0-9._-]+", "-")
+            .replaceAll("^-+|-+$", "");
+        return slug;
+    }
+
+    /**
+     * The per-host settings file, or {@code null} when no host id can be resolved. An
+     * empty {@code app.host-settings-file} derives {@code host-settings.<id>.json} in the
+     * directory of {@link #toolsSettingsFile}; a configured name may carry a
+     * {@code {host}} placeholder, otherwise the id is inserted before the extension.
+     */
+    public Path hostSettingsPath() {
+        String id = hostId();
+        if (id.isEmpty()) {
+            return null;
+        }
+        String configured = hostSettingsFile;
+        if (configured == null || configured.isBlank()) {
+            Path tools = Paths.get(toolsSettingsFile == null || toolsSettingsFile.isBlank()
+                ? "tool-settings.json" : toolsSettingsFile.trim()).toAbsolutePath().normalize();
+            Path parent = tools.getParent();
+            String name = "host-settings." + id + ".json";
+            return (parent == null ? Paths.get(name) : parent.resolve(name))
+                .toAbsolutePath().normalize();
+        }
+        Path path = Paths.get(configured.trim());
+        String name = path.getFileName().toString();
+        if (name.contains("{host}")) {
+            name = name.replace("{host}", id);
+        } else {
+            int dot = name.lastIndexOf('.');
+            name = dot > 0
+                ? name.substring(0, dot) + "." + id + name.substring(dot)
+                : name + "." + id;
+        }
+        Path parent = path.getParent();
+        return (parent == null ? Paths.get(name) : parent.resolve(name))
+            .toAbsolutePath().normalize();
     }
 
     /**

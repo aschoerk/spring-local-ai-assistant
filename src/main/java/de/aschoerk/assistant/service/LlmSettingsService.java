@@ -6,6 +6,7 @@ import de.aschoerk.assistant.config.AiProvider;
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.config.LlmConnection;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.web.ConnectionRequest;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.slf4j.Logger;
@@ -43,8 +44,21 @@ public class LlmSettingsService {
     /** {@code app.ai.api-key}: used when a request brings no key of its own. */
     private final String fallbackApiKey;
 
+    /**
+     * Which connection and model new messages go to is a property of the machine: a
+     * {@code localhost} endpoint exists on one host only. The shared file keeps the value
+     * as the default for a host without its own.
+     */
+    private final HostSettingsService host;
+
     /** The stored state. It never carries an API key. */
     private volatile AiSettings settings;
+
+    /**
+     * The active connection as recorded in the shared file. It is the default for a host
+     * that has not chosen yet, so a host switching its connection must not move it.
+     */
+    private volatile String sharedActiveConnection = AiSettings.DEFAULT_CONNECTION_ID;
 
     /** Key found in an {@code ai-settings.json} written by an older version; handed out once. */
     private volatile String legacyKey;
@@ -53,6 +67,7 @@ public class LlmSettingsService {
         AppProperties.Ai aiProps = props.getAi();
         this.settingsFile = Paths.get(aiProps.getSettingsFile()).toAbsolutePath().normalize();
         this.fallbackApiKey = aiProps.getApiKey() == null ? "" : aiProps.getApiKey().trim();
+        this.host = new HostSettingsService(props);
 
         AiSettings initial = loadPersisted();
         if (initial == null) {
@@ -191,6 +206,7 @@ public class LlmSettingsService {
         AiSettings updated = settings.withModel(candidate);
         this.settings = attach(updated);
         persist(updated);
+        rememberHostSelection(updated);
         LOG.info("Active model changed to {}", candidate);
         return updated.toView();
     }
@@ -220,6 +236,7 @@ public class LlmSettingsService {
         AiSettings updated = settings.withConnectionModel(cid, candidate);
         this.settings = attach(updated);
         persist(updated);
+        rememberHostSelection(updated);
         LOG.info("Active connection/model changed to {} / {}", cid, candidate);
         return updated.toView();
     }
@@ -234,6 +251,7 @@ public class LlmSettingsService {
         // The key was only needed to validate the candidate; it is not stored.
         this.settings = attach(candidate);
         persist(this.settings);
+        rememberHostSelection(this.settings);
         LOG.info("LLM settings changed: connection={} provider={} baseUrl={} model={}",
             this.settings.activeConnection(), candidate.provider().id(), candidate.baseUrl(),
             candidate.model());
@@ -258,8 +276,10 @@ public class LlmSettingsService {
         }
         List<LlmConnection> list = new ArrayList<>(settings.connections());
         list.add(conn);
+        // The temperature of a connection request belongs to that connection; the
+        // installation-wide value stays what it was.
         AiSettings updated = new AiSettings(list, settings.activeConnection(),
-            temperatureOf(request), "");
+            settings.temperature(), "");
         this.settings = attach(updated);
         persist(updated);
         LOG.info("LLM connection added: {} ({})", id, describe(conn));
@@ -277,8 +297,7 @@ public class LlmSettingsService {
         if (problem != null) {
             throw new IllegalArgumentException(problem);
         }
-        AiSettings updated = settings.withReplaced(conn)
-            .withTemperature(temperatureOf(request));
+        AiSettings updated = settings.withReplaced(conn);
         this.settings = attach(updated);
         persist(updated);
         LOG.info("LLM connection changed: {} ({})", id, describe(conn));
@@ -299,6 +318,7 @@ public class LlmSettingsService {
         AiSettings updated = new AiSettings(list, active, settings.temperature(), "");
         this.settings = attach(updated);
         persist(updated);
+        rememberHostSelection(updated);
         LOG.info("LLM connection deleted: {}", id);
         return updated.toView();
     }
@@ -312,6 +332,7 @@ public class LlmSettingsService {
         AiSettings updated = settings.withConnection(existing.id());
         this.settings = attach(updated);
         persist(updated);
+        rememberHostSelection(updated);
         LOG.info("Active connection changed to {}", existing.id());
         return updated.toView();
     }
@@ -343,6 +364,33 @@ public class LlmSettingsService {
         }
         if (c.model() == null || c.model().isBlank()) {
             return "No model configured.";
+        }
+        String rangeProblem = validateModelSettings(c.defaults());
+        if (rangeProblem != null) {
+            return rangeProblem;
+        }
+        for (Map.Entry<String, ModelSettings> e : c.modelSettings().entrySet()) {
+            rangeProblem = validateModelSettings(e.getValue());
+            if (rangeProblem != null) {
+                return "Model '" + e.getKey() + "': " + rangeProblem;
+            }
+        }
+        return null;
+    }
+
+    /** Range checks for one per-model layer; {@code null} when every value is usable. */
+    private static String validateModelSettings(ModelSettings s) {
+        if (s == null) {
+            return null;
+        }
+        if (s.temperature() != null && (s.temperature() < 0 || s.temperature() > 2)) {
+            return "Temperature must be between 0 and 2.";
+        }
+        if (s.maxToolRounds() != null && (s.maxToolRounds() < 1 || s.maxToolRounds() > 100)) {
+            return "Max tool rounds must be between 1 and 100.";
+        }
+        if (s.maxOutputTokens() != null && (s.maxOutputTokens() < 1 || s.maxOutputTokens() > 1_000_000)) {
+            return "Max output tokens must be between 1 and 1000000.";
         }
         return null;
     }
@@ -376,8 +424,18 @@ public class LlmSettingsService {
         LlmConnection merged = mergeConnection(base, req.provider(), req.baseUrl(), req.model(),
             req.models());
         String label = Texts.hasText(req.label()) ? req.label().trim() : merged.label();
+        // A temperature in a connection request is the connection default, not the
+        // installation-wide value: it must not change the other connections.
+        ModelSettings defaults = merged.defaults();
+        if (req.temperature() != null) {
+            defaults = defaults.withTemperature(req.temperature());
+        }
+        if (req.defaults() != null) {
+            defaults = defaults.merge(req.defaults());
+        }
         return new LlmConnection(merged.id(), label, merged.provider(), merged.baseUrl(),
-            merged.model(), merged.models());
+            merged.model(), merged.models(), defaults,
+            req.modelSettings() != null ? req.modelSettings() : merged.modelSettings());
     }
 
     private static LlmConnection mergeConnection(LlmConnection base, String provider,
@@ -416,7 +474,8 @@ public class LlmSettingsService {
         if (Texts.hasText(m) && !ms.contains(m)) {
             ms.add(0, m);
         }
-        return new LlmConnection(base.id(), base.label(), p, url, m, ms);
+        return new LlmConnection(base.id(), base.label(), p, url, m, ms,
+            base.defaults(), base.modelSettings());
     }
 
     private LlmConnection buildConnection(String id, ConnectionRequest req) {
@@ -428,7 +487,12 @@ public class LlmSettingsService {
         if (Texts.hasText(model) && !models.contains(model.trim())) {
             models.add(0, model.trim());
         }
-        return new LlmConnection(id, label, provider, baseUrl, model, models);
+        ModelSettings defaults = req.defaults() == null ? ModelSettings.EMPTY : req.defaults();
+        if (req.temperature() != null) {
+            defaults = defaults.withTemperature(req.temperature());
+        }
+        return new LlmConnection(id, label, provider, baseUrl, model, models, defaults,
+            req.modelSettings() == null ? Map.of() : req.modelSettings());
     }
 
     private String nextConnectionId(ConnectionRequest req) {
@@ -463,10 +527,6 @@ public class LlmSettingsService {
             out.add(c.id().equals(updated.id()) ? updated : c);
         }
         return out;
-    }
-
-    private double temperatureOf(ConnectionRequest req) {
-        return req.temperature() != null ? req.temperature() : settings.temperature();
     }
 
     // ------------------------------------------------------------- persistence
@@ -511,7 +571,9 @@ public class LlmSettingsService {
                 legacyKey = key.trim();
             }
 
+            sharedActiveConnection = active;
             AiSettings loaded = new AiSettings(connections, active, temperature, "");
+            loaded = applyHostSelection(loaded);
             LOG.info("Loaded persisted LLM settings from {}: {}", settingsFile, describe(loaded));
             return loaded;
         } catch (Exception e) {
@@ -542,9 +604,54 @@ public class LlmSettingsService {
         String id = Texts.firstNonBlank(node.path("id").asText(""),
             AiSettings.DEFAULT_CONNECTION_ID);
         String label = Texts.firstNonBlank(node.path("label").asText(""), provider.label());
+        ModelSettings defaults = ModelSettings.fromJson(node.path("defaults"));
+        Map<String, ModelSettings> perModel = new LinkedHashMap<>();
+        JsonNode perModelNode = node.path("modelSettings");
+        if (perModelNode.isObject()) {
+            perModelNode.fields().forEachRemaining(e -> {
+                ModelSettings layer = ModelSettings.fromJson(e.getValue());
+                if (!layer.isEmpty()) {
+                    perModel.put(e.getKey(), layer);
+                }
+            });
+        }
         return new LlmConnection(id, label, provider,
             Texts.firstNonBlank(node.path("baseUrl").asText(""), provider.defaultBaseUrl()),
-            model, models);
+            model, models, defaults, perModel);
+    }
+
+    /**
+     * The machine's own choice of connection and model, when it has one: a
+     * {@code localhost} endpoint exists on one host only, so the shared file only holds
+     * the default for a host that has not chosen yet.
+     */
+    private AiSettings applyHostSelection(AiSettings loaded) {
+        if (!host.available() || !host.exists()) {
+            return loaded;
+        }
+        String connection = host.text("activeConnection");
+        AiSettings result = loaded;
+        if (connection != null && result.connections().stream().anyMatch(c -> c.id().equals(connection))) {
+            result = result.withConnection(connection);
+        }
+        String model = host.text("model");
+        if (model != null && result.availableModels().contains(model)) {
+            result = result.withModel(model);
+        }
+        return result;
+    }
+
+    /** Records this machine's active connection and model; the shared file keeps its own. */
+    private void rememberHostSelection(AiSettings s) {
+        if (!host.available()) {
+            return;
+        }
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("activeConnection", s.activeConnection());
+        if (Texts.hasText(s.model())) {
+            values.put("model", s.model());
+        }
+        host.putAll(values);
     }
 
     private void persist(AiSettings s) {
@@ -555,7 +662,14 @@ public class LlmSettingsService {
             }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("temperature", s.temperature());
-            data.put("activeConnection", s.activeConnection());
+            // The shared file keeps the default for a host without its own choice; the
+            // machine that switched records that in its host file.
+            String candidate = sharedActiveConnection;
+            boolean stillThere = candidate != null && s.connections().stream()
+                .anyMatch(c -> c.id().equals(candidate));
+            String sharedActive = stillThere ? candidate : s.activeConnection();
+            sharedActiveConnection = sharedActive;
+            data.put("activeConnection", sharedActive);
             List<Map<String, Object>> conns = new ArrayList<>();
             for (LlmConnection c : s.connections()) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -565,6 +679,16 @@ public class LlmSettingsService {
                 m.put("baseUrl", c.baseUrl());
                 m.put("model", c.model());
                 m.put("models", c.availableModels());
+                if (!c.defaults().isEmpty()) {
+                    m.put("defaults", c.defaults().toJson());
+                }
+                if (!c.modelSettings().isEmpty()) {
+                    Map<String, Object> perModel = new LinkedHashMap<>();
+                    for (Map.Entry<String, ModelSettings> e : c.modelSettings().entrySet()) {
+                        perModel.put(e.getKey(), e.getValue().toJson());
+                    }
+                    m.put("modelSettings", perModel);
+                }
                 conns.add(m);
             }
             data.put("connections", conns);

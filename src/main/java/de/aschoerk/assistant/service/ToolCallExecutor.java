@@ -1,5 +1,6 @@
 package de.aschoerk.assistant.service;
 
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.tools.ToolInvocationContext;
 
 import java.util.LinkedHashMap;
@@ -31,6 +32,17 @@ final class ToolCallExecutor {
     void execute(ToolCallDraft draft, List<Map<String, Object>> input,
                  ChatEventListener listener, int[] fetchCalls, String conversationId,
                  List<ChatAnswer.ToolCallRecord> records) {
+        execute(draft, input, listener, fetchCalls, conversationId, records, null);
+    }
+
+    /**
+     * Runs one tool with the per-model settings in force. A tool the model has switched
+     * off is refused here as well: the schema is not sent to the model, but a model that
+     * calls it anyway (from an earlier round, or from habit) must not get it executed.
+     */
+    void execute(ToolCallDraft draft, List<Map<String, Object>> input,
+                 ChatEventListener listener, int[] fetchCalls, String conversationId,
+                 List<ChatAnswer.ToolCallRecord> records, ModelSettings settings) {
         String id = draft.resolvedId();
         String arguments = draft.arguments.isEmpty() ? "{}" : draft.arguments.toString();
 
@@ -43,7 +55,10 @@ final class ToolCallExecutor {
         long startNanos = System.nanoTime();
         boolean ok = true;
         String result;
-        if ("fetchUrl".equals(draft.name) && fetchCalls[0] >= MAX_FETCHES_PER_TURN) {
+        if (!tools.isEnabled(draft.name, settings)) {
+            ok = false;
+            result = "Tool '" + draft.name + "' is not available for this model.";
+        } else if ("fetchUrl".equals(draft.name) && fetchCalls[0] >= MAX_FETCHES_PER_TURN) {
             ok = false;
             result = "Fetch budget for this answer is used up (" + MAX_FETCHES_PER_TURN
                 + " pages). Answer with what you already have, or ask the user for a specific URL.";

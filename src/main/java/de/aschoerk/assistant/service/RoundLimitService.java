@@ -71,7 +71,7 @@ public class RoundLimitService {
         if (listener == null || !listener.interactive()) {
             return 0;
         }
-        int offered = offeredRounds();
+        int offered = offeredRounds(limit);
         String id = UUID.randomUUID().toString();
         CompletableFuture<Answer> answer = new CompletableFuture<>();
         PendingQuestion question = new PendingQuestion(id, roundsUsed, limit, offered,
@@ -110,12 +110,13 @@ public class RoundLimitService {
 
     /**
      * The number of extra rounds the dialog offers: the explicitly configured
-     * {@code app.round-limit-extra-rounds} when it is positive, otherwise the current
-     * {@code app.max-tool-rounds}, so the offer follows the setting on the settings page.
+     * {@code app.round-limit-extra-rounds} when it is positive, otherwise the limit of the
+     * answer that reached it, so the offer follows the model's own budget or, when it has
+     * none, the setting on the settings page.
      */
-    private int offeredRounds() {
+    private int offeredRounds(int limit) {
         int configured = props.getRoundLimitExtraRounds();
-        int rounds = configured > 0 ? configured : props.getMaxToolRounds();
+        int rounds = configured > 0 ? configured : (limit > 0 ? limit : props.getMaxToolRounds());
         return Math.max(1, rounds);
     }
 

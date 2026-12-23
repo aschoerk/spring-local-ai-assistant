@@ -2,6 +2,7 @@ package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.history.AttachmentService;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import org.slf4j.Logger;
@@ -183,8 +184,11 @@ public class ChatService {
         // a mid-answer edit of the file must not change the instructions between rounds.
         String persona = prompts.loadPersona();
         // Read the round limit once per answer, like the persona: a mid-answer settings
-        // change must not alter the bound of a loop that is already running.
-        int maxToolRounds = Math.max(1, props.getMaxToolRounds());
+        // change must not alter the bound of a loop that is already running. The model may
+        // have its own budget; the installation-wide value is the fallback.
+        int maxToolRounds = Math.max(1, active.maxToolRounds(props.getMaxToolRounds()));
+        // The per-model layer decides which tools this model may use.
+        ModelSettings modelSettings = active.modelSettings();
 
         List<Map<String, Object>> input = conversationInput(history, message, images);
         // An image-generation model produces pictures natively (OpenRouter) or through the
@@ -193,10 +197,11 @@ public class ChatService {
         // Image-generation models generally do not support function calling. Offering the
         // chat tools makes OpenRouter reject the request outright ("No endpoints found that
         // support tool use"), so no tools are sent to them.
-        List<Map<String, Object>> toolSchemas = imageGeneration ? List.of() : tools.schemas();
+        List<Map<String, Object>> toolSchemas =
+            imageGeneration ? List.of() : tools.schemas(modelSettings);
         String systemPrompt = imageGeneration
             ? prompts.buildForImageGeneration(persona)
-            : prompts.build(persona);
+            : prompts.build(persona, modelSettings);
         StringBuilder answer = new StringBuilder();
         List<GeneratedMedia> media = new ArrayList<>();
         List<ChatAnswer.ToolCallRecord> toolCallRecords = new ArrayList<>();
@@ -301,7 +306,8 @@ public class ChatService {
                         Texts.abbreviate(steer));
                     break;
                 }
-                toolExecutor.execute(call, input, events, fetchCalls, conversationId, toolCallRecords);
+                toolExecutor.execute(call, input, events, fetchCalls, conversationId,
+                    toolCallRecords, modelSettings);
             }
             if (step + 1 == limit && toolLimitReached && !askedForMoreRounds) {
                 // The limit is used up and the model still wants tools. In the chat UI the

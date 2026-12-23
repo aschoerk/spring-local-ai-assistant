@@ -75,6 +75,11 @@ final class LlmHarness {
         return settings.current();
     }
 
+    /** The settings service, so a test can add connections and per-model layers. */
+    LlmSettingsService settings() {
+        return settings;
+    }
+
     Map<String, Object> updateSettings(SettingsRequest request) {
         return settings.updateSettings(request);
     }

@@ -75,6 +75,15 @@ app:
   api-token-file: ${API_TOKEN_FILE:api-token}
   # Values edited on the settings page are persisted here and win on restart.
   tools-settings-file: ${TOOLS_SETTINGS_FILE:tool-settings.json}
+  # Name of the machine this server runs on. The machine-class settings (base path,
+  # SearXNG address, shell availability and timeouts, allowlist, active connection) are
+  # written to host-settings.<host-id>.json next to the shared files, so a synced
+  # settings directory cannot carry one host's paths to another. Empty uses the host
+  # name; `off` keeps everything in the shared files. Inside a container the host name is
+  # the random container id, so docker-compose.yml sets HOST_ID=docker.
+  host-id: ${HOST_ID:}
+  # Overrides the derived per-host file name; `{host}` is replaced by the host id.
+  host-settings-file: ${HOST_SETTINGS_FILE:}
   # Optional Markdown file appended to the system prompt (resolved against config-dir
   # when set, otherwise the working directory). A missing file is ignored.
   persona-file: ${PERSONA_FILE:persona.md}

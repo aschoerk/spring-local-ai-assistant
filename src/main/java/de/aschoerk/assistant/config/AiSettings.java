@@ -99,8 +99,38 @@ public final class AiSettings {
         return active().availableModels();
     }
 
+    /** The installation-wide temperature: the bottom of the per-model chain. */
     public double temperature() {
         return temperature;
+    }
+
+    /** The settings that apply to the model the next request goes to. */
+    public ModelSettings modelSettings() {
+        return active().settingsFor(model());
+    }
+
+    /**
+     * The temperature actually sent: the model's own value, else the connection default,
+     * else the installation-wide value.
+     */
+    public double effectiveTemperature() {
+        Double perModel = modelSettings().temperature();
+        return perModel != null ? perModel : temperature;
+    }
+
+    /**
+     * False when the model must not receive a {@code temperature} parameter at all
+     * (reasoning models reject it).
+     */
+    public boolean sendsTemperature() {
+        Boolean flag = modelSettings().sendTemperature();
+        return flag == null || flag;
+    }
+
+    /** The tool-round budget of the active model, or {@code fallback} when it sets none. */
+    public int maxToolRounds(int fallback) {
+        Integer rounds = modelSettings().maxToolRounds();
+        return rounds != null && rounds > 0 ? rounds : fallback;
     }
 
     public boolean hasApiKey() {
@@ -133,6 +163,9 @@ public final class AiSettings {
         view.put("model", a.model());
         view.put("models", a.availableModels());
         view.put("temperature", temperature);
+        view.put("effectiveTemperature", effectiveTemperature());
+        view.put("sendsTemperature", sendsTemperature());
+        view.put("modelSettings", modelSettings().toView());
         view.put("apiKeyConfigured", hasApiKey());
         view.put("apiKeyMasked", maskedApiKey());
         view.put("apiKeyRequired", a.provider().requiresApiKey());

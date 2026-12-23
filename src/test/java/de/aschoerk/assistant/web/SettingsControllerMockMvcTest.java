@@ -1,11 +1,14 @@
 package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.service.LlmSettingsService;
 import de.aschoerk.assistant.service.ProviderProbeService;
+import de.aschoerk.assistant.service.ToolRegistry;
 import de.aschoerk.assistant.service.ToolSettingsService;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
@@ -16,10 +19,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -47,6 +53,9 @@ class SettingsControllerMockMvcTest {
 
     @MockitoBean
     private WebSearchTools webSearchTools;
+
+    @MockitoBean
+    private ToolRegistry toolRegistry;
 
     // ------------------------------------------------------------- LLM settings
 
@@ -154,6 +163,32 @@ class SettingsControllerMockMvcTest {
             .andExpect(jsonPath("$.modelCount").value(3));
     }
 
+    @Test
+    void putConnectionPassesThePerModelSettingsThrough() throws Exception {
+        when(settings.updateConnection(eq("second"), any(ConnectionRequest.class)))
+            .thenReturn(Map.of("model", "llama3.2"));
+
+        mockMvc.perform(put("/api/settings/connections/second")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"provider":"ollama","baseUrl":"http://x/v1","model":"llama3.2",
+                     "models":["llama3.2","qwen3"],
+                     "modelSettings":{"qwen3":{"temperature":0.2,"sendTemperature":false,
+                                               "maxToolRounds":5,
+                                               "tools":{"runShellCommand":false}}}}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.model").value("llama3.2"));
+
+        ArgumentCaptor<ConnectionRequest> captor = ArgumentCaptor.forClass(ConnectionRequest.class);
+        verify(settings).updateConnection(eq("second"), captor.capture());
+        ModelSettings layer = captor.getValue().modelSettings().get("qwen3");
+        assertThat(layer.temperature()).isEqualTo(0.2);
+        assertThat(layer.sendTemperature()).isFalse();
+        assertThat(layer.maxToolRounds()).isEqualTo(5);
+        assertThat(layer.toolEnabled("runShellCommand")).isFalse();
+    }
+
     // ------------------------------------------------------------ tool settings
 
     @Test
@@ -200,6 +235,49 @@ class SettingsControllerMockMvcTest {
                 .content("{\"shellTimeoutSeconds\":99999}"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error").value(containsString("Shell timeout")));
+    }
+
+    @Test
+    void getToolsReportsTheHostFileAndTheMachineKeys() throws Exception {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("allowedBasePath", "/home/llmuser/shared");
+        view.put("machineKeys", List.of("allowedBasePath", "searchBaseUrl"));
+        view.put("host", Map.of("id", "laptop", "file", "/cfg/host-settings.laptop.json",
+            "available", true, "exists", true, "overriddenKeys", List.of("allowedBasePath")));
+        when(toolSettings.currentView()).thenReturn(view);
+
+        mockMvc.perform(get("/api/settings/tools"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.host.id").value("laptop"))
+            .andExpect(jsonPath("$.host.exists").value(true))
+            .andExpect(jsonPath("$.host.overriddenKeys[0]").value("allowedBasePath"))
+            .andExpect(jsonPath("$.machineKeys[0]").value("allowedBasePath"));
+    }
+
+    @Test
+    void deleteHostDropsThisMachinesOverrides() throws Exception {
+        when(toolSettings.resetHostOverrides())
+            .thenReturn(Map.of("allowedBasePath", "/shared/base"));
+
+        mockMvc.perform(delete("/api/settings/host"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedBasePath").value("/shared/base"));
+    }
+
+    @Test
+    void getToolCatalogListsTheRegisteredTools() throws Exception {
+        when(toolRegistry.toolCatalog()).thenReturn(List.of(
+            Map.of("name", "runShellCommand", "description", "run a command",
+                "enabledGlobally", true),
+            Map.of("name", "webSearch", "description", "search the web",
+                "enabledGlobally", false)));
+
+        mockMvc.perform(get("/api/settings/tools/catalog"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].name").value("runShellCommand"))
+            .andExpect(jsonPath("$[0].enabledGlobally").value(true))
+            .andExpect(jsonPath("$[1].name").value("webSearch"))
+            .andExpect(jsonPath("$[1].enabledGlobally").value(false));
     }
 
     // ------------------------------------------------------------ search testing

@@ -192,8 +192,35 @@ export function createState(overrides = {}) {
       fetchMaxChars: 30000,
       fetchAllowlist: '',
       fetchDenylist: '',
+      maxToolRounds: 12,
+      mavenTimeoutSeconds: 600,
+      playwrightTimeoutSeconds: 300,
+      angularTimeoutSeconds: 600,
+      host: {
+        id: 'testhost',
+        file: '/tmp/host-settings.testhost.json',
+        available: true,
+        exists: false,
+        overriddenKeys: [],
+      },
+      machineKeys: [
+        'allowedBasePath',
+        'searchBaseUrl',
+        'shellEnabled',
+        'shellTimeoutSeconds',
+        'mavenTimeoutSeconds',
+        'playwrightTimeoutSeconds',
+        'angularTimeoutSeconds',
+        'shellAllowlist',
+      ],
       ...(overrides.tools || {}),
     },
+    /** Every registered tool, for the per-model switches on the settings page. */
+    toolCatalog: overrides.toolCatalog || [
+      { name: 'runShellCommand', description: 'Run a shell command', enabledGlobally: true },
+      { name: 'webSearch', description: 'Search the web', enabledGlobally: true },
+      { name: 'fetchUrl', description: 'Fetch a web page', enabledGlobally: true },
+    ],
     allowlist: {
       session: overrides.allowlist?.session || [],
       forever: overrides.allowlist?.forever || [],
@@ -327,6 +354,8 @@ export async function mockApi(page, state) {
         model: body2.model || '',
         models: body2.models || (body2.model ? [body2.model] : []),
         requiresApiKey: body2.provider === 'openrouter',
+        defaults: body2.defaults || { temperature: body2.temperature ?? null },
+        modelSettings: body2.modelSettings || {},
       };
       state.settings = {
         ...state.settings,
@@ -353,6 +382,11 @@ export async function mockApi(page, state) {
         models: body2.models || existing.models,
         requiresApiKey:
           (body2.provider || existing.provider) === 'openrouter',
+        // The per-model layers travel with the connection and survive a reload.
+        defaults: body2.defaults ?? existing.defaults ?? {
+          temperature: body2.temperature ?? null,
+        },
+        modelSettings: body2.modelSettings ?? existing.modelSettings ?? {},
       };
       state.settings = {
         ...state.settings,
@@ -395,6 +429,17 @@ export async function mockApi(page, state) {
       ]);
     }
     if (method === 'GET' && path === '/api/settings/tools') {
+      return json(route, 200, state.tools);
+    }
+    if (method === 'GET' && path === '/api/settings/tools/catalog') {
+      return json(route, 200, state.toolCatalog);
+    }
+    if (method === 'DELETE' && path === '/api/settings/host') {
+      // Dropping this machine's file: the shared values apply again.
+      state.tools = {
+        ...state.tools,
+        host: { ...state.tools.host, exists: false, overriddenKeys: [] },
+      };
       return json(route, 200, state.tools);
     }
     if (method === 'POST' && path === '/api/settings/models') {

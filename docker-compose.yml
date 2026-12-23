@@ -46,6 +46,9 @@ services:
       CONFIG_DIR: /data
       AI_SETTINGS_FILE: /data/ai-settings.json
       TOOLS_SETTINGS_FILE: /data/tool-settings.json
+      # The host name inside a container is the random container id, so the per-machine
+      # settings file (host-settings.<id>.json) needs a stable id here.
+      HOST_ID: docker
       # File-based H2 database with the chat history (volume app-data).
       CHAT_DB_FILE: /data/chat-history
       SHELL_ENABLED: "false"

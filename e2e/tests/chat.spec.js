@@ -168,9 +168,9 @@ test('Stop aborts a pending stream and keeps the bubble', async ({ page }) => {
   await page.getByPlaceholder(/Ask something/).fill('slow');
   await page.getByRole('button', { name: 'Send' }).click();
 
-  // While streaming the Stop button is visible and Send is disabled.
+  // While streaming the input steers the answer: Send is replaced by Steer and Stop.
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Stop' }).click();
   await expect(page.locator('#messages .md').last()).toContainText('(stopped)');
@@ -220,7 +220,7 @@ test('a running answer keeps going when another chat is opened', async ({ page }
   await page.locator('aside').getByText('first chat').click();
   await expect(vis(page.locator('#messages').getByText('slow one'))).toBeVisible();
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0);
 
   // Stop now aborts the stream of the chat that is on screen.
   await page.getByRole('button', { name: 'Stop' }).click();

@@ -6,7 +6,9 @@ import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.history.ChatHistoryService;
+import de.aschoerk.assistant.web.ConnectionRequest;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -1249,6 +1251,39 @@ class ChatServiceWireMockTest {
             .hasMessageNotContaining("tool ''");
 
         verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    /**
+     * A tool switched off for one model is left out of {@code tools[]} and out of the
+     * system prompt for that model, while another model of the same connection keeps it.
+     */
+    @Test
+    void aToolSwitchedOffForOneModelIsNotOfferedToIt(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1",
+            "dummy-key", "mock-model", 0.0));
+        service.settings().addConnection(new ConnectionRequest(null, "Second", "custom",
+            wm.getHttpBaseUrl() + "/v1", null, "mock-model",
+            List.of("mock-model", "other-model"), null, null,
+            Map.of("mock-model", new ModelSettings(null, null, null, null, null, null,
+                Map.of("runShellCommand", false)))));
+        service.settings().activateConnection("second");
+
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(notMatching(".*\"name\":\"runShellCommand\".*")));
+        // The shell capability is not advertised in the prompt either.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(notMatching(".*You can run shell commands.*")));
+
+        // The other model of the same connection still gets the shell tool.
+        service.settings().selectModel("other-model");
+        assertThat(service.chat("hello").content()).isEqualTo("OK");
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"runShellCommand\"")));
     }
 
     /** The error a llama-server returns when the generated tool call arguments are `{`. */

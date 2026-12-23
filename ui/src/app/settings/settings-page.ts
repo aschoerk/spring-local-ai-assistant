@@ -20,8 +20,11 @@ import {
   LlmForm,
   LlmPayload,
   LlmView,
+  ModelDraft,
+  ModelSettingsView,
   ProviderPreset,
   SearchForm,
+  ToolCatalogEntry,
   ToolsForm,
   ToolsView,
 } from './models';
@@ -61,10 +64,15 @@ const EMPTY_TOOLS: ToolsView = {
   fetchMaxChars: 30000,
   fetchAllowlist: '',
   fetchDenylist: '',
+  mavenTimeoutSeconds: 600,
+  playwrightTimeoutSeconds: 300,
+  angularTimeoutSeconds: 600,
   configDir: '',
   configProtectionDisabled: false,
   protectedFiles: [],
   shellSandbox: true,
+  host: { id: '', file: '', available: false, exists: false, overriddenKeys: [] },
+  machineKeys: [],
 };
 
 @Component({
@@ -109,6 +117,12 @@ export class SettingsPage implements OnInit {
   readonly modelError = signal('');
   readonly modelInfo = signal('');
   readonly loadingModels = signal(false);
+  /** Every registered tool, for the per-model switches. */
+  readonly toolCatalog = signal<ToolCatalogEntry[]>([]);
+  /** The per-model drafts of the connection being edited, keyed by model id. */
+  readonly modelDrafts = signal<Record<string, ModelDraft>>({});
+  /** The model whose per-model expander is open; '' means none. */
+  readonly expandedModel = signal('');
 
   // ---- tools / search / fetch
   readonly tools = signal<ToolsView>(EMPTY_TOOLS);
@@ -118,6 +132,9 @@ export class SettingsPage implements OnInit {
     shellTimeoutSeconds: 60,
     shellMaxOutputChars: 20000,
     maxToolRounds: 12,
+    mavenTimeoutSeconds: 600,
+    playwrightTimeoutSeconds: 300,
+    angularTimeoutSeconds: 600,
   });
   readonly searchForm = signal<SearchForm>({
     searchBaseUrl: '',
@@ -157,12 +174,14 @@ export class SettingsPage implements OnInit {
   async ngOnInit(): Promise<void> {
     this.apiToken.set(this.api.readToken());
     try {
-      const [llm, presets, toolSettings] = await Promise.all([
+      const [llm, presets, toolSettings, catalog] = await Promise.all([
         this.api.settings(),
         this.api.providers(),
         this.api.tools(),
+        this.api.toolCatalog().catch(() => [] as ToolCatalogEntry[]),
       ]);
       this.providers.set(presets);
+      this.toolCatalog.set(catalog);
       this.applyLlm(llm);
       this.applyTools(toolSettings);
       // A settings file written by an older version still holds the key. Take it over
@@ -262,6 +281,55 @@ export class SettingsPage implements OnInit {
       models: (c.models || (c.model ? [c.model] : [])).slice(),
       temperature,
     });
+    this.seedModelDrafts(c);
+  }
+
+  // ------------------------------------------------------- per-model settings
+
+  /** Seeds the per-model drafts from the stored per-model layers of a connection. */
+  private seedModelDrafts(c: LlmConnection | null): void {
+    const drafts: Record<string, ModelDraft> = {};
+    for (const [id, layer] of Object.entries(c?.modelSettings || {})) {
+      drafts[id] = draftOf(layer);
+    }
+    this.modelDrafts.set(drafts);
+    this.expandedModel.set('');
+  }
+
+  /** The draft of one model; a model without a layer gets the empty draft. */
+  modelDraft(modelId: string): ModelDraft {
+    return this.modelDrafts()[modelId] || emptyDraft();
+  }
+
+  /** Opens or closes the per-model expander of one model. */
+  toggleModelExpanded(modelId: string): void {
+    this.expandedModel.update((open) => (open === modelId ? '' : modelId));
+  }
+
+  updateModelDraft(modelId: string, patch: Partial<ModelDraft>): void {
+    this.modelDrafts.update((all) => ({
+      ...all,
+      [modelId]: { ...(all[modelId] || emptyDraft()), ...patch },
+    }));
+  }
+
+  /** Switches one tool off (or back on) for one model. */
+  toggleModelTool(modelId: string, toolName: string): void {
+    const draft = this.modelDraft(modelId);
+    const off = draft.toolsOff.includes(toolName)
+      ? draft.toolsOff.filter((t) => t !== toolName)
+      : [...draft.toolsOff, toolName];
+    this.updateModelDraft(modelId, { toolsOff: off });
+  }
+
+  /** True when the model has settings of its own, so the expander can show a marker. */
+  modelHasSettings(modelId: string): boolean {
+    return !draftIsEmpty(this.modelDraft(modelId));
+  }
+
+  /** True when the tool is switched off for the model in the current draft. */
+  modelToolOff(modelId: string, toolName: string): boolean {
+    return this.modelDraft(modelId).toolsOff.includes(toolName);
   }
 
   /** Selects a connection for editing; the form is filled from the stored connection. */
@@ -292,6 +360,7 @@ export class SettingsPage implements OnInit {
     this.modelList.set([]);
     this.modelError.set('');
     this.modelInfo.set('');
+    this.seedModelDrafts(null);
   }
 
   /** True when this browser holds a key for the connection being edited. */
@@ -339,12 +408,42 @@ export class SettingsPage implements OnInit {
       model: f.model,
       models: f.models,
       temperature: f.temperature,
+      modelSettings: this.modelSettingsPayload(f.models),
     };
     const key = this.keyForForm();
     if (key) {
       body.apiKey = key;
     }
     return body;
+  }
+
+  /**
+   * The per-model layers of the connection being saved. A model without settings of its
+   * own is left out, so clearing every field removes the layer.
+   */
+  private modelSettingsPayload(models: string[]): Record<string, Partial<ModelSettingsView>> {
+    const drafts = this.modelDrafts();
+    const out: Record<string, Partial<ModelSettingsView>> = {};
+    for (const id of models) {
+      const draft = drafts[id];
+      if (!draft || draftIsEmpty(draft)) {
+        continue;
+      }
+      const tools: Record<string, boolean> = {};
+      for (const name of draft.toolsOff) {
+        tools[name] = false;
+      }
+      out[id] = {
+        temperature: draft.temperature,
+        sendTemperature: draft.sendTemperature ? null : false,
+        maxToolRounds: draft.maxToolRounds,
+        imageInput: draft.imageInput === 'auto' ? null : draft.imageInput,
+        imageOutput: draft.imageOutput === 'auto' ? null : draft.imageOutput,
+        maxOutputTokens: draft.maxOutputTokens,
+        tools,
+      } as Partial<ModelSettingsView>;
+    }
+    return out;
   }
 
   async onProviderChange(): Promise<void> {
@@ -581,6 +680,9 @@ export class SettingsPage implements OnInit {
       shellTimeoutSeconds: s.shellTimeoutSeconds,
       shellMaxOutputChars: s.shellMaxOutputChars,
       maxToolRounds: s.maxToolRounds,
+      mavenTimeoutSeconds: s.mavenTimeoutSeconds ?? 600,
+      playwrightTimeoutSeconds: s.playwrightTimeoutSeconds ?? 300,
+      angularTimeoutSeconds: s.angularTimeoutSeconds ?? 600,
     });
     this.searchForm.set({
       searchBaseUrl: s.searchBaseUrl || '',
@@ -641,9 +743,33 @@ export class SettingsPage implements OnInit {
         shellTimeoutSeconds: f.shellTimeoutSeconds,
         shellMaxOutputChars: f.shellMaxOutputChars,
         maxToolRounds: f.maxToolRounds,
+        mavenTimeoutSeconds: f.mavenTimeoutSeconds,
+        playwrightTimeoutSeconds: f.playwrightTimeoutSeconds,
+        angularTimeoutSeconds: f.angularTimeoutSeconds,
       },
       'Saved tool settings',
     );
+  }
+
+  /** Drops this machine's settings file: the shared values apply again. */
+  async resetHost(): Promise<void> {
+    this.busy.set(true);
+    try {
+      const data = await this.api.resetHost();
+      this.applyTools(data);
+      this.setStatus('This machine’s settings were removed; the shared values apply again', true);
+    } catch (e) {
+      if (!this.reportAuth(e)) {
+        this.setStatus('Could not reset the machine settings: ' + message(e), false);
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** True when the given key is overridden by this machine's settings file. */
+  hostOverrides(key: string): boolean {
+    return (this.tools().host?.overriddenKeys || []).includes(key);
   }
 
   saveFetch(): void {
@@ -739,4 +865,49 @@ export class SettingsPage implements OnInit {
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** The draft of a model without settings of its own: everything inherits. */
+function emptyDraft(): ModelDraft {
+  return {
+    temperature: null,
+    sendTemperature: true,
+    maxToolRounds: null,
+    imageInput: 'auto',
+    imageOutput: 'auto',
+    maxOutputTokens: null,
+    toolsOff: [],
+  };
+}
+
+/** The draft of a stored per-model layer. */
+function draftOf(layer: Partial<ModelSettingsView>): ModelDraft {
+  const toolsOff: string[] = [];
+  for (const [name, enabled] of Object.entries(layer.tools || {})) {
+    if (enabled === false) {
+      toolsOff.push(name);
+    }
+  }
+  return {
+    temperature: layer.temperature ?? null,
+    sendTemperature: layer.sendTemperature !== false,
+    maxToolRounds: layer.maxToolRounds ?? null,
+    imageInput: layer.imageInput || 'auto',
+    imageOutput: layer.imageOutput || 'auto',
+    maxOutputTokens: layer.maxOutputTokens ?? null,
+    toolsOff,
+  };
+}
+
+/** True when the draft carries no setting at all, so no layer needs to be stored. */
+function draftIsEmpty(d: ModelDraft): boolean {
+  return (
+    d.temperature === null &&
+    d.sendTemperature &&
+    d.maxToolRounds === null &&
+    d.imageInput === 'auto' &&
+    d.imageOutput === 'auto' &&
+    d.maxOutputTokens === null &&
+    d.toolsOff.length === 0
+  );
 }

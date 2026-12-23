@@ -80,7 +80,11 @@ final class ResponsesStreamClient {
         // out their encrypted form; without it the chain of thought of a round is lost
         // and the next round has to re-derive its plan.
         body.put("include", List.of("reasoning.encrypted_content"));
-        body.put("temperature", active.temperature());
+        // The temperature may be set per model; some models must not receive the parameter
+        // at all, so it is left out instead of being sent with a placeholder value.
+        if (active.sendsTemperature()) {
+            body.put("temperature", active.effectiveTemperature());
+        }
         // OpenRouter additionally reports the actual charge (including cache discounts).
         // The flag is OpenRouter-specific, so only send it there.
         if (http.isOpenRouter(endpoint.baseUrl())) {

@@ -33,15 +33,44 @@ public class ToolSettingsService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ToolSettingsService.class);
 
+    /**
+     * The keys that describe the machine the server runs on. They are written to
+     * {@code host-settings.<hostId>.json} and win over the shared {@code tool-settings.json}.
+     */
+    public static final List<String> MACHINE_KEYS = List.of(
+        "allowedBasePath",
+        "searchBaseUrl",
+        "shellEnabled",
+        "shellTimeoutSeconds",
+        "mavenTimeoutSeconds",
+        "playwrightTimeoutSeconds",
+        "angularTimeoutSeconds",
+        "shellAllowlist");
+
     private final AppProperties props;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Path settingsFile;
+    private final HostSettingsService host;
+
+    /** The values the environment provides: the bottom of the chain, never overwritten. */
+    private final ToolSettings environmentDefaults;
+
+    /**
+     * The shared file's values: the fallback for a machine without its own file. A machine
+     * saving a machine-class value must not move the shared default, so the two are kept
+     * apart and only the global-class keys are written to the shared file.
+     */
+    private volatile ToolSettings shared;
 
     public ToolSettingsService(AppProperties props) {
         this.props = props;
         this.settingsFile = Paths.get(props.getToolsSettingsFile()).toAbsolutePath().normalize();
-        mergePersisted(ToolSettings.from(props));
-        LOG.info("Tool settings: {}", describe(current()));
+        this.host = new HostSettingsService(props);
+        this.environmentDefaults = ToolSettings.from(props);
+        this.shared = readShared(environmentDefaults);
+        apply(overlayHost(shared));
+        LOG.info("Tool settings: {} (host {})", describe(current()),
+            host.available() ? host.hostId() : "shared");
     }
 
     // ------------------------------------------------------------------ reading
@@ -59,7 +88,19 @@ public class ToolSettingsService {
         view.put("configProtectionDisabled", props.isConfigProtectionDisabled());
         view.put("protectedFiles", props.protectedFiles().stream().map(Path::toString).toList());
         view.put("shellSandbox", props.isShellSandbox());
+        // Which keys live on this machine, and where.
+        view.put("host", host.view());
+        view.put("machineKeys", MACHINE_KEYS);
         return view;
+    }
+
+    /** Drops this machine's settings file; the shared values apply again. */
+    public synchronized Map<String, Object> resetHostOverrides() {
+        boolean deleted = host.delete();
+        if (deleted) {
+            apply(overlayHost(shared));
+        }
+        return currentView();
     }
 
     // ------------------------------------------------------------------ writing
@@ -73,7 +114,8 @@ public class ToolSettingsService {
         apply(merged);
         persist(merged);
         LOG.info("Tool settings changed: {}", describe(merged));
-        return merged.toView();
+        // The full view, so the settings page keeps the host information it renders.
+        return currentView();
     }
 
     /**
@@ -170,6 +212,11 @@ public class ToolSettingsService {
             req.shellTimeoutSeconds() != null ? req.shellTimeoutSeconds() : base.shellTimeoutSeconds(),
             req.shellMaxOutputChars() != null ? req.shellMaxOutputChars() : base.shellMaxOutputChars(),
             req.maxToolRounds() != null ? req.maxToolRounds() : base.maxToolRounds(),
+            req.mavenTimeoutSeconds() != null ? req.mavenTimeoutSeconds() : base.mavenTimeoutSeconds(),
+            req.playwrightTimeoutSeconds() != null
+                ? req.playwrightTimeoutSeconds() : base.playwrightTimeoutSeconds(),
+            req.angularTimeoutSeconds() != null
+                ? req.angularTimeoutSeconds() : base.angularTimeoutSeconds(),
             req.shellAllowlist() != null ? normalizeAllowlist(req.shellAllowlist()) : base.shellAllowlist(),
             req.shellAlwaysAsk() != null ? normalizeAllowlist(req.shellAlwaysAsk()) : base.shellAlwaysAsk(),
             req.searchBaseUrl() != null ? req.searchBaseUrl().trim() : base.searchBaseUrl(),
@@ -193,6 +240,9 @@ public class ToolSettingsService {
         props.setShellTimeoutSeconds(s.shellTimeoutSeconds());
         props.setShellMaxOutputChars(s.shellMaxOutputChars());
         props.setMaxToolRounds(s.maxToolRounds());
+        props.setMavenTimeoutSeconds(s.mavenTimeoutSeconds());
+        props.setPlaywrightTimeoutSeconds(s.playwrightTimeoutSeconds());
+        props.setAngularTimeoutSeconds(s.angularTimeoutSeconds());
         props.setShellAllowlist(s.shellAllowlist());
         props.setShellAlwaysAsk(s.shellAlwaysAsk());
 
@@ -224,6 +274,15 @@ public class ToolSettingsService {
         }
         if (s.maxToolRounds() < 1 || s.maxToolRounds() > 100) {
             return "Max tool rounds must be between 1 and 100.";
+        }
+        if (s.mavenTimeoutSeconds() < 10 || s.mavenTimeoutSeconds() > 7_200) {
+            return "Maven timeout must be between 10 and 7200 seconds.";
+        }
+        if (s.playwrightTimeoutSeconds() < 10 || s.playwrightTimeoutSeconds() > 7_200) {
+            return "Playwright timeout must be between 10 and 7200 seconds.";
+        }
+        if (s.angularTimeoutSeconds() < 10 || s.angularTimeoutSeconds() > 7_200) {
+            return "Angular timeout must be between 10 and 7200 seconds.";
         }
         if (s.shellAllowlist() != null) {
             for (String entry : s.shellAllowlist()) {
@@ -265,9 +324,10 @@ public class ToolSettingsService {
         return null;
     }
 
-    private void mergePersisted(ToolSettings defaults) {
+    /** Reads the shared {@code tool-settings.json} over the given defaults. */
+    private ToolSettings readShared(ToolSettings defaults) {
         if (!Files.isRegularFile(settingsFile)) {
-            return;
+            return defaults;
         }
         try {
             JsonNode root = mapper.readTree(Files.readString(settingsFile));
@@ -278,6 +338,9 @@ public class ToolSettingsService {
                 root.path("shellTimeoutSeconds").asInt(defaults.shellTimeoutSeconds()),
                 root.path("shellMaxOutputChars").asInt(defaults.shellMaxOutputChars()),
                 root.path("maxToolRounds").asInt(defaults.maxToolRounds()),
+                root.path("mavenTimeoutSeconds").asInt(defaults.mavenTimeoutSeconds()),
+                root.path("playwrightTimeoutSeconds").asInt(defaults.playwrightTimeoutSeconds()),
+                root.path("angularTimeoutSeconds").asInt(defaults.angularTimeoutSeconds()),
                 normalizeAllowlist(rawAllowlist),
                 normalizeAllowlist(rawAlwaysAsk(root.path("shellAlwaysAsk"))),
                 root.path("searchBaseUrl").asText(defaults.searchBaseUrl()),
@@ -291,45 +354,120 @@ public class ToolSettingsService {
                 root.path("fetchMaxChars").asInt(defaults.fetchMaxChars()),
                 root.path("fetchAllowlist").asText(defaults.fetchAllowlist()),
                 root.path("fetchDenylist").asText(defaults.fetchDenylist()));
-            apply(loaded);
             LOG.info("Loaded persisted tool settings from {}", settingsFile);
             // Older versions stored the operator that follows a command part in the
             // allowlist entry ("git status &&"). Entries are now operator-free, so rewrite
             // the file once when the normalisation changed something.
             if (!rawAllowlist.equals(loaded.shellAllowlist())) {
-                persist(loaded);
+                writeShared(toMap(loaded));
                 LOG.info("Migrated shell allowlist to operator-free prefixes: {}", loaded.shellAllowlist());
             }
+            return loaded;
         } catch (Exception e) {
             LOG.warn("Could not read persisted tool settings from {}: {}", settingsFile, e.toString());
+            return defaults;
         }
     }
 
+    /** Overlays this machine's file on the shared values; a no-op without a host id. */
+    private ToolSettings overlayHost(ToolSettings base) {
+        if (!host.available() || !host.exists()) {
+            return base;
+        }
+        Map<String, Object> h = host.read();
+        if (h.isEmpty()) {
+            return base;
+        }
+        ToolSettings over = new ToolSettings(
+            hasText(host.text("allowedBasePath")) ? host.text("allowedBasePath") : base.allowedBasePath(),
+            host.bool("shellEnabled") != null ? host.bool("shellEnabled") : base.shellEnabled(),
+            host.integer("shellTimeoutSeconds") != null
+                ? host.integer("shellTimeoutSeconds") : base.shellTimeoutSeconds(),
+            base.shellMaxOutputChars(),
+            base.maxToolRounds(),
+            host.integer("mavenTimeoutSeconds") != null
+                ? host.integer("mavenTimeoutSeconds") : base.mavenTimeoutSeconds(),
+            host.integer("playwrightTimeoutSeconds") != null
+                ? host.integer("playwrightTimeoutSeconds") : base.playwrightTimeoutSeconds(),
+            host.integer("angularTimeoutSeconds") != null
+                ? host.integer("angularTimeoutSeconds") : base.angularTimeoutSeconds(),
+            host.list("shellAllowlist") != null
+                ? normalizeAllowlist(host.list("shellAllowlist")) : base.shellAllowlist(),
+            base.shellAlwaysAsk(),
+            host.text("searchBaseUrl") != null ? host.text("searchBaseUrl") : base.searchBaseUrl(),
+            base.searchMaxResults(),
+            base.searchLanguage(),
+            base.searchCategories(),
+            base.searchTimeoutSeconds(),
+            base.searchMaxOutputChars(),
+            base.fetchEnabled(),
+            base.fetchTimeoutSeconds(),
+            base.fetchMaxChars(),
+            base.fetchAllowlist(),
+            base.fetchDenylist());
+        LOG.info("Applied host settings from {}: basePath={} shell={} search={}",
+            host.file(), over.allowedBasePath(),
+            over.shellEnabled() ? "on" : "off",
+            over.searchEnabled() ? over.searchBaseUrl() : "disabled");
+        return over;
+    }
+
+    /**
+     * Writes the settings: the machine-class keys go into this machine's file, the rest
+     * into the shared file. The shared file keeps every key — its machine-class values
+     * stay what they were, because they are the fallback for a machine without its own
+     * file. Without a resolvable host id everything stays in the shared file, which is
+     * what the single-host installation has always done.
+     */
     private void persist(ToolSettings s) {
+        if (!host.available()) {
+            shared = s;
+            writeShared(toMap(s));
+            return;
+        }
+        ToolSettings newShared = withGlobalKeysFrom(shared, s);
+        shared = newShared;
+        writeShared(toMap(newShared));
+        Map<String, Object> machine = new LinkedHashMap<>();
+        Map<String, Object> all = toMap(s);
+        for (String key : MACHINE_KEYS) {
+            machine.put(key, all.get(key));
+        }
+        host.putAll(machine);
+    }
+
+    /** The global-class keys of {@code s} over the machine-class keys of {@code base}. */
+    private static ToolSettings withGlobalKeysFrom(ToolSettings base, ToolSettings s) {
+        return new ToolSettings(
+            base.allowedBasePath(),
+            base.shellEnabled(),
+            base.shellTimeoutSeconds(),
+            s.shellMaxOutputChars(),
+            s.maxToolRounds(),
+            base.mavenTimeoutSeconds(),
+            base.playwrightTimeoutSeconds(),
+            base.angularTimeoutSeconds(),
+            base.shellAllowlist(),
+            s.shellAlwaysAsk(),
+            base.searchBaseUrl(),
+            s.searchMaxResults(),
+            s.searchLanguage(),
+            s.searchCategories(),
+            s.searchTimeoutSeconds(),
+            s.searchMaxOutputChars(),
+            s.fetchEnabled(),
+            s.fetchTimeoutSeconds(),
+            s.fetchMaxChars(),
+            s.fetchAllowlist(),
+            s.fetchDenylist());
+    }
+
+    private void writeShared(Map<String, Object> data) {
         try {
             Path parent = settingsFile.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("allowedBasePath", s.allowedBasePath());
-            data.put("shellEnabled", s.shellEnabled());
-            data.put("shellTimeoutSeconds", s.shellTimeoutSeconds());
-            data.put("shellMaxOutputChars", s.shellMaxOutputChars());
-            data.put("maxToolRounds", s.maxToolRounds());
-            data.put("shellAllowlist", s.shellAllowlist() == null ? List.of() : s.shellAllowlist());
-            data.put("shellAlwaysAsk", s.shellAlwaysAsk() == null ? List.of() : s.shellAlwaysAsk());
-            data.put("searchBaseUrl", s.searchBaseUrl());
-            data.put("searchMaxResults", s.searchMaxResults());
-            data.put("searchLanguage", s.searchLanguage());
-            data.put("searchCategories", s.searchCategories());
-            data.put("searchTimeoutSeconds", s.searchTimeoutSeconds());
-            data.put("searchMaxOutputChars", s.searchMaxOutputChars());
-            data.put("fetchEnabled", s.fetchEnabled());
-            data.put("fetchTimeoutSeconds", s.fetchTimeoutSeconds());
-            data.put("fetchMaxChars", s.fetchMaxChars());
-            data.put("fetchAllowlist", s.fetchAllowlist());
-            data.put("fetchDenylist", s.fetchDenylist());
             Files.writeString(settingsFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));
             try {
                 Files.setPosixFilePermissions(settingsFile, PosixFilePermissions.fromString("rw-------"));
@@ -339,6 +477,32 @@ public class ToolSettingsService {
         } catch (IOException e) {
             LOG.warn("Could not persist tool settings to {}: {}", settingsFile, e.toString());
         }
+    }
+
+    private static Map<String, Object> toMap(ToolSettings s) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("allowedBasePath", s.allowedBasePath());
+        data.put("shellEnabled", s.shellEnabled());
+        data.put("shellTimeoutSeconds", s.shellTimeoutSeconds());
+        data.put("shellMaxOutputChars", s.shellMaxOutputChars());
+        data.put("maxToolRounds", s.maxToolRounds());
+        data.put("mavenTimeoutSeconds", s.mavenTimeoutSeconds());
+        data.put("playwrightTimeoutSeconds", s.playwrightTimeoutSeconds());
+        data.put("angularTimeoutSeconds", s.angularTimeoutSeconds());
+        data.put("shellAllowlist", s.shellAllowlist() == null ? List.of() : s.shellAllowlist());
+        data.put("shellAlwaysAsk", s.shellAlwaysAsk() == null ? List.of() : s.shellAlwaysAsk());
+        data.put("searchBaseUrl", s.searchBaseUrl());
+        data.put("searchMaxResults", s.searchMaxResults());
+        data.put("searchLanguage", s.searchLanguage());
+        data.put("searchCategories", s.searchCategories());
+        data.put("searchTimeoutSeconds", s.searchTimeoutSeconds());
+        data.put("searchMaxOutputChars", s.searchMaxOutputChars());
+        data.put("fetchEnabled", s.fetchEnabled());
+        data.put("fetchTimeoutSeconds", s.fetchTimeoutSeconds());
+        data.put("fetchMaxChars", s.fetchMaxChars());
+        data.put("fetchAllowlist", s.fetchAllowlist());
+        data.put("fetchDenylist", s.fetchDenylist());
+        return data;
     }
 
     private static String describe(ToolSettings s) {

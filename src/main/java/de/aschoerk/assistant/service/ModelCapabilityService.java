@@ -47,6 +47,13 @@ public class ModelCapabilityService {
         if (modelId == null || modelId.isBlank()) {
             return false;
         }
+        String explicit = candidate.active().settingsFor(modelId).imageInput();
+        if ("yes".equals(explicit)) {
+            return true;
+        }
+        if ("no".equals(explicit)) {
+            return false;
+        }
         return Boolean.TRUE.equals(load(candidate).get(modelId));
     }
 
@@ -57,6 +64,13 @@ public class ModelCapabilityService {
      */
     public boolean producesImages(AiSettings candidate, String modelId) {
         if (modelId == null || modelId.isBlank()) {
+            return false;
+        }
+        String explicit = candidate.active().settingsFor(modelId).imageOutput();
+        if ("yes".equals(explicit)) {
+            return true;
+        }
+        if ("no".equals(explicit)) {
             return false;
         }
         return Boolean.TRUE.equals(loadOutputs(candidate).get(modelId));

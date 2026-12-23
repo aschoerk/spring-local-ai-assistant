@@ -10,6 +10,7 @@ import {
   ProviderPreset,
   SearchForm,
   SearchTestResult,
+  ToolCatalogEntry,
   ToolsView,
 } from './models';
 
@@ -152,6 +153,16 @@ export class SettingsApi {
 
   saveTools(payload: Partial<ToolsView>): Promise<ToolsView> {
     return this.request('PUT', '/api/settings/tools', payload);
+  }
+
+  /** Every registered tool, for the per-model switches. */
+  toolCatalog(): Promise<ToolCatalogEntry[]> {
+    return this.request('GET', '/api/settings/tools/catalog');
+  }
+
+  /** Drops this machine's settings file; the shared values apply again. */
+  resetHost(): Promise<ToolsView> {
+    return this.request('DELETE', '/api/settings/host');
   }
 
   testSearch(query: string, settings: SearchForm): Promise<SearchTestResult> {

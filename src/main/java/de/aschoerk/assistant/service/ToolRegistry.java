@@ -2,6 +2,7 @@ package de.aschoerk.assistant.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.tools.AngularTools;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
@@ -66,10 +67,18 @@ public class ToolRegistry {
 
     /** Tool definitions in the Responses API's flat {@code tools[]} format. */
     public List<Map<String, Object>> schemas() {
+        return schemas(ModelSettings.EMPTY);
+    }
+
+    /**
+     * Tool definitions for one model: the globally enabled tools minus the ones this model
+     * has switched off.
+     */
+    public List<Map<String, Object>> schemas(ModelSettings settings) {
         List<Map<String, Object>> tools = new ArrayList<>();
         for (ToolCallback callback : toolCallbacks) {
             var definition = callback.getToolDefinition();
-            if (!isEnabled(definition.name())) {
+            if (!isEnabled(definition.name(), settings)) {
                 continue;
             }
             Map<String, Object> tool = new LinkedHashMap<>();
@@ -97,6 +106,48 @@ public class ToolRegistry {
             case "fetchUrl" -> props.getFetch().isEnabled();
             default -> true;
         };
+    }
+
+    /**
+     * Whether a tool is offered to the model with the given per-model settings. A model
+     * entry can only switch a tool off: a tool the machine-level settings disable stays
+     * off, so a model entry never overrides {@code SHELL_ENABLED=false}.
+     */
+    public boolean isEnabled(String name, ModelSettings settings) {
+        if (!isEnabled(name)) {
+            return false;
+        }
+        if (settings == null) {
+            return true;
+        }
+        return !Boolean.FALSE.equals(settings.toolEnabled(name));
+    }
+
+    /** All tool names, in registration order. */
+    public List<String> toolNames() {
+        List<String> names = new ArrayList<>();
+        for (ToolCallback callback : toolCallbacks) {
+            names.add(callback.getToolDefinition().name());
+        }
+        return names;
+    }
+
+    /**
+     * Every registered tool with its description and whether the machine-level settings
+     * enable it, so the settings page can offer a switch per model.
+     */
+    public List<Map<String, Object>> toolCatalog() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ToolCallback callback : toolCallbacks) {
+            var definition = callback.getToolDefinition();
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("name", definition.name());
+            entry.put("description", definition.description() == null
+                ? "" : Texts.abbreviate(definition.description(), 200));
+            entry.put("enabledGlobally", isEnabled(definition.name()));
+            out.add(entry);
+        }
+        return out;
     }
 
     /** Invokes one tool by name; returns the tool's text result. */

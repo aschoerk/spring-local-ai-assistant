@@ -3,6 +3,7 @@ package de.aschoerk.assistant.web;
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.service.LlmSettingsService;
 import de.aschoerk.assistant.service.ProviderProbeService;
+import de.aschoerk.assistant.service.ToolRegistry;
 import de.aschoerk.assistant.service.ToolSettingsService;
 import de.aschoerk.assistant.tools.WebSearchTools;
 import org.springframework.http.ResponseEntity;
@@ -45,13 +46,16 @@ public class SettingsController {
     private final ProviderProbeService probe;
     private final ToolSettingsService toolSettings;
     private final WebSearchTools webSearchTools;
+    private final ToolRegistry toolRegistry;
 
     public SettingsController(LlmSettingsService settings, ProviderProbeService probe,
-                              ToolSettingsService toolSettings, WebSearchTools webSearchTools) {
+                              ToolSettingsService toolSettings, WebSearchTools webSearchTools,
+                              ToolRegistry toolRegistry) {
         this.settings = settings;
         this.probe = probe;
         this.toolSettings = toolSettings;
         this.webSearchTools = webSearchTools;
+        this.toolRegistry = toolRegistry;
     }
 
     @GetMapping
@@ -183,6 +187,25 @@ public class SettingsController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    /**
+     * Every registered tool with its description and whether the machine-level settings
+     * enable it, so the settings page can offer a switch per model.
+     */
+    @GetMapping("/tools/catalog")
+    public List<Map<String, Object>> toolCatalog() {
+        return toolRegistry.toolCatalog();
+    }
+
+    /**
+     * Drops this machine's settings file: the machine-class values (base path, SearXNG
+     * address, shell availability, build timeouts, allowlist) fall back to the shared
+     * {@code tool-settings.json} and the environment defaults.
+     */
+    @DeleteMapping("/host")
+    public Map<String, Object> resetHost() {
+        return toolSettings.resetHostOverrides();
     }
 
     @PostMapping("/tools/test-search")

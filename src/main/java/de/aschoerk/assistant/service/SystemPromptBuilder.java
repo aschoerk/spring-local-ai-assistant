@@ -1,6 +1,7 @@
 package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.ModelSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -89,26 +90,34 @@ public class SystemPromptBuilder {
      * stays byte-stable for prompt caching.
      */
     public String build(String persona) {
+        return build(persona, ModelSettings.EMPTY);
+    }
+
+    /**
+     * The prompt for one model: a tool the model has switched off is not advertised
+     * either, so the instructions match the {@code tools[]} the model actually receives.
+     */
+    public String build(String persona, ModelSettings settings) {
         StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT_BASE);
-        if (tools.isEnabled("webSearch")) {
+        if (tools.isEnabled("webSearch", settings)) {
             prompt.append(SYSTEM_PROMPT_SEARCH);
         }
-        if (tools.isEnabled("fetchUrl")) {
+        if (tools.isEnabled("fetchUrl", settings)) {
             prompt.append(SYSTEM_PROMPT_FETCH);
         }
-        if (tools.isEnabled("runMaven")) {
+        if (tools.isEnabled("runMaven", settings)) {
             prompt.append(SYSTEM_PROMPT_MAVEN);
         }
-        if (tools.isEnabled("runPlaywright")) {
+        if (tools.isEnabled("runPlaywright", settings)) {
             prompt.append(SYSTEM_PROMPT_PLAYWRIGHT);
         }
-        if (tools.isEnabled("runAngular")) {
+        if (tools.isEnabled("runAngular", settings)) {
             prompt.append(SYSTEM_PROMPT_ANGULAR);
         }
-        if (tools.isEnabled("runShellCommand")) {
+        if (tools.isEnabled("runShellCommand", settings)) {
             prompt.append(SYSTEM_PROMPT_SHELL);
         }
-        if (tools.isEnabled("listAttachments")) {
+        if (tools.isEnabled("listAttachments", settings)) {
             prompt.append(SYSTEM_PROMPT_ATTACHMENTS);
         }
         if (persona != null && !persona.isBlank()) {

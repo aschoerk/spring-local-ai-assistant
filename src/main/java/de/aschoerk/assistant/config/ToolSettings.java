@@ -19,6 +19,9 @@ public record ToolSettings(
         int shellTimeoutSeconds,
         int shellMaxOutputChars,
         int maxToolRounds,
+        int mavenTimeoutSeconds,
+        int playwrightTimeoutSeconds,
+        int angularTimeoutSeconds,
         List<String> shellAllowlist,
         List<String> shellAlwaysAsk,
         String searchBaseUrl,
@@ -42,6 +45,9 @@ public record ToolSettings(
             props.getShellTimeoutSeconds(),
             props.getShellMaxOutputChars(),
             props.getMaxToolRounds(),
+            props.getMavenTimeoutSeconds(),
+            props.getPlaywrightTimeoutSeconds(),
+            props.getAngularTimeoutSeconds(),
             List.copyOf(props.getShellAllowlist()),
             List.copyOf(props.getShellAlwaysAsk()),
             search.getBaseUrl(),
@@ -70,6 +76,9 @@ public record ToolSettings(
         view.put("shellTimeoutSeconds", shellTimeoutSeconds);
         view.put("shellMaxOutputChars", shellMaxOutputChars);
         view.put("maxToolRounds", maxToolRounds);
+        view.put("mavenTimeoutSeconds", mavenTimeoutSeconds);
+        view.put("playwrightTimeoutSeconds", playwrightTimeoutSeconds);
+        view.put("angularTimeoutSeconds", angularTimeoutSeconds);
         view.put("shellAllowlist", shellAllowlist == null ? List.of() : shellAllowlist);
         view.put("shellAlwaysAsk", shellAlwaysAsk == null ? List.of() : shellAlwaysAsk);
         view.put("searchBaseUrl", searchBaseUrl);

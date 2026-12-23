@@ -72,8 +72,10 @@ final class LlmTestSupport {
     /** AppProperties pointed at WireMock, with the settings file inside the temp dir. */
     static AppProperties props(WireMockRuntimeInfo wm, Path tempDir) {
         AppProperties props = new AppProperties();
-        // Keep the settings file inside the test temp dir so nothing leaks into the repo.
+        // Keep the settings files inside the test temp dir so nothing leaks into the repo.
         props.getAi().setSettingsFile(tempDir.resolve("ai-settings.json").toString());
+        props.setToolsSettingsFile(tempDir.resolve("tool-settings.json").toString());
+        props.setHostId("testhost");
         props.getAi().setTestTimeoutSeconds(5);
         props.getAi().setBaseUrl(wm.getHttpBaseUrl() + "/v1");
         props.getAi().setApiKey("dummy-key");
