@@ -46,6 +46,8 @@ public class ChatService {
     private final ToolRegistry tools;
     private final SystemPromptBuilder prompts;
     private final ResponsesStreamClient streamClient;
+    private final ProviderHttp http;
+    private final OpenRouterImageClient imageClient;
     private final ToolCallExecutor toolExecutor;
     private final CostEstimator costEstimator;
     private final ModelCapabilityService capabilities;
@@ -69,8 +71,11 @@ public class ChatService {
         this.props = props;
         this.roundLimit = roundLimit;
         this.steers = steers;
+        this.http = http;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
             props.getAi().getStreamIdleTimeoutSeconds(), props.getAi().getStreamMaxBufferBytes());
+        this.imageClient = new OpenRouterImageClient(http, props.getAi().getImageTimeoutSeconds(),
+            props.getAi().getStreamMaxBufferBytes());
         this.toolExecutor = new ToolCallExecutor(tools);
         this.costEstimator = new CostEstimator(pricing);
     }
@@ -194,6 +199,13 @@ public class ChatService {
         // An image-generation model produces pictures natively (OpenRouter) or through the
         // provider's hosted image tool (OpenAI); the produced media is attached to the answer.
         boolean imageGeneration = capabilities.producesImages(active, active.model());
+        // OpenRouter serves image-generation models only on its Image API: POST /responses
+        // for such a model is answered with HTTP 404 ("…is an image generation model and
+        // cannot be used with the chat/completions endpoint. Use the /api/v1/images
+        // endpoint instead."). The answer is then one Image-API call, not a chat round.
+        if (imageGeneration && http.isOpenRouter(endpoint.baseUrl())) {
+            return generateImage(endpoint, active, message, images, events);
+        }
         // Image-generation models generally do not support function calling. Offering the
         // chat tools makes OpenRouter reject the request outright ("No endpoints found that
         // support tool use"), so no tools are sent to them.
@@ -437,6 +449,26 @@ public class ChatService {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * One answer from an OpenRouter image-generation model: the message text is the prompt
+     * and the attached images are the reference images, sent to {@code POST /api/v1/images}.
+     * The answer carries the picture(s) and no text — the image is the answer.
+     */
+    private ChatAnswer generateImage(ProviderEndpoint endpoint, AiSettings active, String message,
+                                     List<AttachmentService.AttachmentImage> images,
+                                     ChatEventListener events) {
+        String prompt = message == null ? "" : message.trim();
+        if (prompt.isEmpty()) {
+            throw new IllegalStateException("An image-generation model needs a description of "
+                + "the picture in the message text; attached files alone are not a prompt.");
+        }
+        OpenRouterImageClient.Result result =
+            imageClient.generate(endpoint, active, prompt, images, events);
+        String costSource = result.cost() != null ? ChatAnswer.COST_PROVIDER : null;
+        return new ChatAnswer("", active.model(), result.promptTokens(), result.completionTokens(),
+            result.cost(), null, null, costSource, null, List.copyOf(result.media()));
     }
 
     /**

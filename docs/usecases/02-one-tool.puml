@@ -1,0 +1,102 @@
+' ============================================================================
+' Use case 2 – the model asks for one tool, then answers
+'
+' Base: use case 1 (01-simple-message.puml).
+' Everything use case 1 does is unchanged; the deltas are marked:
+'   orange participant = does not occur in use case 1
+'   red solid arrow    = step use case 1 does not have
+'   == DIFF ==         = divider where the delta begins
+'
+' Anchors in the code:
+'   ChatService.streamChat(...)      the for-loop over rounds, input[] growth
+'   ConversationItems.elidePreviousToolOutputs(input)
+'   StreamEventParser.consume(...)   collects function_call drafts, emits no SSE
+'   ToolCallExecutor.execute(...)    emits tool-call and tool-result
+' ============================================================================
+@startuml usecase-2-one-tool
+title 2 – the model asks for one tool, then answers
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Diff to use case 1</b>
+  orange box   : participant new against use case 1
+  red arrow    : step new against use case 1
+  <b>1</b> tools[] and tool_choice in the request
+  <b>2</b> function_call items in the provider stream,
+     collected by the parser, no SSE event
+  <b>3</b> SSE tool-call, emitted by ToolCallExecutor
+  <b>4</b> SSE tool-result
+  <b>5</b> input[] grows: reasoning, assistant text,
+     function_call, function_call_output
+  <b>6</b> a second round (request.round = 2)
+  <b>7</b> done carries toolCalls, stored with the message
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant ChatController as CC
+participant ChatService as CS
+participant ResponsesStreamClient as RSC
+participant "ToolCallExecutor" as TCE #FFE0B2
+participant "ToolRegistry" as TR #FFE0B2
+participant "LLM provider\nPOST /v1/responses" as LLM
+
+User -> UI : send the message
+UI -> CC : POST /api/chat/stream
+activate CC
+CC -> CS : streamChat(…) on a virtual thread
+activate CS
+note over CC, CS : history append and SSE meta as in use case 1
+
+== DIFF 1: the tools are offered ==
+CS -> RSC : post(…, step = 0, toolSchemas = tools.schemas(modelSettings))
+RSC -> LLM : POST /v1/responses\n{input, tools: [listFiles, readFile, …], tool_choice: "auto"}
+activate LLM
+LLM --> RSC : reasoning deltas
+RSC --> UI : SSE thinking {text}
+
+== DIFF 2: the model asks for a tool ==
+LLM --> RSC : response.output_item.added {type: function_call,\ncall_id: call_1, name: readFile}
+LLM --> RSC : response.function_call_arguments.delta / .done\n{arguments: {"path": "README.md"}}
+LLM --> RSC : response.output_item.done {function_call call_1}
+RSC --> CS : round.toolCalls {call_1}
+note over RSC : the parser only fills round.toolCalls;\nit emits no SSE event of its own
+LLM --> RSC : response.completed
+deactivate LLM
+
+== DIFF 5: input[] is built up before the call ==
+CS -> CS : input += reasoningItem(round.reasoningItems)\ninput += assistantTextItem(round.text) if any\ninput += functionCallItem(call_1)
+CS -> CS : steers.drain(conversationId) == null\n-> no steer, the call is executed
+
+== DIFF 3 and 4: the call is executed and reported ==
+CS -[#C62828]> TCE : execute(call_1, input, listener, fetchCalls,\nconversationId, records, modelSettings)
+activate TCE
+TCE -[#C62828]> UI : SSE tool-call {id: call_1, name: readFile, arguments}
+TCE -> TR : execute("readFile", arguments)\n(ToolInvocationContext carries listener and conversationId)
+TR --> TCE : file content
+TCE -> TCE : input += function_call_output {call_id: call_1, output}
+TCE -[#C62828]> UI : SSE tool-result {id, name, ok, durationMs, chars, preview, truncated}
+deactivate TCE
+CS -> CS : records += ToolCallRecord(call_1, readFile, ok)
+
+== DIFF 6: a second round, same tools ==
+CS -> RSC : post(…, step = 1, same toolSchemas)
+note over CS : before every round:\nConversationItems.elidePreviousToolOutputs(input)\nshrinks the outputs of earlier rounds
+RSC -> LLM : POST /v1/responses\n{input incl. function_call and function_call_output}
+activate LLM
+LLM --> RSC : reasoning deltas, output_text deltas
+RSC --> UI : SSE thinking, SSE delta
+LLM --> RSC : response.completed, no tool call
+deactivate LLM
+RSC --> CS : StreamRound {text, toolCalls = []}
+CS -> CS : round.toolCalls is empty -> break
+
+== DIFF 7: the tool calls travel with the answer ==
+CS --> CC : ChatAnswer {content, rounds.count = 2,\ntoolCalls = [readFile]}
+deactivate CS
+CC --> UI : SSE done (answerView incl. toolCalls, so a reload shows them)
+CC --> UI : emitter.complete()
+deactivate CC
+UI --> User : tool call shown as an expandable block, then the answer
+@enduml

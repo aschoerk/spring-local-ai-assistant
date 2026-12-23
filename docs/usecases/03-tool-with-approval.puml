@@ -1,0 +1,96 @@
+' ============================================================================
+' Use case 3 – the shell tool asks the user before it may run without the timeout
+'
+' Base: use case 2 (02-one-tool.puml). The tool round is unchanged; the delta is
+' what happens inside one tool call.
+'   orange participant = does not occur in use case 2
+'   red solid arrow    = step use case 2 does not have
+'
+' Anchors in the code:
+'   ShellTools.runShellCommand(command, workingDirectory)
+'   ShellApprovalService.decide(command, listener)   per-segment loop
+'   ShellApprovalService.ask(...)                    pending map + future + timeout
+'   ShellApprovalService.answer(id, decision, prefix)
+'   ShellApprovalController.answer(...)              POST /api/shell/approvals/{id}
+'   ChatEventListener.interactive()                  SseStream returns !closed
+' ============================================================================
+@startuml usecase-3-tool-with-approval
+title 3 – the shell tool asks the user before it may run without the timeout
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Diff to use case 2</b>
+  orange box : participant new against use case 2
+  red arrow  : step new against use case 2
+  <b>1</b> the tool call blocks the model thread
+  <b>2</b> SSE shell-approval, answered out of band by
+     POST /api/shell/approvals/{id}
+  <b>3</b> interactive() decides whether a question is asked
+  <b>4</b> allowlists answer without asking
+  <b>5</b> DENY refuses the command, TIMEOUT runs it with
+     the normal timeout
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant ChatController as CC
+participant "ShellApprovalController" as SAC #FFE0B2
+participant ChatService as CS
+participant ToolCallExecutor as TCE
+participant "ShellApprovalService" as SAS #FFE0B2
+participant "ShellTools" as SH #FFE0B2
+participant "LLM provider" as LLM
+
+note over CS, LLM : round 1 as in use case 2, the model asked for\nrunShellCommand {"command": "git push origin main"}
+CS -> TCE : execute(call_1, …)
+activate TCE
+TCE --> UI : SSE tool-call {id, name: runShellCommand, arguments}
+
+== DIFF 1: the call blocks while it waits for a decision ==
+TCE -> SH : runShellCommand(command, workingDirectory)
+SH -> SAS : decide(command, listener)
+activate SAS
+SAS -> SAS : split the command line into segments\n(one question per segment that is not allowlisted;\nthe always-ask list wins over every allowlist)
+
+== DIFF 4: an allowlist answers without asking ==
+alt the segment is already allowlisted
+  SAS --> SH : Approval(ALLOW_SESSION or ALLOW_FOREVER)
+  SH -> SH : run without the timeout, no question
+
+== DIFF 2 and 3: the question goes to the browser ==
+else a question is needed and the listener is interactive
+  SAS -> SAS : pending.put(id, CompletableFuture)
+  SAS -[#C62828]> UI : SSE shell-approval {id, command, segment, separator,\nprefix, prefixes, timeoutSeconds}
+  note over SAS, UI : the event goes through the listener that\nToolInvocationContext carries – the ChatController's SseStream
+  UI -> User : dialog: "run this without the timeout?"\ncountdown, help text from GET /api/shell/help
+  note over UI : a run in another chat is found by\npolling GET /api/shell/approvals
+  User -> UI : ALLOW_ONCE / ALLOW_SESSION / ALLOW_FOREVER /\nALWAYS_ASK / DENY, optional prefix
+  UI -[#C62828]> SAC : POST /api/shell/approvals/{id} {decision, prefix}
+  SAC -> SAS : answer(id, decision, prefix)
+  SAS -> SAS : complete the future, apply(decision, prefix)\nALLOW_SESSION -> sessionAllowlist\nALLOW_FOREVER / ALWAYS_ASK -> ToolSettingsService -> tool-settings.json
+  SAC --> UI : {ok: true, decision}
+else no interactive listener (POST /api/chat, or the browser is gone)
+  SAS -> SAS : interactive() == false\nno question, the command runs with the normal timeout
+else nobody answers within app.shell-approval-timeout-seconds
+  SAS -> SAS : Decision.TIMEOUT
+  UI -> User : countdown runs out, dialog closes
+end
+deactivate SAS
+
+== DIFF 5: the decision decides whether the command runs ==
+alt the decision is DENY
+  SAS --> TCE : Approval(DENY)
+  SH --> TCE : command not executed
+  TCE -> TCE : function_call_output: refused by the user
+else allowed (or TIMEOUT)
+  SAS --> TCE : Approval(ALLOW_ONCE / ALLOW_SESSION / ALLOW_FOREVER / TIMEOUT)
+  SH -> SH : run the command, unbounded or with the normal timeout
+  SH --> TCE : stdout and stderr
+  TCE -> TCE : function_call_output: command output
+end
+TCE --> UI : SSE tool-result {id, name, ok, durationMs, chars, preview}
+deactivate TCE
+
+note over CS, LLM : from here on as in use case 2: round 2 sends the\nfunction_call_output and the model answers
+@enduml

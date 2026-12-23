@@ -27,4 +27,19 @@ public record ProviderEndpoint(String baseUrl, String responsesPath) {
         }
         return new ProviderEndpoint(url, "/v1/responses");
     }
+
+    /**
+     * Path of the provider's image-generation endpoint, derived from the Responses path:
+     * {@code /v1/responses} becomes {@code /v1/images}, {@code /responses} becomes
+     * {@code /images}. OpenRouter mounts it at {@code POST /api/v1/images}.
+     */
+    public String imagesPath() {
+        int slash = responsesPath.lastIndexOf('/');
+        return slash < 0 ? "/images" : responsesPath.substring(0, slash) + "/images";
+    }
+
+    /** Path of the image-model catalog ({@code GET /api/v1/images/models} on OpenRouter). */
+    public String imageModelsPath() {
+        return imagesPath() + "/models";
+    }
 }

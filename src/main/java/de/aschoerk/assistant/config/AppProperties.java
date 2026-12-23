@@ -569,6 +569,12 @@ public class AppProperties {
          */
         private int streamMaxBufferBytes = 32 * 1024 * 1024;
         /**
+         * Seconds to wait for one image-generation request. Image models take far longer
+         * than a text answer: OpenRouter's Image API answers when the picture is finished
+         * (a high-quality 1536×864 image took 94 s there).
+         */
+        private int imageTimeoutSeconds = 300;
+        /**
          * Name of this app in OpenRouter's activity list and rankings
          * ({@code X-OpenRouter-Title}).
          */
@@ -602,6 +608,10 @@ public class AppProperties {
         public int getStreamMaxBufferBytes() { return streamMaxBufferBytes; }
         public void setStreamMaxBufferBytes(int streamMaxBufferBytes) {
             this.streamMaxBufferBytes = streamMaxBufferBytes;
+        }
+        public int getImageTimeoutSeconds() { return imageTimeoutSeconds; }
+        public void setImageTimeoutSeconds(int imageTimeoutSeconds) {
+            this.imageTimeoutSeconds = imageTimeoutSeconds;
         }
         public String getAttributionTitle() { return attributionTitle; }
         public void setAttributionTitle(String attributionTitle) { this.attributionTitle = attributionTitle; }

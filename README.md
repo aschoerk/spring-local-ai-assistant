@@ -415,6 +415,32 @@ the tool says so instead of failing. Endpoints:
 | `GET /api/attachments?conversationId=…`| attachments of a conversation                  |
 | `DELETE /api/attachments/{id}`         | remove an attachment                           |
 
+### Image generation
+
+A model whose `/models` entry reports image output (`architecture.output_modalities`
+containing `image`, or the per-model *image output* switch on the settings page) is used
+as an image-generation model: the message text is the prompt and the picture comes back
+as an attachment of the answer.
+
+OpenRouter serves image models only on its Image API (`POST /api/v1/images`); its
+Responses endpoint answers such a model with HTTP 404 ("…is an image generation model and
+cannot be used with the chat/completions endpoint. Use the /api/v1/images endpoint
+instead."). For an OpenRouter connection the chat request is therefore replaced by one
+Image-API call (`OpenRouterImageClient`): attached images are sent as `input_references`,
+the picture is read from `data[].b64_json` (or downloaded from `data[].url`), and
+`usage.cost` is reported as the provider charge. Other providers keep the hosted
+`image_generation` tool of the Responses API.
+
+The model list the settings page reads on OpenRouter asks for `output_modalities=all` and
+additionally reads `GET /api/v1/images/models`, because the default list holds text-output
+models only. The picker shows each model's modalities and price (`$3/M in, $15/M out`,
+`$0.04 / image`) and filters on them, and adding a model the catalog reports as an image
+generator sets its per-model *image output* switch to *yes*.
+
+| Variable                   | Default | Meaning                                            |
+|----------------------------|---------|----------------------------------------------------|
+| `AI_IMAGE_TIMEOUT_SECONDS` | `300`   | how long one image-generation request may take     |
+
 ### Live progress while the assistant works
 
 The chat page uses `POST /api/chat/stream` and shows what is happening instead of a

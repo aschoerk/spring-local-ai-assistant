@@ -142,6 +142,9 @@ app:
     # Largest single stream payload. A generated image arrives as one base64 SSE
     # event, far above WebClient's 256 KB default.
     stream-max-buffer-bytes: ${AI_STREAM_MAX_BUFFER_BYTES:33554432}
+    # How long one image-generation request may take. Image models answer when the
+    # picture is finished, which is minutes rather than seconds.
+    image-timeout-seconds: ${AI_IMAGE_TIMEOUT_SECONDS:300}
     # OpenRouter attribution. The referer URL is the app's identity there and its
     # metadata is fixed when the first request creates it, so it must not be a URL
     # that was already used before the title header existed.

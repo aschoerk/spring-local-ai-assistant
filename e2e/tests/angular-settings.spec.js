@@ -100,6 +100,65 @@ test('the model picker filters, adds and removes models', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('the model picker shows modalities and price and marks an image model as such', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState({
+    settings: { models: ['mock-model', 'mock-model-mini', 'meta/muse-image-2'] },
+    modelDetails: {
+      'mock-model': {
+        input: ['text', 'image'],
+        output: ['text'],
+        imageInput: true,
+        imageOutput: false,
+        price: '$3/M in, $15/M out',
+      },
+      'mock-model-mini': {
+        input: ['text'],
+        output: ['text'],
+        imageInput: false,
+        imageOutput: false,
+        price: '$0.1/M in, $0.4/M out',
+      },
+      'meta/muse-image-2': {
+        input: ['text', 'image'],
+        output: ['image'],
+        imageInput: true,
+        imageOutput: true,
+        price: '$0.04 / image',
+      },
+    },
+  });
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  await page.getByRole('button', { name: /Add a model/ }).click();
+  const filter = page.locator('input[placeholder="Filter models…"]');
+  const picker = page.locator('div.max-h-64');
+  // Modalities and price are shown under the model id.
+  await expect(picker.getByRole('button', { name: /meta\/muse-image-2/ }))
+    .toContainText('text+image → image · $0.04 / image');
+  await expect(picker.getByRole('button', { name: /^mock-model text/ }))
+    .toContainText('text+image → text · $3/M in, $15/M out');
+
+  // The filter also matches the modalities, so "image" narrows the list to image models.
+  await filter.fill('image');
+  await expect(picker.getByRole('button', { name: /meta\/muse-image-2/ })).toBeVisible();
+  await expect(picker.getByRole('button', { name: /mock-model-mini/ })).toHaveCount(0);
+  await filter.fill('muse');
+  await filter.press('Enter');
+
+  // Adding the image model marks it as an image generator in its per-model layer, so the
+  // chat page sends to the image endpoint instead of the text one.
+  await page.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page.getByText(/Saved Custom \/ mock-model/)).toBeVisible();
+  const put = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/default',
+  );
+  expect(put.body.modelSettings['meta/muse-image-2'].imageOutput).toBe('yes');
+  expect(put.body.modelSettings['meta/muse-image-2'].imageInput).toBe('yes');
+  expect(errors).toEqual([]);
+});
+
 test('the shell allowlist can be added and removed', async ({ page }) => {
   const errors = trackErrors(page);
   const state = createState();

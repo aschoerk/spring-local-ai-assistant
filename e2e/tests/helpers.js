@@ -170,6 +170,8 @@ export function createState(overrides = {}) {
       ],
       ...(overrides.settings || {}),
     },
+    /** Modalities and price per model id, as POST /api/settings/models reports them. */
+    modelDetails: overrides.modelDetails || {},
     /** The key an old ai-settings.json still holds; handed over once by the takeover call. */
     legacyKey: overrides.legacyKey || '',
     tools: {
@@ -447,6 +449,7 @@ export async function mockApi(page, state) {
         ok: true,
         models: state.settings.models,
         modelCount: state.settings.models.length,
+        details: state.modelDetails,
         baseUrl: state.settings.baseUrl,
         latencyMs: 5,
       });

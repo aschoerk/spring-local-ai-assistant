@@ -1,0 +1,65 @@
+' ============================================================================
+' Use case 1 – a message that needs no tool: thinking and answer
+'
+' This is the REFERENCE case. The other five files in this directory mark
+' their differences against it (or against use case 2, which is this case plus
+' one tool round).
+'
+' Anchors in the code:
+'   ChatController.chatStream(...)      POST /api/chat/stream (SSE)
+'   ChatController.SseStream            listener that writes SSE, interactive() = !closed
+'   ChatService.streamChat(...)         the round loop
+'   ChatService.runRound(...)           one Responses-API round
+'   ResponsesStreamClient.post(...)     POST /v1/responses, stream=true, store=false
+'   StreamEventParser.consume(...)      thinking / delta / function_call / media
+' ============================================================================
+@startuml usecase-1-simple-message
+title 1 – a message that needs no tool: thinking and answer
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Reference case</b>
+  Everything in this diagram is what the other
+  five use cases start from.
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant ChatController as CC
+participant ChatHistoryService as HIST
+participant ChatService as CS
+participant ResponsesStreamClient as RSC
+participant "LLM provider\nPOST /v1/responses" as LLM
+
+User -> UI : type the message, press Enter
+UI -> CC : POST /api/chat/stream\n{message, conversationId?, attachmentIds?}\nAuthorization: Bearer …, X-Provider-Key
+activate CC
+CC -> HIST : createConversation(message) or turnsForLlm(id)\nappend(ROLE_USER, message)
+CC --> UI : SSE meta {conversationId, title, model}
+CC -> CS : streamChat(turns, modelMessage, listener = SseStream, …)\nstarted on a virtual thread
+activate CS
+CS -> RSC : post(endpoint, active, input, toolSchemas, round,\nlistener, step = 0, systemPrompt, imageGeneration = false)
+RSC -> LLM : POST /v1/responses\n{model, instructions, input, tools, stream: true,\n store: false, include: [reasoning.encrypted_content]}
+activate LLM
+RSC --> UI : SSE request {round, url, masked headers, body}
+LLM --> RSC : HTTP 200, text/event-stream
+RSC --> UI : SSE response-meta {status, headers}
+loop until response.completed
+  LLM --> RSC : response.reasoning_summary_text.delta
+  RSC --> UI : SSE thinking {text}
+  LLM --> RSC : response.output_text.delta
+  RSC --> UI : SSE delta {text}
+end
+LLM --> RSC : response.completed (usage, finish reason)
+deactivate LLM
+RSC --> CS : StreamRound {text, toolCalls = [], media = []}
+CS -> CS : round.toolCalls is empty\nsteers.drain(conversationId) == null\n-> toolLimitReached = false, break
+CS --> CC : ChatAnswer {content, model, tokens, costUsd, rounds}
+deactivate CS
+CC -> HIST : append(ROLE_ASSISTANT, content, model, tokens, cost, rounds)
+CC --> UI : SSE done (answerView: reply, messageId, tokens, costUsd, media, toolCalls)
+CC --> UI : emitter.complete()
+deactivate CC
+UI --> User : thinking and answer rendered, usage line under the bubble
+@enduml

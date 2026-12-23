@@ -132,6 +132,21 @@ export interface AllowlistView {
   alwaysAsk: string[];
 }
 
+/**
+ * What the provider publishes about one model: the modalities it reads and writes and its
+ * price. Shown in the model picker so the user sees what a model does before adding it.
+ */
+export interface ModelDetail {
+  input: string[];
+  output: string[];
+  /** True when the model accepts images (an attached picture reaches it). */
+  imageInput: boolean;
+  /** True when the model generates images (the answer contains a picture). */
+  imageOutput: boolean;
+  /** Price as the provider publishes it, e.g. "$3/M in, $15/M out" or "$0.01 / image". */
+  price: string;
+}
+
 export interface ProbeResult {
   ok: boolean;
   error?: string;
@@ -141,6 +156,8 @@ export interface ProbeResult {
   reply?: string;
   modelCount?: number;
   models?: string[];
+  /** Modalities and price per model id, keyed by the id in `models`. */
+  details?: Record<string, ModelDetail>;
 }
 
 export interface SearchTestResult {

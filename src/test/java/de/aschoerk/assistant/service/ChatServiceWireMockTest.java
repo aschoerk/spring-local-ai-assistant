@@ -587,21 +587,91 @@ class ChatServiceWireMockTest {
     }
 
     /**
-     * OpenRouter's image models produce images natively and reject any tool use
-     * ("No endpoints found that support tool use"). The hosted {@code image_generation}
-     * tool must therefore not be sent there, and the returned data-URL image must be
-     * collected as media.
+     * OpenRouter does not serve image-generation models on {@code /responses} at all: the
+     * request is answered with HTTP 404 and "…is an image generation model and cannot be
+     * used with the chat/completions endpoint. Use the /api/v1/images endpoint instead."
+     * The answer is therefore one call to the Image API, whose {@code data[].b64_json} is
+     * collected as media and whose {@code usage.cost} is the provider-reported charge.
      */
     @Test
-    void openRouterImageModelGetsNoToolsAndItsImageIsCollected(WireMockRuntimeInfo wm,
-                                                               @TempDir Path tempDir) {
+    void openRouterImageModelUsesTheImageApi(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
         stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
             { "data": [ { "id": "image-model",
               "architecture": { "input_modalities": ["text", "image"],
+                                "output_modalities": ["image"] } } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/images")).willReturn(okJson("""
+            { "created": 1733260800,
+              "data": [ { "b64_json": "QUJD", "media_type": "image/png" } ],
+              "usage": { "prompt_tokens": 12, "completion_tokens": 0, "cost": 0.04 } }
+            """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key",
+            "image-model", 0.0));
+
+        ChatAnswer answer = service.streamChat(List.of(), "draw a cat", (type, data) -> { });
+
+        assertThat(answer.content()).isEmpty();
+        assertThat(answer.media()).hasSize(1);
+        assertThat(answer.media().get(0).mimeType()).isEqualTo("image/png");
+        assertThat(answer.media().get(0).base64()).isEqualTo("QUJD");
+        assertThat(answer.costUsd()).isEqualByComparingTo("0.04");
+        assertThat(answer.costSource()).isEqualTo(ChatAnswer.COST_PROVIDER);
+
+        // The prompt went to the Image API; the Responses endpoint was never called.
+        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/images"))
+            .withRequestBody(containing("\"model\":\"image-model\""))
+            .withRequestBody(containing("\"prompt\":\"draw a cat\"")));
+        verify(0, postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/responses")));
+    }
+
+    /**
+     * An image attached to the message reaches an image model as an
+     * {@code input_references} entry, which is how the Image API takes a reference image.
+     */
+    @Test
+    void openRouterImageModelGetsAttachedImagesAsInputReferences(WireMockRuntimeInfo wm,
+                                                                 @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "image-model",
+              "architecture": { "input_modalities": ["text", "image"],
+                                "output_modalities": ["image"] } } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/images")).willReturn(okJson("""
+            { "data": [ { "b64_json": "QUJD", "media_type": "image/png" } ] }
+            """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key",
+            "image-model", 0.0));
+
+        List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images = List.of(
+            new de.aschoerk.assistant.history.AttachmentService.AttachmentImage(
+                "shot.png", "image/png", "QUJD"));
+
+        service.streamChat(List.of(), "make it blue", (type, data) -> { }, "conv-1", images);
+
+        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/images"))
+            .withRequestBody(containing("\"input_references\""))
+            .withRequestBody(containing("data:image/png;base64,QUJD")));
+    }
+
+    /**
+     * An image model outside OpenRouter keeps the hosted {@code image_generation} tool: it
+     * is offered no chat tools ("No endpoints found that support tool use") and the
+     * returned data-URL image is collected as media.
+     */
+    @Test
+    void hostedImageToolIsUsedOutsideOpenRouter(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "image-model",
+              "architecture": { "input_modalities": ["text", "image"],
                                 "output_modalities": ["image", "text"] } } ] }
             """)));
-        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/responses")).willReturn(sse("""
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
             data: {"type":"response.output_text.delta","output_index":0,"delta":"here you go"}
 
             data: {"type":"response.output_item.done","output_index":1,"item":{"type":"image_generation_call","id":"ig_1","status":"completed","result":"data:image/png;base64,QUJD"}}
@@ -611,8 +681,7 @@ class ChatServiceWireMockTest {
             """)));
 
         LlmHarness service = harness(wm, tempDir);
-        service.updateSettings(new SettingsRequest("custom", baseUrl, "dummy-key",
-            "image-model", 0.0));
+        service.updateSettings(request(wm, "image-model"));
 
         ChatAnswer answer = service.streamChat(List.of(), "draw a cat", (type, data) -> { });
 
@@ -620,9 +689,10 @@ class ChatServiceWireMockTest {
         assertThat(answer.media()).hasSize(1);
         assertThat(answer.media().get(0).mimeType()).isEqualTo("image/png");
         assertThat(answer.media().get(0).base64()).isEqualTo("QUJD");
-        // No tools at all: neither the chat tools nor the hosted image tool.
-        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/responses"))
-            .withRequestBody(notMatching(".*\"tools\".*")));
+        // The hosted image tool is sent, the chat tools are not.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"image_generation\""))
+            .withRequestBody(notMatching(".*getSystemInfo.*")));
     }
 
     /**

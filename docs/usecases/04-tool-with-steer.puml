@@ -1,0 +1,75 @@
+' ============================================================================
+' Use case 4 – the user steers a running answer
+'
+' Base: use case 2 (02-one-tool.puml). The tool round is unchanged; the delta is
+' a second, independent HTTP request that feeds the running round loop.
+'   orange participant = does not occur in use case 2
+'   red solid arrow    = step use case 2 does not have
+'
+' Anchors in the code:
+'   SteerController.steer(...)             POST /api/steer/{conversationId}
+'   SteerService.steer / waiting / drain
+'   ChatService.streamChat(...)            the three drain points
+'   ConversationItems.skippedCallOutput(call, steer)
+' ============================================================================
+@startuml usecase-4-tool-with-steer
+title 4 – the user steers a running answer
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Diff to use case 2</b>
+  orange box : participant new against use case 2
+  red arrow  : step new against use case 2
+  <b>1</b> a second request while the stream is open,
+     no second /api/chat/stream
+  <b>2</b> three drain points in the round loop
+  <b>3</b> remaining calls are answered as skipped, so the
+     next request stays valid
+  <b>4</b> SSE steer with the skipped count
+  <b>5</b> one more round carries the steer to the model
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant "SteerController" as SC #FFE0B2
+participant "SteerService" as SS #FFE0B2
+participant ChatService as CS
+participant ToolCallExecutor as TCE
+participant "LLM provider" as LLM
+
+note over CS : round 1 as in use case 2, the model asked for\ntwo tool calls: call_1 and call_2
+CS -> TCE : execute(call_1, …)
+TCE --> UI : SSE tool-result {call_1}
+
+== DIFF 1: a correction arrives while the round is running ==
+User -> UI : types a correction while the answer is still running,\npresses Enter
+UI -[#C62828]> SC : POST /api/steer/{conversationId} {message}
+SC -> SS : steer(conversationId, text)
+SS --> SC : waiting = 1
+SC --> UI : {waiting: 1}
+UI --> User : the message is marked as queued,\nno second /api/chat/stream request is started
+
+== DIFF 2: the next drain point is before the second call ==
+CS -[#C62828]> SS : drain(conversationId)
+SS --> CS : "stop, look at the memory instead"
+
+== DIFF 3 and 4: the rest of the round is cut short ==
+CS -> CS : for call_2 and every later call of this round:\ninput += function_call item\ninput += skippedCallOutput(call, steer)\n(the call is answered, so the next request stays valid)
+CS -> CS : input += userMessageItem(steer)
+CS -[#C62828]> UI : SSE steer {text, skipped = 1}
+UI --> User : status "Steer applied — 1 planned tool call(s) were skipped."
+CS -> CS : break out of this round's tool loop
+
+== DIFF 5: one more round, with the steer as the last user message ==
+CS -[#C62828]> LLM : POST /v1/responses with the steer as the last user message
+LLM --> CS : answer that follows the steer\ninstead of the plan it made before
+CS --> UI : SSE thinking, delta
+UI --> User : the skipped call stays visible as skipped,\nthe new answer is appended
+
+group the other two drain points of the same queue
+  CS -> SS : drain() before a round starts\n(steer arrived while the previous round streamed)
+  CS -> SS : drain() after a round without tool calls\n-> one more round for the steer, if the limit allows
+  CS -> SS : steer(conversationId, text) re-queues a late steer\nwhen no round is left, it is read by the next message
+end
+@enduml

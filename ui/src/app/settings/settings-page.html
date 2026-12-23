@@ -120,9 +120,12 @@
             <div class="max-h-64 overflow-y-auto">
               @for (m of filteredModels(); track m) {
                 <button type="button" (click)="addModel(m)"
-                        class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 truncate"
+                        class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50"
                         [class]="llmForm().models.includes(m) ? 'bg-blue-100 font-medium' : ''">
-                  <span>{{ m }}</span>
+                  <span class="block truncate">{{ m }}</span>
+                  @if (modelSubtitle(m)) {
+                    <span class="block text-xs text-gray-500 truncate">{{ modelSubtitle(m) }}</span>
+                  }
                   @if (llmForm().models.includes(m)) {
                     <span class="float-right text-blue-600">✓</span>
                   }

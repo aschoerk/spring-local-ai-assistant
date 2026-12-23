@@ -1,0 +1,73 @@
+' ============================================================================
+' Use case 5 – the user stops a running answer
+'
+' Base: use case 2 (02-one-tool.puml). Nothing on the server is cancelled; the
+' delta is that the SSE listener goes quiet while the model thread runs on.
+'   red solid arrow = step use case 2 does not have
+'
+' Anchors in the code:
+'   ChatPage.stop() / run.abortController.abort()
+'   ChatController.SseStream.stop(reason)   closed = true, heartbeat cancelled
+'   ChatController.SseStream.interactive()  !closed
+'   ChatController.SseStream.send(...)      returns silently when closed
+'   ChatController.chatStream(...)          history.append after streamChat returns
+' ============================================================================
+@startuml usecase-5-tool-with-stop
+title 5 – the user stops a running answer
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Diff to use case 2</b>
+  red arrow : step new against use case 2
+  <b>1</b> the browser aborts its fetch; the server only
+     notices on the next write or emitter error
+  <b>2</b> the model thread is not interrupted: remaining
+     tool calls and the next round still run
+  <b>3</b> interactive() is false, so no new approval
+     question is sent; a pending one times out
+  <b>4</b> the answer is appended to the history anyway
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant "ChatController\nSseStream" as CC
+participant "ChatService\n(model thread)" as CS
+participant ToolCallExecutor as TCE
+participant ShellApprovalService as SAS
+participant ChatHistoryService as HIST
+participant "LLM provider" as LLM
+
+note over CS : round 1 as in use case 2, a tool call is running
+
+== DIFF 1: the browser leaves, the server keeps going ==
+User -> UI : press Stop
+UI -> UI : abortController.abort()
+UI -[#C62828]> CC : the SSE connection is closed
+CC -> CC : SseStream.stop("client went away")\nclosed = true, heartbeat cancelled
+UI -> UI : keep the text received so far,\nempty content becomes "_(stopped)_"
+note over UI : the run of this tab ends here
+
+== DIFF 2: nothing on the model thread is cancelled ==
+CS -> CS : the model thread is not interrupted
+CS -> TCE : the remaining tool calls of the round still execute
+
+== DIFF 3: approvals fall back instead of asking ==
+alt a shell approval question was already pending
+  TCE -> SAS : the call waits on its CompletableFuture
+  SAS -> SAS : interactive() is false now, no new question is sent;\nthe pending one is not cancelled and times out\n-> the command runs with the normal timeout
+else a tool asks for an approval after the stop
+  TCE -> SAS : decide(command, listener)
+  SAS -> SAS : listener.interactive() == false\n-> no question, runs with the normal timeout
+end
+CS -> LLM : next round
+LLM --> CS : answer
+
+== DIFF 4: the answer is stored although nobody reads it ==
+CS -> CC : ChatAnswer
+CC -> CC : send() returns silently, closed == true
+CC -[#C62828]> HIST : append(ROLE_ASSISTANT, …) – the answer is stored anyway
+User -> UI : reopen the chat
+UI -> CC : GET /api/conversations/{id}
+CC --> UI : the stored answer, including what was produced after the stop
+@enduml

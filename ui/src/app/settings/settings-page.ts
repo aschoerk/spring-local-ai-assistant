@@ -20,6 +20,7 @@ import {
   LlmForm,
   LlmPayload,
   LlmView,
+  ModelDetail,
   ModelDraft,
   ModelSettingsView,
   ProviderPreset,
@@ -112,6 +113,8 @@ export class SettingsPage implements OnInit {
   readonly showKey = signal(false);
   readonly connections = computed<LlmConnection[]>(() => this.llm().connections || []);
   readonly modelList = signal<string[]>([]);
+  /** Modalities and price per model id, as the provider's model list reported them. */
+  readonly modelDetails = signal<Record<string, ModelDetail>>({});
   readonly modelFilter = signal('');
   readonly modelOpen = signal(false);
   readonly modelError = signal('');
@@ -165,8 +168,16 @@ export class SettingsPage implements OnInit {
 
   readonly filteredModels = computed(() => {
     const needle = this.modelFilter().trim().toLowerCase();
+    // The filter also matches the modalities and the price, so "image" narrows the list to
+    // the models that read or produce pictures.
     const list = needle
-      ? this.modelList().filter((m) => m.toLowerCase().includes(needle))
+      ? this.modelList().filter((m) => {
+          const detail = this.modelDetails()[m];
+          const text = detail
+            ? `${detail.input.join(' ')} ${detail.output.join(' ')} ${detail.price}`.toLowerCase()
+            : '';
+          return m.toLowerCase().includes(needle) || text.includes(needle);
+        })
       : this.modelList();
     return list.slice(0, 500);
   });
@@ -339,6 +350,7 @@ export class SettingsPage implements OnInit {
     this.fillForm(conn, this.llm().temperature);
     this.showKey.set(false);
     this.modelList.set([]);
+    this.modelDetails.set({});
     this.modelError.set('');
     this.modelInfo.set('');
   }
@@ -358,6 +370,7 @@ export class SettingsPage implements OnInit {
     });
     this.showKey.set(false);
     this.modelList.set([]);
+    this.modelDetails.set({});
     this.modelError.set('');
     this.modelInfo.set('');
     this.seedModelDrafts(null);
@@ -456,6 +469,7 @@ export class SettingsPage implements OnInit {
       models: preset.defaultModel ? [preset.defaultModel] : [],
     }));
     this.modelList.set([]);
+    this.modelDetails.set({});
     this.modelError.set('');
     await this.loadModels(false);
   }
@@ -486,6 +500,36 @@ export class SettingsPage implements OnInit {
       const models = f.models.includes(model) ? f.models : [...f.models, model];
       return { ...f, models, model: f.model || model };
     });
+    // The provider says this model generates images: say so in its per-model layer too, so
+    // the chat page sends to the image endpoint instead of the text one.
+    const detail = this.modelDetails()[model];
+    if (detail && detail.imageOutput && !this.modelDrafts()[model]) {
+      this.updateModelDraft(model, {
+        imageOutput: 'yes',
+        imageInput: detail.imageInput ? 'yes' : 'auto',
+      });
+    }
+  }
+
+  /** Modalities and price of one model, when the provider published them. */
+  modelDetail(id: string): ModelDetail | undefined {
+    return this.modelDetails()[id];
+  }
+
+  /** "text+image → image" — the modalities of a model as the picker shows them. */
+  modalitiesText(id: string): string {
+    const detail = this.modelDetails()[id];
+    if (!detail) return '';
+    const input = detail.input.length ? detail.input.join('+') : '?';
+    const output = detail.output.length ? detail.output.join('+') : '?';
+    return `${input} → ${output}`;
+  }
+
+  /** The second line of one picker entry: modalities and price, whichever are published. */
+  modelSubtitle(id: string): string {
+    return [this.modalitiesText(id), this.modelDetail(id)?.price || '']
+      .filter((part) => part !== '')
+      .join(' · ');
   }
 
   removeModel(id: string): void {
@@ -527,6 +571,7 @@ export class SettingsPage implements OnInit {
         }
       }
       this.modelList.set(list);
+      this.modelDetails.set(data.details || {});
       this.modelInfo.set(`${data.modelCount} models`);
       if (announce) {
         this.setStatus(

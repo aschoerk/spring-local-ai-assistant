@@ -53,6 +53,118 @@ class ProviderProbeServiceWireMockTest {
         assertThat(result.get("models")).isEqualTo(List.of("alpha-model", "zeta-model"));
     }
 
+    /**
+     * The model list carries modalities and price per model, so the picker can show what a
+     * model reads, writes and costs. Image models are priced per picture, text models per
+     * million tokens.
+     */
+    @Test
+    void listModelsReportsModalitiesAndPrice(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            {
+              "object": "list",
+              "data": [
+                { "id": "text-model",
+                  "architecture": { "input_modalities": ["text", "image"],
+                                    "output_modalities": ["text"] },
+                  "pricing": { "prompt": "0.000003", "completion": "0.000015" } },
+                { "id": "image-model",
+                  "architecture": { "input_modalities": ["text"],
+                                    "output_modalities": ["image"] },
+                  "pricing": { "image_output": "0.01" } }
+              ]
+            }
+            """)));
+
+        Map<String, Object> result = harness(wm, tempDir).listModels(request(wm, "mock-model"));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> details =
+            (Map<String, Map<String, Object>>) result.get("details");
+        assertThat(details.get("text-model").get("input")).isEqualTo(List.of("text", "image"));
+        assertThat(details.get("text-model").get("output")).isEqualTo(List.of("text"));
+        assertThat(details.get("text-model").get("imageInput")).isEqualTo(true);
+        assertThat(details.get("text-model").get("imageOutput")).isEqualTo(false);
+        assertThat(details.get("text-model").get("price")).isEqualTo("$3/M in, $15/M out");
+        assertThat(details.get("image-model").get("imageOutput")).isEqualTo(true);
+        assertThat(details.get("image-model").get("price")).isEqualTo("$0.01 / image");
+    }
+
+    /**
+     * OpenRouter's default model list holds text-output models only, so the probe asks for
+     * all output modalities and additionally reads the dedicated image-model catalog.
+     */
+    @Test
+    void openRouterModelListIncludesImageModels(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "text-model",
+              "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] } } ] }
+            """)));
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/images/models")).willReturn(okJson("""
+            { "data": [ { "id": "meta/muse-image-2",
+              "architecture": { "input_modalities": ["text", "image"],
+                                "output_modalities": ["image"] } } ] }
+            """)));
+
+        Map<String, Object> result = harness(wm, tempDir).listModels(
+            new SettingsRequest("custom", baseUrl, "dummy-key", "text-model", 0.0));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+        assertThat(result.get("models")).isEqualTo(List.of("meta/muse-image-2", "text-model"));
+        verify(getRequestedFor(urlPathEqualTo("/openrouter.ai/v1/models"))
+            .withQueryParam("output_modalities", equalTo("all")));
+        verify(getRequestedFor(urlPathEqualTo("/openrouter.ai/v1/images/models")));
+    }
+
+    /**
+     * A missing image catalog must not hide the model list: a provider that answers the
+     * second call with an error still lists its models.
+     */
+    @Test
+    void openRouterModelListSurvivesAMissingImageCatalog(WireMockRuntimeInfo wm,
+                                                          @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "text-model" } ] }
+            """)));
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/images/models")).willReturn(aResponse()
+            .withStatus(404)
+            .withHeader("Content-Type", "application/json")
+            .withBody("{\"error\":{\"message\":\"not found\"}}")));
+
+        Map<String, Object> result = harness(wm, tempDir).listModels(
+            new SettingsRequest("custom", baseUrl, "dummy-key", "text-model", 0.0));
+
+        assertThat(result.get("ok")).isEqualTo(true);
+        assertThat(result.get("models")).isEqualTo(List.of("text-model"));
+    }
+
+    /**
+     * The "test model" button asks an image-generation model for a picture on the Image
+     * API; the Responses prompt would be answered with HTTP 404 by OpenRouter.
+     */
+    @Test
+    void testModelOfAnImageModelUsesTheImageApi(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        String baseUrl = wm.getHttpBaseUrl() + "/openrouter.ai/v1";
+        stubFor(get(urlPathEqualTo("/openrouter.ai/v1/models")).willReturn(okJson("""
+            { "data": [ { "id": "image-model",
+              "architecture": { "input_modalities": ["text"], "output_modalities": ["image"] } } ] }
+            """)));
+        stubFor(post(urlPathEqualTo("/openrouter.ai/v1/images")).willReturn(okJson("""
+            { "data": [ { "b64_json": "QUJD", "media_type": "image/png" } ] }
+            """)));
+
+        Map<String, Object> result = harness(wm, tempDir).testModel(
+            new SettingsRequest("custom", baseUrl, "dummy-key", "image-model", 0.0));
+
+        assertThat(result.get("ok")).as("response: %s", result).isEqualTo(true);
+        assertThat(String.valueOf(result.get("reply"))).contains("1 image");
+        verify(postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/images")));
+        verify(0, postRequestedFor(urlPathEqualTo("/openrouter.ai/v1/responses")));
+    }
+
     @Test
     void testProviderReportsSuccess(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""

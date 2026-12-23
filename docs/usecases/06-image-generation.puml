@@ -1,0 +1,86 @@
+' ============================================================================
+' Use case 6 – image generation
+'
+' Base: use case 1 (01-simple-message.puml). Still one round and no function
+' tools; the delta is what the request offers and what the answer carries.
+'   orange participant = does not occur in use case 1
+'   red solid arrow    = step use case 1 does not have
+'
+' Anchors in the code:
+'   ModelCapabilityService.producesImages(candidate, modelId)
+'   SystemPromptBuilder.buildForImageGeneration(persona)
+'   ResponsesStreamClient.post(...)          adds the hosted image tool
+'   MediaItems.fromOutputItem(item, round)   image_generation_call / output_image
+'   ChatController.storeGeneratedMedia(...)  -> AttachmentService.storeGenerated
+' ============================================================================
+@startuml usecase-6-image-generation
+title 6 – image generation
+skinparam sequenceMessageAlign left
+autonumber
+
+legend right
+  <b>Diff to use case 1</b>
+  orange box : participant new against use case 1
+  red arrow  : step new against use case 1
+  <b>1</b> imageGeneration switches every function tool off
+     and selects the image system prompt
+  <b>2</b> the hosted image_generation tool is added, except
+     on OpenRouter
+  <b>3</b> the image arrives whole in output_item.done,
+     there is no partial-image streaming
+  <b>4</b> media is stored as an attachment and returned
+     in done.media
+endlegend
+
+actor User
+participant "ChatPage\n(Angular)" as UI
+participant ChatController as CC
+participant ChatService as CS
+participant ResponsesStreamClient as RSC
+participant "LLM provider\n(image model)" as LLM
+participant ChatHistoryService as HIST
+participant "AttachmentService" as ATT #FFE0B2
+
+User -> UI : "draw a red bicycle" + send
+UI -> CC : POST /api/chat/stream
+activate CC
+CC -> CS : streamChat(…) on a virtual thread
+activate CS
+
+== DIFF 1: the tools are switched off, the prompt changes ==
+CS -> CS : imageGeneration =\ncapabilities.producesImages(active, active.model())
+CS -> CS : toolSchemas = imageGeneration ? List.of() : tools.schemas(…)\nsystemPrompt = prompts.buildForImageGeneration(persona)
+note over CS : no function tools are offered,\nthe hosted image tool produces the picture
+
+== DIFF 2: the image tool is added to the request ==
+CS -> RSC : post(…, toolSchemas = [], imageGeneration = true)
+alt OpenAI-compatible provider
+  RSC -[#C62828]> LLM : POST /v1/responses\n{tools: [{type: "image_generation"}], tool_choice: "auto"}
+else OpenRouter
+  RSC -> LLM : POST /v1/responses {no image tool}\n(OpenRouter image models produce images natively)
+end
+activate LLM
+RSC --> UI : SSE request {round, url, body}
+
+== DIFF 3: the picture arrives as one finished output item ==
+LLM -[#C62828]> RSC : response.output_item.done\n{type: image_generation_call,\n output_format: "png", result: "<base64 or data: URL>"}
+RSC -> RSC : MediaItems.fromOutputItem: kind = image,\nmimeType from output_format (default image/png)\n-> round.media += GeneratedMedia
+note over RSC : an output_image part of a message item\nor an openrouter:image_generation item\nis accepted the same way
+LLM --> RSC : response.completed
+deactivate LLM
+RSC --> CS : StreamRound {text (may be empty), toolCalls = [],\nmedia = [GeneratedMedia]}
+CS -> CS : round.toolCalls is empty -> break
+CS --> CC : ChatAnswer {content, media = [GeneratedMedia]}
+deactivate CS
+
+== DIFF 4: the media becomes an attachment of the answer ==
+CC -> HIST : append(ROLE_ASSISTANT, content, …)
+CC -[#C62828]> ATT : storeGenerated("generated-{messageId}-0.png",\nmimeType, bytes, messageId)
+ATT --> CC : attachment
+CC --> UI : SSE done (answerView, media = attachmentsForMessage(messageId))
+CC --> UI : emitter.complete()
+deactivate CC
+UI -[#C62828]> CC : GET /api/attachments/{id}
+CC --> UI : image bytes
+UI --> User : image rendered in the answer bubble,\nstill there after a reload
+@enduml
