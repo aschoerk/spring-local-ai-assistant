@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,6 +28,13 @@ public class ChatHistoryService {
 
     public static final String ROLE_USER = "user";
     public static final String ROLE_ASSISTANT = "assistant";
+
+    /**
+     * Upper bound on the stored messages loaded for one request. The context budget cuts
+     * the list down to the model's window afterwards; this only keeps a very long
+     * conversation from costing a query per message.
+     */
+    private static final int HISTORY_LOAD_LIMIT = 500;
 
     /** A stored message reduced to what the LLM client needs. */
     public record ChatTurn(String role, String content,
@@ -57,8 +63,6 @@ public class ChatHistoryService {
     private final ChatMessageRepository messages;
     private final ToolCallRepository toolCalls;
     private final AttachmentService attachments;
-    private final int maxHistoryMessages;
-    private final int maxHistoryChars;
 
     public ChatHistoryService(ConversationRepository conversations,
                               ChatMessageRepository messages,
@@ -69,8 +73,6 @@ public class ChatHistoryService {
         this.messages = messages;
         this.toolCalls = toolCalls;
         this.attachments = attachments;
-        this.maxHistoryMessages = Math.max(2, props.getChatHistory().getMaxHistoryMessages());
-        this.maxHistoryChars = Math.max(1, props.getChatHistory().getMaxHistoryChars());
     }
 
     // ------------------------------------------------------------------ queries
@@ -184,36 +186,31 @@ public class ChatHistoryService {
     }
 
     /**
-     * Newest turns that fit both the message count and the character budget, oldest first —
-     * the LLM context window. The newest message is always included, even if it alone
-     * exceeds {@code maxHistoryChars}.
+     * The stored conversation, oldest first, as the model may see it.
+     *
+     * <p>How much of it actually goes into a request is decided by the context budget of
+     * the answer ({@code ContextBudget}), which knows the model's window and cuts where it
+     * costs the least prompt cache. A fixed window here would slide by one turn per message
+     * once it is full and invalidate the cached prefix on every request.</p>
+     *
+     * <p>{@link #HISTORY_LOAD_LIMIT} bounds the database work per request. It is far above
+     * what fits into any window, so it never decides what the model sees.</p>
      */
     @Transactional(readOnly = true)
     public List<ChatTurn> turnsForLlm(String conversationId) {
         List<ChatMessageEntity> all = messages.findByConversationIdOrderBySequenceNoAsc(conversationId);
-        int from = Math.max(0, all.size() - maxHistoryMessages);
+        int from = Math.max(0, all.size() - HISTORY_LOAD_LIMIT);
         List<ChatTurn> turns = new ArrayList<>(all.size() - from);
-        int chars = 0;
-        for (int i = all.size() - 1; i >= from; i--) {
+        for (int i = from; i < all.size(); i++) {
             ChatMessageEntity m = all.get(i);
             if (m.getContent() == null || m.getContent().isBlank()) {
                 continue;
             }
-            List<ChatAnswer.ToolCallRecord> calls = toolCallRecords(m.getId());
-            int length = m.getContent().length();
-            for (ChatAnswer.ToolCallRecord call : calls) {
-                length += call.result() == null ? 0 : call.result().length();
-            }
-            if (!turns.isEmpty() && chars + length > maxHistoryChars) {
-                break;
-            }
-            chars += length;
             turns.add(new ChatTurn(m.getRole(), m.getContent(),
                 attachments.textsForMessage(m.getId()),
                 attachments.imagesForMessage(m.getId()),
-                calls));
+                toolCallRecords(m.getId())));
         }
-        Collections.reverse(turns);
         return turns;
     }
 

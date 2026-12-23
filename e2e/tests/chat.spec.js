@@ -275,6 +275,18 @@ test('thinking and tool calls are rendered and can be expanded', async ({ page }
   await expect(thinking.locator('summary')).toHaveText('Thinking…');
   await expect(thinking.locator('pre')).toHaveText('let me think');
 
+  // The thinking window shows the reasoning full screen and closes again. Its button is
+  // in the details body, so the block has to be expanded first.
+  const thinkingWindow = page.locator('#messages div.fixed', { hasText: 'Thinking window' });
+  await expect(thinkingWindow).toBeHidden();
+  await thinking.locator('summary').click();
+  await expect(thinking.locator('pre')).toBeVisible();
+  await thinking.getByTitle('Open thinking window').click();
+  await expect(thinkingWindow).toBeVisible();
+  await expect(thinkingWindow.locator('pre')).toHaveText('let me think');
+  await thinkingWindow.getByRole('button').click();
+  await expect(thinkingWindow).toBeHidden();
+
   // Tool call box with name, summary and duration.
   const toolBox = page.locator('#messages').getByText('listFiles');
   await expect(toolBox).toBeVisible();

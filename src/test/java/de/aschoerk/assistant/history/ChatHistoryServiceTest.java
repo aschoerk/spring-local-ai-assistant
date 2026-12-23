@@ -98,18 +98,20 @@ class ChatHistoryServiceTest {
 
     @SuppressWarnings("null")
     @Test
-    void historyWindowIsLimited() {
+    void theWholeStoredConversationIsHandedToTheContextBudget() {
         AppProperties props = new AppProperties();
-        props.getChatHistory().setMaxHistoryMessages(2);
-        ChatHistoryService limited = new ChatHistoryService(conversations, messages, toolCallRepository,
+        ChatHistoryService service = new ChatHistoryService(conversations, messages, toolCallRepository,
             new AttachmentService(attachmentRepository, props), props);
-        String id = limited.createConversation("long chat");
+        String id = service.createConversation("long chat");
         for (int i = 0; i < 6; i++) {
-            limited.append(id, ChatHistoryService.ROLE_USER, "message " + i, null);
+            service.append(id, ChatHistoryService.ROLE_USER, "message " + i, null);
         }
 
-        assertThat(limited.turnsForLlm(id)).extracting(ChatHistoryService.ChatTurn::content)
-            .containsExactly("message 4", "message 5");
+        // No window is applied here: a fixed one would slide by a turn per message and
+        // invalidate the cached prompt prefix on every request. ContextBudget decides.
+        assertThat(service.turnsForLlm(id)).extracting(ChatHistoryService.ChatTurn::content)
+            .containsExactly("message 0", "message 1", "message 2", "message 3", "message 4",
+                "message 5");
     }
 
     @Test

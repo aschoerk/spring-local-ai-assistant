@@ -269,6 +269,8 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   readonly uploading = signal(false);
   readonly dragOver = signal(false);
   readonly mediaUrls = signal<Record<string, string>>({});
+  /** The message whose full-screen thinking window is open; null means none. */
+  readonly thinkingWindowMsgId = signal<number | null>(null);
 
   /** Width of the chat list in px; null keeps the CSS default of 16rem. */
   readonly sidebarWidth = signal<number | null>(null);
@@ -1652,6 +1654,21 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
     } catch {
       // best effort — the file is orphaned but harmless
     }
+  }
+
+  // ------------------------------------------------------------- thinking
+
+  /**
+   * Opens or closes the full-screen thinking window of one message. The window belongs
+   * to the message, so only the one whose button was clicked is shown.
+   */
+  toggleThinkingWindow(msg: ChatMessage): void {
+    this.thinkingWindowMsgId.update((open) => (open === msg.id ? null : msg.id));
+  }
+
+  /** True while the thinking window of the given message is open. */
+  thinkingWindowOpen(msg: ChatMessage): boolean {
+    return this.thinkingWindowMsgId() === msg.id;
   }
 
   // ------------------------------------------------------------- editor

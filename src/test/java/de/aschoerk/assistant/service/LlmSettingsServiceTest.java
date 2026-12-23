@@ -573,7 +573,7 @@ class LlmSettingsServiceTest {
         service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
             null, "llama3.2", List.of("llama3.2", "qwen3"), 0.5,
             null,
-            Map.of("qwen3", new ModelSettings(0.2, null, null, null, null, null, Map.of()))));
+            Map.of("qwen3", new ModelSettings(0.2, null, null, null, null, null, null, Map.of()))));
         service.activateConnection("second");
 
         // The connection default applies to a model without its own layer.
@@ -603,7 +603,7 @@ class LlmSettingsServiceTest {
         LlmSettingsService service = new LlmSettingsService(props(dir));
         service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
             null, "llama3.2", List.of("llama3.2", "qwen3"), null, null,
-            Map.of("qwen3", new ModelSettings(null, false, null, null, null, null, Map.of()))));
+            Map.of("qwen3", new ModelSettings(null, false, null, null, null, null, null, Map.of()))));
 
         JsonNode persisted = new ObjectMapper()
             .readTree(Files.readString(dir.resolve("ai-settings.json")));
@@ -623,7 +623,7 @@ class LlmSettingsServiceTest {
         LlmSettingsService service = new LlmSettingsService(props(dir));
         service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
             null, "llama3.2", List.of("llama3.2"), null, null,
-            Map.of("llama3.2", new ModelSettings(null, null, 5, "yes", "no", 4096,
+            Map.of("llama3.2", new ModelSettings(null, null, 5, "yes", "no", 4096, 128000,
                 Map.of("runShellCommand", false)))));
 
         LlmSettingsService reloaded = new LlmSettingsService(props(dir));
@@ -634,6 +634,7 @@ class LlmSettingsServiceTest {
         assertThat(layer.imageInput()).isEqualTo("yes");
         assertThat(layer.imageOutput()).isEqualTo("no");
         assertThat(layer.maxOutputTokens()).isEqualTo(4096);
+        assertThat(layer.maxContextWindow()).isEqualTo(128000);
         assertThat(layer.toolEnabled("runShellCommand")).isFalse();
         assertThat(layer.toolEnabled("webSearch")).isNull();
         assertThat(reloaded.current().maxToolRounds(12)).isEqualTo(5);
@@ -652,7 +653,7 @@ class LlmSettingsServiceTest {
 
         assertThatThrownBy(() -> service.addConnection(new ConnectionRequest(null, "Second",
             "ollama", "http://x/v1", null, "llama3.2", List.of("llama3.2"), null, null,
-            Map.of("llama3.2", new ModelSettings(5.0, null, null, null, null, null, Map.of())))))
+            Map.of("llama3.2", new ModelSettings(5.0, null, null, null, null, null, null, Map.of())))))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("Temperature must be between 0 and 2");
     }

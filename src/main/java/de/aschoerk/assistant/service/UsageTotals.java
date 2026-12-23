@@ -32,6 +32,20 @@ final class UsageTotals {
         }
     }
 
+    /**
+     * Adds a call that is not a round of the answer — the summary the context compaction
+     * asks for. Its tokens are billed and belong in the totals, but it is not a round the
+     * answer needed, so it stays out of the round statistics.
+     */
+    void addAuxiliary(StreamRound round) {
+        prompt = plus(prompt, round.promptTokens);
+        completion = plus(completion, round.completionTokens);
+        cacheRead = plus(cacheRead, round.cacheReadTokens);
+        cacheWrite = plus(cacheWrite, round.cacheWriteTokens);
+        // A provider-reported charge stays out of providerCost: providerCostComplete() counts
+        // the rounds that reported one, and an extra call would break that count.
+    }
+
     /** Only trustworthy when every round reported its charge. */
     boolean providerCostComplete() {
         return rounds > 0 && roundsWithProviderCost == rounds;

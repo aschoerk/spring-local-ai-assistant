@@ -32,6 +32,8 @@ export interface ModelSettingsView {
   imageInput: string;
   imageOutput: string;
   maxOutputTokens: number | null;
+  /** Largest prompt the model accepts, in tokens. Stored only; nothing reads it yet. */
+  maxContextWindow: number | null;
   /** Tool name -> false when the model must not get that tool. */
   tools: Record<string, boolean>;
 }
@@ -201,6 +203,8 @@ export interface ModelDraft {
   imageInput: string;
   imageOutput: string;
   maxOutputTokens: number | null;
+  /** Largest prompt the model accepts, in tokens; null inherits. */
+  maxContextWindow: number | null;
   /** Tools switched off for this model; everything else stays as the machine allows. */
   toolsOff: string[];
 }

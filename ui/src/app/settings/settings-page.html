@@ -1,4 +1,4 @@
-<div class="max-w-4xl mx-auto p-4 pb-16">
+<div class="max-w-6xl mx-auto p-4 pb-16">
 
   <!-- Header -->
   <div class="flex items-start justify-between mb-6">
@@ -19,6 +19,27 @@
            : 'bg-red-50 text-red-800 border border-red-200'">{{ status() }}</div>
   }
 
+  <div class="flex flex-col md:flex-row gap-4 items-start">
+
+    <!-- Sidebar: one entry per settings area; the main column shows the chosen one. -->
+    <aside class="w-full md:w-56 md:shrink-0">
+      <nav class="bg-white rounded-lg shadow p-2 flex flex-col gap-1 text-sm">
+        @for (s of sections; track s.id) {
+          <button type="button" (click)="section.set(s.id)"
+                  class="text-left rounded px-3 py-1.5"
+                  [class]="section() === s.id
+                    ? 'bg-blue-100 font-medium text-gray-800'
+                    : 'hover:bg-gray-100 text-gray-700'">
+            <span class="block">{{ s.label }}</span>
+            <span class="block text-xs text-gray-500">{{ s.hint }}</span>
+          </button>
+        }
+      </nav>
+    </aside>
+
+    <div class="flex-1 min-w-0">
+
+  @if (section() === 'llm') {
   <!-- ============================ LLM connections ============================ -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
@@ -235,9 +256,9 @@
       </div>
       <p class="text-xs text-gray-500 mb-2">
         Each model of this connection can carry its own temperature, tool-round budget,
-        image capabilities and tool switches. A field left empty inherits the connection
-        default and then the installation-wide value. A tool switch can only turn a tool
-        off; a tool the machine settings disable stays off.
+        output and context limits, image capabilities and tool switches. A field left
+        empty inherits the connection default and then the installation-wide value. A tool
+        switch can only turn a tool off; a tool the machine settings disable stays off.
       </p>
       <ul class="border rounded divide-y">
         @for (m of llmForm().models; track m) {
@@ -281,6 +302,14 @@
                   <input type="number" min="1" max="1000000"
                          [ngModel]="modelDraft(m).maxOutputTokens"
                          (ngModelChange)="updateModelDraft(m, { maxOutputTokens: $event === '' || $event === null ? null : +$event })"
+                         class="border rounded px-2 py-1.5" placeholder="inherit"/>
+                </label>
+
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">Max context window <span class="text-xs text-gray-400">— empty inherits</span></span>
+                  <input type="number" min="1" max="10000000"
+                         [ngModel]="modelDraft(m).maxContextWindow"
+                         (ngModelChange)="updateModelDraft(m, { maxContextWindow: $event === '' || $event === null ? null : +$event })"
                          class="border rounded px-2 py-1.5" placeholder="inherit"/>
                 </label>
 
@@ -337,7 +366,9 @@
       </ul>
     </div>
   </section>
+  }
 
+  @if (section() === 'token') {
   <!-- ============================== API token ============================== -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
@@ -373,7 +404,9 @@
       </label>
     </div>
   </section>
+  }
 
+  @if (section() === 'search') {
   <!-- ============================== Web search ============================== -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
@@ -452,7 +485,9 @@
       </div>
     </div>
   </section>
+  }
 
+  @if (section() === 'fetch') {
   <!-- ============================== Fetch tool ============================== -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
@@ -510,7 +545,9 @@
       </div>
     </div>
   </section>
+  }
 
+  @if (section() === 'tools') {
   <!-- =========================== Shell and files ============================ -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
@@ -752,6 +789,10 @@
       }
     </div>
   </section>
+  }
+
+    </div>
+  </div>
 
   <p class="text-xs text-gray-500">
     Changes are persisted next to the application (ai-settings.json / tool-settings.json).

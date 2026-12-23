@@ -82,7 +82,7 @@ class LlmSettingsServiceWireMockTest {
         service.settings().addConnection(new ConnectionRequest(null, "Second", "custom",
             wm.getHttpBaseUrl() + "/v1", null, "mock-model", List.of("mock-model"), 0.5,
             null, Map.of("mock-model",
-                new ModelSettings(0.2, null, null, null, null, null, Map.of()))));
+                new ModelSettings(0.2, null, null, null, null, null, null, Map.of()))));
         service.settings().activateConnection("second");
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");
@@ -101,7 +101,7 @@ class LlmSettingsServiceWireMockTest {
         service.settings().addConnection(new ConnectionRequest(null, "Second", "custom",
             wm.getHttpBaseUrl() + "/v1", null, "mock-model", List.of("mock-model"), null,
             null, Map.of("mock-model",
-                new ModelSettings(null, false, null, null, null, null, Map.of()))));
+                new ModelSettings(null, false, null, null, null, null, null, Map.of()))));
         service.settings().activateConnection("second");
 
         assertThat(service.chat("hello").content()).isEqualTo("OK");

@@ -461,20 +461,42 @@ public class AppProperties {
     }
 
     /**
-     * Chat history is kept in a local H2 database (see {@code spring.datasource}).
-     * These knobs only control how much of an old conversation is replayed to the LLM.
+     * Chat history is kept in a local H2 database (see {@code spring.datasource}). How much
+     * of an old conversation goes into a request is decided per answer by the context
+     * budget, which knows the model's window; these are the fallbacks for a model that
+     * carries no window of its own.
      */
     public static class ChatHistory {
-        /** Number of past request/answer turns sent to the model when continuing a chat. */
-        private int maxHistoryMessages = 40;
-        /** Character budget for the replayed history (~4 chars per token). */
-        private int maxHistoryChars = 200_000;
+        /**
+         * Context window assumed for a model that has no {@code maxContextWindow} of its
+         * own. 32K is the smallest window the models in use have, so the budget errs on
+         * the safe side instead of sending a request the provider rejects.
+         */
+        private int defaultContextWindow = 32_000;
+        /**
+         * Output tokens reserved out of the window for a model that has no
+         * {@code maxOutputTokens} of its own. The answer has to fit beside the request.
+         */
+        private int defaultReserveTokens = 4_000;
+        /**
+         * Characters per token assumed for the first estimate of an answer. The estimate is
+         * corrected against the {@code promptTokens} the provider reports, so this is only
+         * the starting point.
+         */
+        private double charsPerToken = 4.0;
 
-        public int getMaxHistoryMessages() { return maxHistoryMessages; }
-        public void setMaxHistoryMessages(int maxHistoryMessages) { this.maxHistoryMessages = maxHistoryMessages; }
+        public int getDefaultContextWindow() { return defaultContextWindow; }
+        public void setDefaultContextWindow(int defaultContextWindow) {
+            this.defaultContextWindow = defaultContextWindow;
+        }
 
-        public int getMaxHistoryChars() { return maxHistoryChars; }
-        public void setMaxHistoryChars(int maxHistoryChars) { this.maxHistoryChars = maxHistoryChars; }
+        public int getDefaultReserveTokens() { return defaultReserveTokens; }
+        public void setDefaultReserveTokens(int defaultReserveTokens) {
+            this.defaultReserveTokens = defaultReserveTokens;
+        }
+
+        public double getCharsPerToken() { return charsPerToken; }
+        public void setCharsPerToken(double charsPerToken) { this.charsPerToken = charsPerToken; }
     }
 
     /**

@@ -1337,7 +1337,7 @@ class ChatServiceWireMockTest {
         service.settings().addConnection(new ConnectionRequest(null, "Second", "custom",
             wm.getHttpBaseUrl() + "/v1", null, "mock-model",
             List.of("mock-model", "other-model"), null, null,
-            Map.of("mock-model", new ModelSettings(null, null, null, null, null, null,
+            Map.of("mock-model", new ModelSettings(null, null, null, null, null, null, null,
                 Map.of("runShellCommand", false)))));
         service.settings().activateConnection("second");
 

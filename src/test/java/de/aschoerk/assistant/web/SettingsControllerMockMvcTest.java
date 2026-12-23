@@ -174,7 +174,7 @@ class SettingsControllerMockMvcTest {
                     {"provider":"ollama","baseUrl":"http://x/v1","model":"llama3.2",
                      "models":["llama3.2","qwen3"],
                      "modelSettings":{"qwen3":{"temperature":0.2,"sendTemperature":false,
-                                               "maxToolRounds":5,
+                                               "maxToolRounds":5,"maxContextWindow":128000,
                                                "tools":{"runShellCommand":false}}}}
                     """))
             .andExpect(status().isOk())
@@ -186,6 +186,7 @@ class SettingsControllerMockMvcTest {
         assertThat(layer.temperature()).isEqualTo(0.2);
         assertThat(layer.sendTemperature()).isFalse();
         assertThat(layer.maxToolRounds()).isEqualTo(5);
+        assertThat(layer.maxContextWindow()).isEqualTo(128000);
         assertThat(layer.toolEnabled("runShellCommand")).isFalse();
     }
 

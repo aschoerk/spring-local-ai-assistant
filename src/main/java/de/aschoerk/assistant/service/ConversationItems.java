@@ -9,17 +9,14 @@ import java.util.Map;
 
 /**
  * Builds and trims the {@code input[]} items of a Responses request: assistant text,
- * echoed function calls, and the elision of old tool outputs.
+ * echoed function calls, and the cutting of old tool outputs.
  */
 final class ConversationItems {
 
     /**
-     * Tool outputs from earlier rounds are cut down to this many characters (half from
-     * the start, half from the end) so they do not crowd out the current round's results.
+     * Marks an output that was cut before. The marker is removed again before a second
+     * cut, so repeated cuts always work on the full text instead of on the previous cut.
      */
-    private static final int TOOL_OUTPUT_KEEP_CHARS = 8000;
-
-    /** Marks an output that was already elided, so it is not truncated twice. */
     private static final String TRUNCATION_MARKER = "[... truncated, ";
 
     private ConversationItems() {
@@ -139,36 +136,44 @@ final class ConversationItems {
     }
 
     /**
-     * Truncates {@code function_call_output} items to {@link #TOOL_OUTPUT_KEEP_CHARS},
-     * keeping the first and last half and noting how much was dropped in between.
-     * Already truncated outputs are left alone.
+     * Cuts a {@code function_call_output} down to {@code keepChars} characters, keeping the
+     * first and last half and noting how much was dropped in between. A cut made before is
+     * undone first, so the result is the same whether the output is cut once or three
+     * times, and a cut to a smaller size never eats into the note of the previous one.
      *
-     * @return the number of characters removed
+     * @return the cut item, or {@code null} when the output already fits
      */
-    static int elidePreviousToolOutputs(List<Map<String, Object>> input) {
-        int elided = 0;
-        for (int i = 0; i < input.size(); i++) {
-            Map<String, Object> item = input.get(i);
-            if (!"function_call_output".equals(item.get("type"))) {
-                continue;
-            }
-            if (!(item.get("output") instanceof String content)
-                    || content.length() <= TOOL_OUTPUT_KEEP_CHARS
-                    || content.contains(TRUNCATION_MARKER)) {
-                continue;
-            }
-            int head = TOOL_OUTPUT_KEEP_CHARS / 2;
-            int tail = TOOL_OUTPUT_KEEP_CHARS - head;
-            int omitted = content.length() - head - tail;
-            String truncated = content.substring(0, head)
-                + "\n" + TRUNCATION_MARKER + omitted
-                + " chars omitted — re-read with offset if needed]"
-                + content.substring(content.length() - tail);
-            Map<String, Object> copy = new LinkedHashMap<>(item);
-            copy.put("output", truncated);
-            input.set(i, copy);
-            elided += omitted;
+    static Map<String, Object> truncatedToolOutput(Map<String, Object> item, int keepChars) {
+        if (!(item.get("output") instanceof String raw)) {
+            return null;
         }
-        return elided;
+        String content = withoutPreviousCut(raw);
+        if (content.length() <= keepChars) {
+            return null;
+        }
+        int head = keepChars / 2;
+        int tail = keepChars - head;
+        int omitted = content.length() - head - tail;
+        String truncated = content.substring(0, head)
+            + "\n" + TRUNCATION_MARKER + omitted
+            + " chars omitted — re-read with offset if needed]"
+            + content.substring(content.length() - tail);
+        Map<String, Object> copy = new LinkedHashMap<>(item);
+        copy.put("output", truncated);
+        return copy;
+    }
+
+    /** The text of an output without the note a previous cut inserted. */
+    private static String withoutPreviousCut(String content) {
+        int start = content.indexOf(TRUNCATION_MARKER);
+        if (start < 0) {
+            return content;
+        }
+        int end = content.indexOf(']', start);
+        if (end < 0) {
+            return content;
+        }
+        int from = start > 0 && content.charAt(start - 1) == '\n' ? start - 1 : start;
+        return content.substring(0, from) + content.substring(end + 1);
     }
 }

@@ -392,6 +392,10 @@ public class LlmSettingsService {
         if (s.maxOutputTokens() != null && (s.maxOutputTokens() < 1 || s.maxOutputTokens() > 1_000_000)) {
             return "Max output tokens must be between 1 and 1000000.";
         }
+        if (s.maxContextWindow() != null
+            && (s.maxContextWindow() < 1 || s.maxContextWindow() > 10_000_000)) {
+            return "Max context window must be between 1 and 10000000.";
+        }
         return null;
     }
 

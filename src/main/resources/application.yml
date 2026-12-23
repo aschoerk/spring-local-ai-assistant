@@ -92,12 +92,16 @@ app:
   # Keep-alive frames on /api/chat/stream while a tool call keeps the answer silent
   # (browsers and proxies drop idle responses). 0 disables them.
   sse-heartbeat: ${SSE_HEARTBEAT:15s}
-  # Stored request/answer history (H2 file, see spring.datasource). Only the number
-  # of past turns replayed to the model when continuing an old chat is limited here.
+  # Stored request/answer history (H2 file, see spring.datasource). How much of it goes
+  # into a request is decided per answer from the model's context window; these are the
+  # fallbacks for a model that carries no window of its own.
   chat-history:
-    max-history-messages: ${CHAT_HISTORY_MAX_MESSAGES:40}
-    # Character budget for the replayed history (~4 chars per token, so 200000 ≈ 55K tokens).
-    max-history-chars: ${CHAT_HISTORY_MAX_CHARS:200000}
+    # Context window assumed when the model has no maxContextWindow of its own.
+    default-context-window: ${CHAT_HISTORY_DEFAULT_CONTEXT_WINDOW:32000}
+    # Output tokens reserved out of the window when the model has no maxOutputTokens.
+    default-reserve-tokens: ${CHAT_HISTORY_DEFAULT_RESERVE_TOKENS:4000}
+    # Characters per token for the first estimate; corrected against the reported usage.
+    chars-per-token: ${CHAT_HISTORY_CHARS_PER_TOKEN:4.0}
   # Files attached to a chat message (drag & drop or file picker). The bytes are stored
   # on disk, the metadata in the chat database, so attachments stay findable later.
   attachments:

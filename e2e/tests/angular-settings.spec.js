@@ -8,6 +8,42 @@ import { createState, mockApi, trackErrors } from './helpers.js';
 
 const UI = '/angular/settings';
 
+/**
+ * The settings page shows one area at a time; the sidebar switches it. The sidebar
+ * button carries the label plus a hint, so the name is matched by its start.
+ */
+async function openSection(page, label) {
+  await page.getByRole('button', { name: new RegExp('^' + label) }).click();
+}
+
+test('the sidebar switches between the settings areas', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  // LLM connections is the area the page opens with; the others are not rendered.
+  await expect(page.getByRole('heading', { name: 'LLM connections' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Web search (SearXNG)' })).toHaveCount(0);
+
+  await openSection(page, 'API token');
+  await expect(page.getByRole('heading', { name: 'API token' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'LLM connections' })).toHaveCount(0);
+
+  await openSection(page, 'Web search');
+  await expect(page.getByRole('heading', { name: 'Web search (SearXNG)' })).toBeVisible();
+
+  await openSection(page, 'Fetch tool');
+  await expect(page.getByRole('heading', { name: 'Fetch tool (read a web page)' })).toBeVisible();
+
+  await openSection(page, 'Shell and files');
+  await expect(page.getByRole('heading', { name: 'Shell and file tools' })).toBeVisible();
+
+  await openSection(page, 'LLM connections');
+  await expect(page.getByRole('heading', { name: 'LLM connections' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('the Angular settings page loads the LLM and tool settings', async ({ page }) => {
   const errors = trackErrors(page);
   const state = createState();
@@ -17,7 +53,9 @@ test('the Angular settings page loads the LLM and tool settings', async ({ page 
   await expect(page.getByRole('heading', { name: /Settings/ })).toBeVisible();
   await expect(page.locator('input[placeholder^="https://"]')).toHaveValue('http://mock/v1');
   await expect(page.locator('input[name="active-model"][value="mock-model"]')).toBeChecked();
+  await openSection(page, 'Shell and files');
   await expect(page.locator('input[placeholder="/home/llmuser/shared"]')).toHaveValue('/tmp/shared');
+  await openSection(page, 'Web search');
   await expect(page.locator('input[placeholder^="http://localhost:8888"]')).toHaveValue(
     'http://localhost:8888',
   );
@@ -30,6 +68,7 @@ test('the token field is prefilled, masked, revealable and sent as a bearer head
   await mockApi(page, state);
   await page.addInitScript(() => localStorage.setItem('apiToken', 'secret-token'));
   await page.goto(UI);
+  await openSection(page, 'API token');
 
   const tokenInput = page.locator('input[placeholder="token from the first browser"]');
   await expect(tokenInput).toHaveValue('secret-token');
@@ -164,6 +203,7 @@ test('the shell allowlist can be added and removed', async ({ page }) => {
   const state = createState();
   await mockApi(page, state);
   await page.goto(UI);
+  await openSection(page, 'Shell and files');
 
   await page.locator('input[placeholder^="e.g. mvn test"]').fill('mvn test');
   await page.getByRole('button', { name: 'Allow forever' }).click();
@@ -178,6 +218,7 @@ test('the shell tool checkbox reflects the server state', async ({ page }) => {
   const state = createState({ tools: { shellEnabled: true } });
   await mockApi(page, state);
   await page.goto(UI);
+  await openSection(page, 'Shell and files');
 
   await expect(page.getByText('shell enabled')).toBeVisible();
   const checkbox = page
@@ -282,6 +323,7 @@ test('the test search shows the preview and its latency', async ({ page }) => {
   const state = createState();
   await mockApi(page, state);
   await page.goto(UI);
+  await openSection(page, 'Web search');
 
   await page.locator('input[placeholder^="Test query"]').fill('spring boot oshi');
   await page.getByRole('button', { name: 'Test search' }).click();
@@ -324,6 +366,37 @@ test('a temperature set for one model survives a reload and leaves the other mod
   expect(errors).toEqual([]);
 });
 
+test('a max context window set for one model is sent and read back', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  const perModel = page.locator('section').first().locator('ul').last();
+  const miniRow = perModel.locator('li', { hasText: 'mock-model-mini' });
+  await miniRow.getByRole('button').first().click();
+  await miniRow.getByRole('spinbutton', { name: /^Max context window/ }).fill('128000');
+
+  await page.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page.getByText(/Saved Custom \/ mock-model/)).toBeVisible();
+
+  const put = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/default',
+  );
+  expect(put.body.modelSettings['mock-model-mini'].maxContextWindow).toBe(128000);
+  // The model that was not edited carries no layer, so it gets no context window either.
+  expect(put.body.modelSettings['mock-model']).toBeUndefined();
+
+  await page.reload();
+  const perModelAfter = page.locator('section').first().locator('ul').last();
+  const miniAfter = perModelAfter.locator('li', { hasText: 'mock-model-mini' });
+  await miniAfter.getByRole('button').first().click();
+  await expect(miniAfter.getByRole('spinbutton', { name: /^Max context window/ })).toHaveValue(
+    '128000',
+  );
+  expect(errors).toEqual([]);
+});
+
 test('a tool switch for one model is sent with the connection', async ({ page }) => {
   const errors = trackErrors(page);
   const state = createState();
@@ -360,6 +433,7 @@ test('the machine settings file is named with the host id and can be reset', asy
   });
   await mockApi(page, state);
   await page.goto(UI);
+  await openSection(page, 'Shell and files');
 
   await expect(page.getByText('/tmp/host-settings.laptop.json')).toBeVisible();
   await expect(page.getByText('laptop', { exact: true })).toBeVisible();

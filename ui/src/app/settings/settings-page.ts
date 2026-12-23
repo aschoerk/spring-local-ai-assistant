@@ -76,6 +76,23 @@ const EMPTY_TOOLS: ToolsView = {
   machineKeys: [],
 };
 
+/** The settings areas the sidebar switches between. */
+export type SettingsSection = 'llm' | 'token' | 'search' | 'fetch' | 'tools';
+
+export interface SettingsSectionEntry {
+  id: SettingsSection;
+  label: string;
+  hint: string;
+}
+
+const SETTINGS_SECTIONS: readonly SettingsSectionEntry[] = [
+  { id: 'llm', label: 'LLM connections', hint: 'providers, models, per-model settings' },
+  { id: 'token', label: 'API token', hint: 'kept in this browser' },
+  { id: 'search', label: 'Web search', hint: 'SearXNG' },
+  { id: 'fetch', label: 'Fetch tool', hint: 'read a web page' },
+  { id: 'tools', label: 'Shell and files', hint: 'base path, timeouts, allowlist' },
+];
+
 @Component({
   selector: 'app-settings-page',
   imports: [FormsModule],
@@ -90,6 +107,10 @@ export class SettingsPage implements OnInit {
   readonly busy = signal(false);
   readonly status = signal('');
   readonly statusOk = signal(true);
+
+  // ---- sidebar: the area the main column shows
+  readonly section = signal<SettingsSection>('llm');
+  readonly sections: readonly SettingsSectionEntry[] = SETTINGS_SECTIONS;
 
   // ---- API token
   readonly apiToken = signal('');
@@ -453,6 +474,7 @@ export class SettingsPage implements OnInit {
         imageInput: draft.imageInput === 'auto' ? null : draft.imageInput,
         imageOutput: draft.imageOutput === 'auto' ? null : draft.imageOutput,
         maxOutputTokens: draft.maxOutputTokens,
+        maxContextWindow: draft.maxContextWindow,
         tools,
       } as Partial<ModelSettingsView>;
     }
@@ -921,6 +943,7 @@ function emptyDraft(): ModelDraft {
     imageInput: 'auto',
     imageOutput: 'auto',
     maxOutputTokens: null,
+    maxContextWindow: null,
     toolsOff: [],
   };
 }
@@ -940,6 +963,7 @@ function draftOf(layer: Partial<ModelSettingsView>): ModelDraft {
     imageInput: layer.imageInput || 'auto',
     imageOutput: layer.imageOutput || 'auto',
     maxOutputTokens: layer.maxOutputTokens ?? null,
+    maxContextWindow: layer.maxContextWindow ?? null,
     toolsOff,
   };
 }
@@ -953,6 +977,7 @@ function draftIsEmpty(d: ModelDraft): boolean {
     d.imageInput === 'auto' &&
     d.imageOutput === 'auto' &&
     d.maxOutputTokens === null &&
+    d.maxContextWindow === null &&
     d.toolsOff.length === 0
   );
 }

@@ -42,6 +42,20 @@ public class ChatService {
         + "read: its arguments were cut off before the JSON was complete. Make the tool call "
         + "again and write its arguments as one complete, compact JSON object.";
 
+    /** Smallest budget the compaction works with, whatever the model settings say. */
+    private static final int MIN_CONTEXT_BUDGET_TOKENS = 2000;
+
+    /**
+     * Instructions for the one call that summarizes a span the compaction had to drop, so
+     * the model keeps what was said in it instead of losing it.
+     */
+    private static final String SUMMARY_SYSTEM_PROMPT =
+        "You condense the earlier part of a conversation between a user and an assistant "
+        + "that no longer fits in the context window. Write a compact summary in the "
+        + "language of the conversation: what the user asked for, what was decided or found, "
+        + "which files and tools were involved, and what is still open. Keep facts, names, "
+        + "paths and numbers. No preamble, no headings, no commentary about the summary.";
+
     private final LlmSettingsService settings;
     private final ToolRegistry tools;
     private final SystemPromptBuilder prompts;
@@ -218,6 +232,23 @@ public class ChatService {
         List<GeneratedMedia> media = new ArrayList<>();
         List<ChatAnswer.ToolCallRecord> toolCallRecords = new ArrayList<>();
         UsageTotals totals = new UsageTotals();
+        // The context budget of this answer, read once like the persona and the round limit:
+        // the model's window minus the room its answer needs. System prompt and tool schemas
+        // are part of every request but are never cut, so only their size is subtracted.
+        int contextWindow = modelSettings.maxContextWindow() != null
+            ? modelSettings.maxContextWindow()
+            : props.getChatHistory().getDefaultContextWindow();
+        int reserve = modelSettings.maxOutputTokens() != null
+            ? modelSettings.maxOutputTokens()
+            : props.getChatHistory().getDefaultReserveTokens();
+        int fixedChars = systemPrompt.length() + ContextBudget.estimateChars(toolSchemas);
+        ContextBudget budget = new ContextBudget(
+            Math.max(MIN_CONTEXT_BUDGET_TOKENS, contextWindow - reserve), fixedChars,
+            props.getChatHistory().getCharsPerToken());
+        ContextBudget.Summarizer summarizer = summarizer(endpoint, active, totals, budget);
+        // Items appended by the most recent round. They are what the model is working on, so
+        // the compaction keeps them and cuts into what came before.
+        int newestRoundItems = 0;
         boolean toolLimitReached = true;
         int[] fetchCalls = {0};
         int limit = maxToolRounds;
@@ -227,12 +258,16 @@ public class ChatService {
         boolean askedForMoreRounds = false;
 
         for (int step = 0; step < limit; step++) {
-            // Everything in "input" at this point comes from earlier rounds; the current
-            // round's tool results are only appended after the request. Shrink the old
-            // outputs so the model can still act on what it just fetched.
-            int elided = ConversationItems.elidePreviousToolOutputs(input);
-            if (elided > 0) {
-                LOG.info("Round {}: elided {} char(s) from earlier tool outputs", step + 1, elided);
+            // Compaction starts above the high-water mark and cuts down to the low-water
+            // mark, so between the two the request only grows by appending and the cached
+            // prefix stays valid. Everything in "input" at this point comes from earlier
+            // rounds; the current round's tool results are only appended after the request.
+            int newestRoundFrom = newestRoundItems == 0 ? -1 : input.size() - newestRoundItems;
+            ContextBudget.Result compaction = budget.compact(input, newestRoundFrom, summarizer);
+            if (compaction.compacted()) {
+                LOG.info("Round {}: context compacted from ~{} to ~{} token(s), last step: {}",
+                    step + 1, compaction.beforeTokens(), compaction.afterTokens(),
+                    compaction.step());
             }
             // A steer that arrived while the previous round was streaming is read before
             // this round starts, so the model answers it instead of finishing its old plan.
@@ -246,8 +281,15 @@ public class ChatService {
                 LOG.info("Steer applied before round {}: {}", step + 1,
                     Texts.abbreviate(pendingSteer));
             }
+            int roundStart = input.size();
+            int requestChars = fixedChars + ContextBudget.estimateChars(input);
             StreamRound round = runRound(endpoint, active, input, toolSchemas, events, step,
                 systemPrompt, imageGeneration);
+            newestRoundItems = input.size() - roundStart;
+            // The provider's own count for the request that was just sent corrects the
+            // estimate for the next one, which is what makes it hold for code and CJK.
+            budget.calibrate(requestChars, round.promptTokens);
+            logCacheShare(step + 1, round);
             totals.add(round);
             answer.append(round.text);
             media.addAll(round.media);
@@ -270,6 +312,7 @@ public class ChatService {
                     input.add(ConversationItems.assistantTextItem(round.text.toString()));
                 }
                 input.add(ConversationItems.userMessageItem(lateSteer, List.of()));
+                newestRoundItems = input.size() - roundStart;
                 Map<String, Object> lateEvent = new LinkedHashMap<>();
                 lateEvent.put("text", lateSteer);
                 lateEvent.put("skipped", 0);
@@ -341,6 +384,15 @@ public class ChatService {
                 limit);
             input.add(ConversationItems.userMessageItem(
                 "Stop using tools. Summarize what you found and answer the question now.", List.of()));
+            // The final round is a request of its own, so it is compacted as well. The tool
+            // results of the last round stay whole: they are what the model must summarize.
+            int newestRoundFrom = newestRoundItems == 0
+                ? -1 : input.size() - 1 - newestRoundItems;
+            ContextBudget.Result compaction = budget.compact(input, newestRoundFrom, summarizer);
+            if (compaction.compacted()) {
+                LOG.info("Final round: context compacted from ~{} to ~{} token(s), last step: {}",
+                    compaction.beforeTokens(), compaction.afterTokens(), compaction.step());
+            }
             StreamRound finalRound = runRound(endpoint, active, input, List.of(), events,
                 limit, systemPrompt, imageGeneration);
             totals.add(finalRound);
@@ -363,6 +415,57 @@ public class ChatService {
         return new ChatAnswer(answer.toString(), active.model(), totals.prompt, totals.completion,
             cost.amount(), totals.cacheRead, totals.cacheWrite, cost.source(), totals.roundStats(),
             List.copyOf(media), List.copyOf(toolCallRecords));
+    }
+
+    /**
+     * Logs how much of the prompt the provider served from its cache. A compaction shows up
+     * here as one round with a near-zero share that recovers on the next one; a share that
+     * stays near zero while the prompt is large means the cadence is wrong — the band
+     * between the marks is too narrow, or something ahead of the cut changes between
+     * requests.
+     */
+    private static void logCacheShare(int roundNumber, StreamRound round) {
+        if (round.promptTokens == null || round.promptTokens <= 0) {
+            return;
+        }
+        int cached = round.cacheReadTokens == null ? 0 : round.cacheReadTokens;
+        LOG.info("Round {}: {} prompt token(s), {} from the cache ({}%)", roundNumber,
+            round.promptTokens, cached, Math.round(100.0 * cached / round.promptTokens));
+    }
+
+    /**
+     * The summarizer the compaction uses when it has to drop whole turns: one tool-less
+     * round over the dropped span, so the model keeps the gist of what was said in it. The
+     * transcript is capped at half the budget, so the call itself always fits; a call that
+     * fails costs the summary, not the answer.
+     */
+    private ContextBudget.Summarizer summarizer(ProviderEndpoint endpoint, AiSettings active,
+                                                UsageTotals totals, ContextBudget budget) {
+        return dropped -> {
+            String transcript = ContextBudget.transcript(dropped);
+            if (transcript.isBlank()) {
+                return null;
+            }
+            int cap = budget.summaryInputChars();
+            if (transcript.length() > cap) {
+                transcript = ContextBudget.headAndTail(transcript, cap);
+            }
+            StreamRound round = new StreamRound();
+            try {
+                streamClient.post(endpoint, active,
+                    List.of(ConversationItems.userMessageItem(transcript, List.of())),
+                    List.of(), round, ChatEventListener.NOOP, 0, SUMMARY_SYSTEM_PROMPT);
+            } catch (RuntimeException e) {
+                LOG.warn("Compaction: the summary call failed ({}), the span is dropped "
+                    + "without a summary", Texts.abbreviate(Texts.rootMessage(e), 200));
+                return null;
+            }
+            totals.addAuxiliary(round);
+            String summary = round.text.toString().trim();
+            LOG.info("Compaction: summarized {} char(s) of dropped history into {} char(s)",
+                transcript.length(), summary.length());
+            return summary.isEmpty() ? null : summary;
+        };
     }
 
     /**
