@@ -2,10 +2,8 @@ package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
-import de.aschoerk.assistant.history.AttachmentService;
 import de.aschoerk.assistant.history.ChatHistoryService;
 import de.aschoerk.assistant.tools.AngularTools;
-import de.aschoerk.assistant.tools.AttachmentConverter;
 import de.aschoerk.assistant.tools.AttachmentTools;
 import de.aschoerk.assistant.tools.FileTools;
 import de.aschoerk.assistant.tools.GitTools;

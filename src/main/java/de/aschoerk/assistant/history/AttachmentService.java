@@ -35,7 +35,6 @@ import java.util.UUID;
  * is what the model receives.</p>
  */
 @Service
-@SuppressWarnings("null")
 public class AttachmentService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AttachmentService.class);

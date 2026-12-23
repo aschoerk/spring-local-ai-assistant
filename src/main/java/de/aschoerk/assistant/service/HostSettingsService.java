@@ -72,8 +72,9 @@ public class HostSettingsService {
                 return Map.of();
             }
             Map<String, Object> out = new LinkedHashMap<>();
-            root.fields().forEachRemaining(e -> out.put(e.getKey(), mapper.convertValue(
-                e.getValue(), Object.class)));
+            for (Map.Entry<String, JsonNode> e : root.properties()) {
+                out.put(e.getKey(), mapper.convertValue(e.getValue(), Object.class));
+            }
             return out;
         } catch (Exception e) {
             LOG.warn("Could not read host settings from {}: {}", file, e.toString());

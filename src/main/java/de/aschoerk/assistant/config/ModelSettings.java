@@ -180,11 +180,11 @@ public record ModelSettings(
         Map<String, Boolean> tools = new LinkedHashMap<>();
         JsonNode toolsNode = node.path("tools");
         if (toolsNode.isObject()) {
-            toolsNode.fields().forEachRemaining(e -> {
+            for (Map.Entry<String, JsonNode> e : toolsNode.properties()) {
                 if (e.getValue().isBoolean()) {
                     tools.put(e.getKey(), e.getValue().asBoolean());
                 }
-            });
+            }
         }
         return new ModelSettings(temperature, sendTemperature, maxToolRounds, imageInput,
             imageOutput, maxOutputTokens, tools);

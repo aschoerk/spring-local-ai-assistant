@@ -608,12 +608,12 @@ public class LlmSettingsService {
         Map<String, ModelSettings> perModel = new LinkedHashMap<>();
         JsonNode perModelNode = node.path("modelSettings");
         if (perModelNode.isObject()) {
-            perModelNode.fields().forEachRemaining(e -> {
+            for (Map.Entry<String, JsonNode> e : perModelNode.properties()) {
                 ModelSettings layer = ModelSettings.fromJson(e.getValue());
                 if (!layer.isEmpty()) {
                     perModel.put(e.getKey(), layer);
                 }
-            });
+            }
         }
         return new LlmConnection(id, label, provider,
             Texts.firstNonBlank(node.path("baseUrl").asText(""), provider.defaultBaseUrl()),

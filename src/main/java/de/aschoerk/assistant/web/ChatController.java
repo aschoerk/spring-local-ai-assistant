@@ -491,7 +491,6 @@ public class ChatController {
         }
     }
 
-    @SuppressWarnings("null")
     private static void sendEvent(SseEmitter emitter, String event, Map<String, Object> data)
         throws IOException {
         emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));

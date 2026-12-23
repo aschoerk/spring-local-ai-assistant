@@ -25,7 +25,6 @@ import java.util.UUID;
  * ids are never null here, but the ids cross an unannotated JSON/path boundary.</p>
  */
 @Service
-@SuppressWarnings("null")
 public class ChatHistoryService {
 
     public static final String ROLE_USER = "user";

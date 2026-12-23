@@ -179,7 +179,6 @@ public class ProviderProbeService {
      * One non-streaming {@code POST /responses} with a throwaway prompt, used by the
      * "test model" button of the settings page.
      */
-    @SuppressWarnings("null")
     private String requestOneShot(AiSettings candidate) throws Exception {
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(candidate.baseUrl());
         Map<String, Object> body = new LinkedHashMap<>();

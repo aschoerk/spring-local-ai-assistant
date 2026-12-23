@@ -80,7 +80,6 @@ public final class ProviderHttp {
         for (String name : new String[] {"content-type", "x-request-id", "x-ratelimit-limit",
             "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after", "cache-control",
             "openrouter-processing-time", "openrouter-version", "server", "date"}) {
-            @SuppressWarnings("null")
             String value = headers.getFirst(name);
             if (value != null && !value.isBlank()) {
                 out.put(name, value);

@@ -43,7 +43,6 @@ final class ResponsesStreamClient {
     }
 
     /** Sends one streaming round and forwards its events to the listener. */
-    @SuppressWarnings("null")
     void post(ProviderEndpoint endpoint, AiSettings active,
               List<Map<String, Object>> input,
               List<Map<String, Object>> tools,
@@ -62,7 +61,6 @@ final class ResponsesStreamClient {
      * OpenRouter's image models (e.g. {@code google/gemini-2.5-flash-image}) produce
      * images natively, so no tool is needed there.</p>
      */
-    @SuppressWarnings("null")
     void post(ProviderEndpoint endpoint, AiSettings active,
               List<Map<String, Object>> input,
               List<Map<String, Object>> tools,

@@ -79,7 +79,6 @@ public class ToolSettingsService {
         return ToolSettings.from(props);
     }
 
-    @SuppressWarnings("null")
     public Map<String, Object> currentView() {
         Map<String, Object> view = current().toView();
         // Read-only information: the tools cannot touch these paths.
