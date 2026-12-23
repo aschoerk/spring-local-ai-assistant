@@ -25,7 +25,12 @@ final class ConversationItems {
     private ConversationItems() {
     }
 
-    /** An assistant message item, used to keep intermediate text in the conversation. */
+    /**
+     * An assistant message item, used to keep intermediate text in the conversation and
+     * to replay the assistant turns of the history. The {@code type} field is required:
+     * llama-server answers an item that carries only {@code role} and {@code content}
+     * with HTTP 400 "Cannot determine type of 'item'".
+     */
     static Map<String, Object> assistantTextItem(String text) {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("type", "message");
@@ -72,10 +77,28 @@ final class ConversationItems {
     }
 
     /**
+     * True when a reasoning item can be replayed as an input item. llama-server answers a
+     * reasoning item whose {@code content} array is empty with HTTP 400 ({@code item
+     * ['content'] is empty}, or {@code Cannot determine type of 'item'} when the summary
+     * is empty as well), and it sends exactly such an item as the first, still
+     * {@code in_progress} version of every reasoning item. An item that carries
+     * {@code encrypted_content} is kept regardless: that is the form OpenAI returns with
+     * {@code store: false}, where the content is empty by design and the encrypted blob is
+     * the only replayable part.
+     */
+    static boolean replayableReasoning(Map<String, Object> item) {
+        if (item.get("content") instanceof List<?> content && !content.isEmpty()) {
+            return true;
+        }
+        return item.get("encrypted_content") instanceof String encrypted && !encrypted.isBlank();
+    }
+
+    /**
      * Replays a reasoning item of an earlier round. The item is passed through as the
      * provider returned it: with {@code store: false} its {@code encrypted_content} is
      * the only replayable form of the chain of thought, and the provider rejects a
-     * reasoning item whose fields were altered.
+     * reasoning item whose fields were altered. Callers check
+     * {@link #replayableReasoning(Map)} first.
      */
     static Map<String, Object> reasoningItem(Map<String, Object> item) {
         return new LinkedHashMap<>(item);

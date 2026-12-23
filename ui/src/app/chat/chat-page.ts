@@ -27,6 +27,7 @@ import {
   renderMarkdownSync,
 } from '../llm-log/browser';
 import { PanelKey, PanelSize, loadPanelSizes, savePanelSize } from './panel-sizes';
+import { ProviderKeys } from '../settings/provider-keys';
 
 /** One tool call of an assistant answer. */
 export interface ChatTool {
@@ -188,6 +189,17 @@ interface Manage {
 
 const NO_MANAGE: Manage = { open: false, rows: [], busy: false, error: '' };
 
+interface ConnectionView {
+  id: string;
+  label: string;
+  provider: string;
+  providerLabel: string;
+  baseUrl: string;
+  model: string;
+  models: string[];
+  requiresApiKey: boolean;
+}
+
 interface SettingsView {
   provider?: string;
   providerLabel?: string;
@@ -195,6 +207,17 @@ interface SettingsView {
   model?: string;
   models?: string[];
   temperature?: number;
+  activeConnection?: string;
+  connections?: ConnectionView[];
+}
+
+/** One entry of the model selector: a model of a specific connection. */
+interface ModelChoice {
+  /** "connectionId|model" — the select's value. */
+  value: string;
+  connection: string;
+  model: string;
+  label: string;
 }
 
 const ACTIVE_CHAT_KEY = 'activeConversationId';
@@ -217,6 +240,7 @@ function clamp(value: number, min: number, max: number): number {
 })
 export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   private readonly api = inject(ChatApi);
+  private readonly providerKeys = inject(ProviderKeys);
 
   readonly messages = signal<ChatMessage[]>([]);
   readonly input = signal('');
@@ -230,8 +254,11 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   readonly status = signal('');
   readonly statusOk = signal(true);
   readonly settings = signal<SettingsView>({});
-  readonly availableModels = signal<string[]>([]);
+  /** Every model of every configured connection, as "connectionId|model" choices. */
+  readonly modelChoices = signal<ModelChoice[]>([]);
+  /** The selected "connectionId|model" for new messages. */
   readonly model = signal('');
+  /** The "connectionId|model" override for the next message only; '' = active. */
   readonly messageModel = signal('');
   readonly streaming = signal(false);
   readonly approval = signal<Approval>(NO_APPROVAL);
@@ -561,10 +588,9 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
     this.loadApiToken();
     try {
       const s = await this.api.json<SettingsView>('/api/settings');
-      this.settings.set(s);
-      const models = s.models && s.models.length ? s.models.slice() : s.model ? [s.model] : [];
-      this.availableModels.set(models);
-      this.model.set(s.model || models[0] || '');
+      this.applySettings(s);
+      // A key from an older settings file is handed over once; keep it in this browser.
+      await this.takeoverLegacyKey();
     } catch (e) {
       // A 401 was already reported; do not overwrite it.
       if (!isAuth(e)) this.setStatus('Could not load settings: ' + message(e), false);
@@ -578,27 +604,103 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  /** Switches the active model on the server; the chat page never edits the connection. */
+  /** Builds the selector entries and selects the active connection's active model. */
+  private applySettings(s: SettingsView): void {
+    this.settings.set(s);
+    const choices: ModelChoice[] = [];
+    for (const c of s.connections || []) {
+      const models = c.models && c.models.length ? c.models : c.model ? [c.model] : [];
+      for (const m of models) {
+        choices.push({
+          value: c.id + '|' + m,
+          connection: c.id,
+          model: m,
+          label: (c.label || c.providerLabel || c.id) + ' / ' + m,
+        });
+      }
+    }
+    // A server without a connection list: fall back to the flat fields.
+    if (choices.length === 0) {
+      const conn = s.activeConnection || '';
+      const models = s.models && s.models.length ? s.models : s.model ? [s.model] : [];
+      for (const m of models) {
+        choices.push({
+          value: conn + '|' + m,
+          connection: conn,
+          model: m,
+          label: (s.providerLabel || 'active') + ' / ' + m,
+        });
+      }
+    }
+    this.modelChoices.set(choices);
+    const active = choices.find(
+      (c) => c.connection === (s.activeConnection || '') && c.model === (s.model || ''),
+    );
+    this.model.set(active?.value || choices[0]?.value || '');
+  }
+
+  /** The key this browser holds for a connection, '' when there is none. */
+  private keyFor(connectionId: string | undefined): string {
+    return connectionId ? this.providerKeys.get(connectionId) : '';
+  }
+
+  /**
+   * Moves the key of an old {@code ai-settings.json} into this browser. The server drops
+   * it from the file, so this happens exactly once.
+   */
+  private async takeoverLegacyKey(): Promise<void> {
+    try {
+      const res = await this.api.fetch('/api/settings/keys/takeover', { method: 'POST' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as { apiKey?: string | null };
+      const key = (data?.apiKey || '').trim();
+      const active = this.settings().activeConnection;
+      if (key && active && !this.providerKeys.has(active)) {
+        this.providerKeys.set(active, key);
+        this.setStatus(
+          'The API key from the old settings file was moved into this browser. ' +
+            'The server no longer stores it.',
+          true,
+        );
+      }
+    } catch {
+      // Not fatal: the key can be entered on the settings page.
+    }
+  }
+
+  /**
+   * Switches the active connection/model on the server. The selector lists the models of
+   * every configured connection as "Label / model", so picking one switches the
+   * connection too; the chat page never edits a connection's URL or key.
+   */
   async selectModel(): Promise<void> {
-    const model = this.model();
-    if (!model) return;
+    const value = this.model();
+    if (!value) return;
+    const choice = this.modelChoices().find((c) => c.value === value);
+    const model = choice?.model || value;
+    const connection = choice?.connection || '';
     this.busy.set(true);
     try {
       const res = await this.api.fetch('/api/settings/model', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model }),
+        body: JSON.stringify(connection ? { model, connection } : { model }),
       });
       const data = (await res.json().catch(() => ({}))) as SettingsView & { error?: string };
       if (!res.ok) {
         this.setStatus('Could not switch the model: ' + (data.error || res.status), false);
         return;
       }
-      this.settings.set(data);
-      const models = data.models && data.models.length ? data.models.slice() : data.model ? [data.model] : [];
-      this.availableModels.set(models);
-      this.model.set(data.model || model);
+      this.applySettings(data);
       this.setStatus(`Using ${data.model}`, true);
+      if (data.activeConnection && !this.keyFor(data.activeConnection) &&
+          (data.connections || []).some((c) => c.id === data.activeConnection && c.requiresApiKey)) {
+        this.setStatus(
+          `Using ${data.model} — but this browser holds no API key for that connection. ` +
+            'Enter it on the settings page.',
+          false,
+        );
+      }
     } catch (e) {
       this.setStatus('Could not switch the model: ' + message(e), false);
     } finally {
@@ -993,6 +1095,13 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
     this.streaming.set(true);
     this.scrollToBottom();
 
+    // The per-message override picks a connection and a model; without one the active
+    // connection and its active model are used.
+    const override = this.modelChoices().find((c) => c.value === this.messageModel());
+    const usedConnection = override?.connection || this.settings().activeConnection || '';
+    const usedModel = override?.model || this.settings().model || undefined;
+    const providerKey = this.keyFor(usedConnection);
+
     // Everything sent to and received from the model is logged in IndexedDB so it can be
     // inspected on /llm-log. Logging must never break the chat.
     const logEntry: LlmLogEntry = {
@@ -1000,7 +1109,7 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
       status: 'running',
       durationMs: null,
       conversationId: this.activeConversationId() ?? undefined,
-      model: this.messageModel() || this.model() || this.settings().model || undefined,
+      model: usedModel,
       provider: this.settings().provider,
       baseUrl: this.settings().baseUrl,
       temperature: this.settings().temperature,
@@ -1021,17 +1130,28 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
         body['attachmentIds'] = attachments.map((a) => a.id);
       }
       // Per-message model override; the active model on the server is not changed.
-      if (this.messageModel()) {
-        body['model'] = this.messageModel();
+      if (override) {
+        body['model'] = override.model;
+        if (override.connection) {
+          body['connection'] = override.connection;
+        }
+      }
+      // The key belongs to the connection this message uses; the server stores none.
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      };
+      if (providerKey) {
+        headers['X-Provider-Key'] = providerKey;
       }
       logEntry.request = {
         ...body,
         method: 'POST',
         url: '/api/chat/stream',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        headers: { ...headers, ...(providerKey ? { 'X-Provider-Key': '***' } : {}) },
       };
 
-      for await (const frame of this.api.streamChat(body, run.abortController.signal)) {
+      for await (const frame of this.api.streamChat(body, run.abortController.signal, headers)) {
         this.applyEvent(frame, run);
       }
       if (!msg.done) {

@@ -155,8 +155,23 @@ export function createState(overrides = {}) {
       apiKeyConfigured: true,
       apiKeyMasked: 'sk-...1234',
       apiKeyRequired: false,
+      activeConnection: 'default',
+      connections: [
+        {
+          id: 'default',
+          label: 'Custom',
+          provider: 'custom',
+          providerLabel: 'Custom',
+          baseUrl: 'http://mock/v1',
+          model: 'mock-model',
+          models: ['mock-model', 'mock-model-mini'],
+          requiresApiKey: false,
+        },
+      ],
       ...(overrides.settings || {}),
     },
+    /** The key an old ai-settings.json still holds; handed over once by the takeover call. */
+    legacyKey: overrides.legacyKey || '',
     tools: {
       allowedBasePath: '/tmp/shared',
       allowedBasePathExists: true,
@@ -229,6 +244,39 @@ function json(route, status, body) {
 }
 
 /**
+ * The settings view the server returns: the flat fields describe the active connection,
+ * and the whole list travels along so the settings page can show every connection.
+ */
+function settingsView(state) {
+  const conns = state.settings.connections || [];
+  const active = conns.find((c) => c.id === state.settings.activeConnection) || conns[0];
+  if (!active) {
+    return state.settings;
+  }
+  return {
+    ...state.settings,
+    provider: active.provider,
+    providerLabel: active.providerLabel,
+    baseUrl: active.baseUrl,
+    model: active.model,
+    models: active.models,
+    apiKeyRequired: active.requiresApiKey,
+    connections: conns,
+  };
+}
+
+/** "Local Ollama" -> "local-ollama"; the server derives a new connection's id this way. */
+function slugify(text) {
+  return (
+    String(text || 'connection')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'connection'
+  );
+}
+
+/**
  * Installs the /api/* mock. Every request is recorded in state.requests as
  * { method, path, body } so tests can assert what the UI sent.
  */
@@ -252,7 +300,92 @@ export async function mockApi(page, state) {
 
     // ---- settings
     if (method === 'GET' && path === '/api/settings') {
-      return json(route, 200, state.settings);
+      return json(route, 200, settingsView(state));
+    }
+    if (method === 'GET' && path === '/api/settings/connections') {
+      return json(route, 200, state.settings.connections || []);
+    }
+    if (method === 'POST' && path === '/api/settings/keys/takeover') {
+      // The key of an old settings file is handed over once and then dropped.
+      const key = state.legacyKey || null;
+      state.legacyKey = '';
+      return json(route, 200, { apiKey: key });
+    }
+    if (method === 'POST' && path === '/api/settings/connections') {
+      const body2 = body || {};
+      const label = body2.label || body2.provider || 'Connection';
+      const id = slugify(label);
+      if ((state.settings.connections || []).some((c) => c.id === id)) {
+        return json(route, 400, { error: `A connection with id '${id}' already exists.` });
+      }
+      const conn = {
+        id,
+        label,
+        provider: body2.provider,
+        providerLabel: body2.provider === 'openrouter' ? 'OpenRouter' : 'Custom',
+        baseUrl: body2.baseUrl || '',
+        model: body2.model || '',
+        models: body2.models || (body2.model ? [body2.model] : []),
+        requiresApiKey: body2.provider === 'openrouter',
+      };
+      state.settings = {
+        ...state.settings,
+        temperature: body2.temperature ?? state.settings.temperature,
+        connections: [...(state.settings.connections || []), conn],
+      };
+      return json(route, 200, settingsView(state));
+    }
+    if (method === 'PUT' && /^\/api\/settings\/connections\/[^/]+$/.test(path)) {
+      const id = decodeURIComponent(path.split('/').pop());
+      const conns = state.settings.connections || [];
+      const existing = conns.find((c) => c.id === id);
+      if (!existing) {
+        return json(route, 400, { error: `Unknown connection '${id}'.` });
+      }
+      const body2 = body || {};
+      const updated = {
+        ...existing,
+        label: body2.label || existing.label,
+        provider: body2.provider || existing.provider,
+        providerLabel: body2.provider === 'openrouter' ? 'OpenRouter' : existing.providerLabel,
+        baseUrl: body2.baseUrl || existing.baseUrl,
+        model: body2.model || existing.model,
+        models: body2.models || existing.models,
+        requiresApiKey:
+          (body2.provider || existing.provider) === 'openrouter',
+      };
+      state.settings = {
+        ...state.settings,
+        temperature: body2.temperature ?? state.settings.temperature,
+        connections: conns.map((c) => (c.id === id ? updated : c)),
+      };
+      return json(route, 200, settingsView(state));
+    }
+    if (method === 'DELETE' && /^\/api\/settings\/connections\/[^/]+$/.test(path)) {
+      const id = decodeURIComponent(path.split('/').pop());
+      const conns = state.settings.connections || [];
+      if (conns.length <= 1) {
+        return json(route, 400, { error: 'The last connection cannot be deleted.' });
+      }
+      const remaining = conns.filter((c) => c.id !== id);
+      state.settings = {
+        ...state.settings,
+        connections: remaining,
+        activeConnection:
+          state.settings.activeConnection === id
+            ? remaining[0].id
+            : state.settings.activeConnection,
+      };
+      return json(route, 200, settingsView(state));
+    }
+    if (method === 'PUT' && /^\/api\/settings\/connections\/[^/]+\/activate$/.test(path)) {
+      const id = decodeURIComponent(path.split('/')[4]);
+      const conns = state.settings.connections || [];
+      if (!conns.some((c) => c.id === id)) {
+        return json(route, 400, { error: `Unknown connection '${id}'.` });
+      }
+      state.settings = { ...state.settings, activeConnection: id };
+      return json(route, 200, settingsView(state));
     }
     if (method === 'GET' && path === '/api/settings/providers') {
       return json(route, 200, [
@@ -274,13 +407,17 @@ export async function mockApi(page, state) {
       });
     }
     if (method === 'PUT' && path === '/api/settings') {
+      // The flat update changes the active connection; the key is validated, not stored.
       const { apiKey, ...rest } = body || {};
+      const conns = (state.settings.connections || []).map((c) =>
+        c.id === state.settings.activeConnection ? { ...c, ...rest } : c,
+      );
       state.settings = {
         ...state.settings,
-        ...rest,
+        connections: conns,
         apiKeyConfigured: state.settings.apiKeyConfigured || !!apiKey,
       };
-      return json(route, 200, state.settings);
+      return json(route, 200, settingsView(state));
     }
     if (method === 'PUT' && path === '/api/settings/tools') {
       state.tools = { ...state.tools, ...(body || {}) };
@@ -341,11 +478,21 @@ export async function mockApi(page, state) {
     }
     if (method === 'PUT' && path === '/api/settings/model') {
       const model = body && body.model;
-      if (!model || !state.settings.models.includes(model)) {
+      const connectionId = (body && body.connection) || state.settings.activeConnection;
+      const conns = state.settings.connections || [];
+      const conn = conns.find((c) => c.id === connectionId);
+      if (!conn) {
+        return json(route, 400, { error: `Unknown connection '${connectionId}'.` });
+      }
+      if (!model || !conn.models.includes(model)) {
         return json(route, 400, { error: `Model '${model}' is not in the list of available models.` });
       }
-      state.settings = { ...state.settings, model };
-      return json(route, 200, state.settings);
+      state.settings = {
+        ...state.settings,
+        activeConnection: conn.id,
+        connections: conns.map((c) => (c.id === conn.id ? { ...c, model } : c)),
+      };
+      return json(route, 200, settingsView(state));
     }
 
     // ---- conversations

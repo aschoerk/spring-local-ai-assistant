@@ -3,6 +3,7 @@ import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http
 import { firstValueFrom } from 'rxjs';
 import {
   AllowlistView,
+  ConnectionPayload,
   LlmPayload,
   LlmView,
   ProbeResult,
@@ -105,6 +106,36 @@ export class SettingsApi {
 
   saveLlm(payload: LlmPayload): Promise<LlmView> {
     return this.request('PUT', '/api/settings', payload);
+  }
+
+  // ------------------------------------------------------------- connections
+
+  addConnection(payload: ConnectionPayload): Promise<LlmView> {
+    return this.request('POST', '/api/settings/connections', payload);
+  }
+
+  updateConnection(id: string, payload: ConnectionPayload): Promise<LlmView> {
+    return this.request('PUT', '/api/settings/connections/' + encodeURIComponent(id), payload);
+  }
+
+  deleteConnection(id: string): Promise<LlmView> {
+    return this.request('DELETE', '/api/settings/connections/' + encodeURIComponent(id));
+  }
+
+  activateConnection(id: string): Promise<LlmView> {
+    return this.request('PUT', '/api/settings/connections/' + encodeURIComponent(id) + '/activate');
+  }
+
+  /**
+   * Hands over the key an older {@code ai-settings.json} still contains. Returns '' when
+   * there is none; the server drops the key from the file either way.
+   */
+  async takeoverKey(): Promise<string> {
+    const data = await this.request<{ apiKey?: string | null }>(
+      'POST',
+      '/api/settings/keys/takeover',
+    );
+    return (data?.apiKey || '').trim();
   }
 
   listModels(payload: LlmPayload): Promise<ProbeResult> {

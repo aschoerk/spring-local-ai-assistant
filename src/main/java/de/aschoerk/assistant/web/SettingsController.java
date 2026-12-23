@@ -16,15 +16,26 @@ import java.util.Map;
  * Runtime configuration of the LLM connection.
  *
  * <ul>
- *   <li>{@code GET  /api/settings}                 – current provider/model (API key masked)</li>
+ *   <li>{@code GET  /api/settings}                 – active connection/model plus all connections</li>
  *   <li>{@code GET  /api/settings/providers}       – known provider presets</li>
- *   <li>{@code PUT  /api/settings}                 – define provider / API key / model and apply</li>
+ *   <li>{@code PUT  /api/settings}                 – define provider / model of the active connection</li>
+ *   <li>{@code PUT  /api/settings/model}           – switch the active model (and connection)</li>
+ *   <li>{@code GET  /api/settings/connections}     – the configured connections</li>
+ *   <li>{@code POST /api/settings/connections}     – add a connection</li>
+ *   <li>{@code PUT  /api/settings/connections/{id}} – change a connection</li>
+ *   <li>{@code DELETE /api/settings/connections/{id}} – remove a connection</li>
+ *   <li>{@code PUT  /api/settings/connections/{id}/activate} – make it the active one</li>
+ *   <li>{@code POST /api/settings/keys/takeover}   – hand over a key from an old settings file</li>
  *   <li>{@code POST /api/settings/test-provider}   – test provider endpoint + API key</li>
  *   <li>{@code POST /api/settings/test-model}      – send a test prompt to the model</li>
  *   <li>{@code GET  /api/settings/tools}           – file/shell/search settings</li>
  *   <li>{@code PUT  /api/settings/tools}           – update + persist tool settings</li>
  *   <li>{@code POST /api/settings/tools/test-search} – run a SearXNG query with candidate settings</li>
  * </ul>
+ *
+ * <p>No API key is stored on the server. The keys live in the browser and are sent with
+ * the request that needs them — in the body of the probe and connection calls, and in the
+ * {@code X-Provider-Key} header of the chat calls.</p>
  */
 @RestController
 @RequestMapping("/api/settings")
@@ -65,15 +76,82 @@ public class SettingsController {
         }
     }
 
-    /** Switches the active model to one of the models selected on the settings page. */
+    /**
+     * Switches the active model to one of the models selected on the settings page. With
+     * a {@code connection} in the body it switches to that connection as well, which is
+     * what picking {@code Label / model} in the chat page's selector does.
+     */
     @PutMapping("/model")
     public ResponseEntity<?> selectModel(@RequestBody(required = false) Map<String, String> body) {
         String model = body == null ? null : body.get("model");
+        String connection = body == null ? null : body.get("connection");
         try {
-            return ResponseEntity.ok(settings.selectModel(model));
+            return ResponseEntity.ok(connection == null || connection.isBlank()
+                ? settings.selectModel(model)
+                : settings.selectConnectionModel(connection, model));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    // -------------------------------------------------------------- connections
+
+    @GetMapping("/connections")
+    public List<Map<String, Object>> connections() {
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (de.aschoerk.assistant.config.LlmConnection c : settings.connections()) {
+            out.add(c.toView());
+        }
+        return out;
+    }
+
+    @PostMapping("/connections")
+    public ResponseEntity<?> addConnection(@RequestBody(required = false) ConnectionRequest request) {
+        try {
+            return ResponseEntity.ok(settings.addConnection(request));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @PutMapping("/connections/{id}")
+    public ResponseEntity<?> updateConnection(@PathVariable String id,
+                                              @RequestBody(required = false) ConnectionRequest request) {
+        try {
+            return ResponseEntity.ok(settings.updateConnection(id, request));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/connections/{id}")
+    public ResponseEntity<?> deleteConnection(@PathVariable String id) {
+        try {
+            return ResponseEntity.ok(settings.deleteConnection(id));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @PutMapping("/connections/{id}/activate")
+    public ResponseEntity<?> activateConnection(@PathVariable String id) {
+        try {
+            return ResponseEntity.ok(settings.activateConnection(id));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /**
+     * Hands over the API key an older {@code ai-settings.json} still contains, so the
+     * browser can keep it from now on. The server drops it from the file.
+     */
+    @PostMapping("/keys/takeover")
+    public Map<String, Object> takeoverKey() {
+        String key = settings.takeoverKey();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("apiKey", key);
+        return out;
     }
 
     @PostMapping("/test-provider")

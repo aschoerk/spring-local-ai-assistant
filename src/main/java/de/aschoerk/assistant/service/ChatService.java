@@ -30,6 +30,17 @@ public class ChatService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ChatService.class);
 
+    /** Attempts per round: a second one only when the server could not parse the tool call. */
+    private static final int ROUND_ATTEMPTS = 2;
+
+    /**
+     * Appended before the retry of a round whose tool call the server could not parse. The
+     * model never saw the failed attempt, so it has to be told what to write differently.
+     */
+    private static final String TOOL_CALL_RETRY_HINT = "Your previous tool call could not be "
+        + "read: its arguments were cut off before the JSON was complete. Make the tool call "
+        + "again and write its arguments as one complete, compact JSON object.";
+
     private final LlmSettingsService settings;
     private final ToolRegistry tools;
     private final SystemPromptBuilder prompts;
@@ -92,6 +103,17 @@ public class ChatService {
     }
 
     /**
+     * Blocking variant that can send one message to another connection, with the API key
+     * the browser holds for it.
+     */
+    public ChatAnswer chat(List<ChatHistoryService.ChatTurn> history, String message,
+                           List<AttachmentService.AttachmentImage> images, String modelOverride,
+                           String connectionOverride, String apiKey) {
+        return streamChat(history, message, ChatEventListener.NOOP, null, images, modelOverride,
+            connectionOverride, apiKey);
+    }
+
+    /**
      * Streams an answer while executing the tools the model asks for. The method blocks
      * until the answer is complete and reports progress through {@code listener}:
      * reasoning text ({@code thinking}), answer text ({@code delta}) and tool activity
@@ -135,7 +157,21 @@ public class ChatService {
                                  ChatEventListener listener, String conversationId,
                                  List<AttachmentService.AttachmentImage> images,
                                  String modelOverride) {
-        AiSettings active = activeSettings(modelOverride);
+        return streamChat(history, message, listener, conversationId, images, modelOverride,
+            null, null);
+    }
+
+    /**
+     * Streaming variant that can send this answer to another connection and carries the
+     * API key the browser holds for it. The key is used for this answer only and is never
+     * stored; {@code null} falls back to the configured {@code app.ai.api-key}.
+     */
+    public ChatAnswer streamChat(List<ChatHistoryService.ChatTurn> history, String message,
+                                 ChatEventListener listener, String conversationId,
+                                 List<AttachmentService.AttachmentImage> images,
+                                 String modelOverride, String connectionOverride,
+                                 String apiKey) {
+        AiSettings active = activeSettings(modelOverride, connectionOverride, apiKey);
         ProviderEndpoint endpoint = ProviderEndpoint.resolve(active.baseUrl());
         String validation = settings.validate(active);
         if (validation != null) {
@@ -228,7 +264,12 @@ public class ChatService {
             // The reasoning of this round is replayed ahead of its tool calls, so the next
             // round knows why the model asked for them instead of deriving its plan again.
             for (Map<String, Object> reasoning : round.reasoningItems.values()) {
-                input.add(ConversationItems.reasoningItem(reasoning));
+                // An item with nothing to replay is dropped: llama-server rejects a
+                // reasoning item whose content array is empty, and it sends one as the
+                // first, still in_progress version of every reasoning item.
+                if (ConversationItems.replayableReasoning(reasoning)) {
+                    input.add(ConversationItems.reasoningItem(reasoning));
+                }
             }
             if (!round.text.isEmpty()) {
                 // Keep the intermediate text in the conversation replayed to the model.
@@ -280,8 +321,8 @@ public class ChatService {
             // and ask once more so it has to summarize what it found instead of failing.
             LOG.info("Tool round limit ({}) reached, asking for a final answer without tools",
                 limit);
-            input.add(Map.of("role", "user", "content",
-                "Stop using tools. Summarize what you found and answer the question now."));
+            input.add(ConversationItems.userMessageItem(
+                "Stop using tools. Summarize what you found and answer the question now.", List.of()));
             StreamRound finalRound = runRound(endpoint, active, input, List.of(), events,
                 limit, systemPrompt, imageGeneration);
             totals.add(finalRound);
@@ -307,21 +348,33 @@ public class ChatService {
     }
 
     /**
-     * The settings to use for one answer: the active ones, or a copy with the requested
-     * per-message model. An unknown model is rejected instead of being sent to the
-     * provider, so a typo cannot silently switch to a model the user never configured.
+     * The settings to use for one answer: the active connection, or the one requested for
+     * this message, with the requested model and the API key the browser sent. An unknown
+     * model is rejected instead of being sent to the provider, so a typo cannot silently
+     * switch to a model the user never configured.
      */
-    private AiSettings activeSettings(String modelOverride) {
+    private AiSettings activeSettings(String modelOverride, String connectionOverride,
+                                      String apiKey) {
         AiSettings active = settings.current();
-        if (!Texts.hasText(modelOverride)) {
-            return active;
+        if (Texts.hasText(connectionOverride)) {
+            try {
+                active = active.withConnection(connectionOverride.trim());
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException(e.getMessage());
+            }
         }
-        String candidate = modelOverride.trim();
-        if (!settings.availableModels().contains(candidate)) {
-            throw new IllegalStateException("Model '" + candidate
-                + "' is not in the list of available models.");
+        if (Texts.hasText(modelOverride)) {
+            String candidate = modelOverride.trim();
+            if (!active.availableModels().contains(candidate)) {
+                throw new IllegalStateException("Model '" + candidate
+                    + "' is not in the list of available models.");
+            }
+            active = active.withModel(candidate);
         }
-        return active.withModel(candidate);
+        if (Texts.hasText(apiKey)) {
+            active = active.withApiKey(apiKey.trim());
+        }
+        return active;
     }
 
     /** Builds the {@code input[]} array from the history plus the new user message. */
@@ -338,7 +391,10 @@ public class ChatService {
                 if (turn.isUser()) {
                     input.add(ConversationItems.userMessageItem(content, turn.images()));
                 } else {
-                    input.add(Map.of("role", "assistant", "content", content));
+                    // A typed message item: llama-server cannot determine the type of an
+                    // item that carries only role and content, and refuses the whole
+                    // request with "Cannot determine type of 'item'".
+                    input.add(ConversationItems.assistantTextItem(content));
                     // Replay the tool calls and their results of this earlier answer, so
                     // the model sees what it already looked up instead of calling the
                     // tools again (the Responses equivalent of Anthropic's
@@ -377,20 +433,70 @@ public class ChatService {
         return out.toString();
     }
 
-    /** Sends one round and logs its outcome. */
+    /**
+     * Sends one round and logs its outcome.
+     *
+     * <p>A round whose tool call the model server could not parse is sent once more:
+     * llama-server truncates such a call at the output or context limit, either answering
+     * the request with HTTP 500 or reporting it as completed with the broken call in it.
+     * The truncation is not reproducible often enough to give up after the first one, and
+     * a round that produced no answer text has shown the user nothing a retry could
+     * duplicate.</p>
+     */
     private StreamRound runRound(ProviderEndpoint endpoint, AiSettings active,
                                  List<Map<String, Object>> input,
                                  List<Map<String, Object>> toolSchemas,
                                  ChatEventListener events, int step, String systemPrompt,
                                  boolean imageGeneration) {
-        StreamRound round = new StreamRound();
         long roundStart = System.nanoTime();
-        streamClient.post(endpoint, active, input, toolSchemas, round, events, step, systemPrompt,
-            imageGeneration);
+        StreamRound round = new StreamRound();
+        for (int attempt = 1; ; attempt++) {
+            RuntimeException refusal = null;
+            try {
+                streamClient.post(endpoint, active, input, toolSchemas, round, events, step,
+                    systemPrompt, imageGeneration);
+            } catch (RuntimeException e) {
+                if (!MalformedToolCalls.reportedBy(e)) {
+                    throw e;
+                }
+                refusal = e;
+            }
+            // A round the server accepted can still carry a tool call whose arguments were
+            // cut off mid-JSON: llama-server then reports the response as completed and
+            // hands the broken call back instead of failing the request.
+            ToolCallDraft unreadable = refusal == null
+                ? MalformedToolCalls.unreadableCall(round) : null;
+            if (refusal == null && unreadable == null) {
+                break;
+            }
+            // Text was streamed to the UI as it arrived and cannot be taken back; tool
+            // calls and media are only committed by the caller after this method returns.
+            boolean retryable = refusal != null
+                ? nothingStreamed(round)
+                : round.text.isEmpty();
+            if (attempt >= ROUND_ATTEMPTS || !retryable) {
+                throw new IllegalStateException(refusal != null
+                    ? MalformedToolCalls.explanation(active.baseUrl(), refusal)
+                    : MalformedToolCalls.truncatedExplanation(active.baseUrl(), unreadable),
+                    refusal);
+            }
+            LOG.warn("Round {}: the model server could not parse the tool call it generated "
+                    + "({}) — retrying the round once.",
+                step + 1, refusal != null
+                    ? Texts.abbreviate(Texts.rootMessage(refusal), 300)
+                    : MalformedToolCalls.describe(unreadable));
+            input.add(ConversationItems.userMessageItem(TOOL_CALL_RETRY_HINT, List.of()));
+            round = new StreamRound();
+        }
         LOG.info("Stream round {}: {} chunk(s), status={}, {} answer char(s), "
                 + "{} tool call(s), {} media item(s) ({} ms)",
             step + 1, round.chunks, round.finishReason, round.text.length(),
             round.toolCalls.size(), round.media.size(), Texts.elapsedMillis(roundStart));
         return round;
+    }
+
+    /** True while a failed round produced nothing at all, so re-sending it duplicates nothing. */
+    private static boolean nothingStreamed(StreamRound round) {
+        return !round.receivedAny && round.text.isEmpty() && round.toolCalls.isEmpty();
     }
 }

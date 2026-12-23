@@ -7,9 +7,37 @@ export interface LlmView {
   model: string;
   models: string[];
   temperature: number;
+  /** True only for the server-side fallback key (app.ai.api-key); browser keys never show here. */
   apiKeyConfigured: boolean;
   apiKeyMasked: string;
   apiKeyRequired: boolean;
+  activeConnection: string;
+  connections: LlmConnection[];
+}
+
+/** One configured endpoint. The API key is not part of it — it lives in the browser. */
+export interface LlmConnection {
+  id: string;
+  label: string;
+  provider: string;
+  providerLabel: string;
+  baseUrl: string;
+  model: string;
+  models: string[];
+  requiresApiKey: boolean;
+}
+
+/** What POST/PUT /api/settings/connections accept. */
+export interface ConnectionPayload {
+  id?: string;
+  label?: string;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  models: string[];
+  temperature?: number;
+  /** Used to validate and test the connection; never stored. */
+  apiKey?: string;
 }
 
 export interface ProviderPreset {

@@ -43,7 +43,7 @@ test('the token field is prefilled, masked, revealable and sent as a bearer head
   expect(errors).toEqual([]);
 });
 
-test('saving the LLM settings sends the form and reports the applied model', async ({ page }) => {
+test('saving the LLM connection sends the form and keeps the key in the browser', async ({ page }) => {
   const errors = trackErrors(page);
   const state = createState();
   await mockApi(page, state);
@@ -52,19 +52,24 @@ test('saving the LLM settings sends the form and reports the applied model', asy
   const baseUrl = page.locator('input[placeholder^="https://"]');
   await expect(baseUrl).toHaveValue('http://mock/v1');
   await baseUrl.fill('http://other/v1');
-  // With a key already configured the placeholder asks to keep it; the field is the
-  // password input next to the API key label.
+  // The key field is the password input next to the API key label.
   await page.locator('label', { hasText: 'API key' }).locator('input[type="password"]').fill('sk-new');
-  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await page.getByRole('button', { name: 'Save connection' }).click();
 
-  await expect(page.getByText('Applied Custom / mock-model')).toBeVisible();
-  const put = state.requests.find((r) => r.method === 'PUT' && r.path === '/api/settings');
+  await expect(page.getByText(/Saved Custom \/ mock-model/)).toBeVisible();
+  const put = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/default',
+  );
+  // The key goes along to validate the connection; the server stores none.
   expect(put.body).toMatchObject({
     provider: 'custom',
     baseUrl: 'http://other/v1',
     model: 'mock-model',
     apiKey: 'sk-new',
   });
+  // ... and this browser keeps it under the connection id.
+  const stored = await page.evaluate(() => localStorage.getItem('providerKeys'));
+  expect(JSON.parse(stored)).toEqual({ default: 'sk-new' });
   expect(errors).toEqual([]);
 });
 
@@ -140,7 +145,7 @@ test('a failed save shows the server error', async ({ page }) => {
   await mockApi(page, state);
   await page.goto(UI);
 
-  await page.route('**/api/settings', async (route) => {
+  await page.route('**/api/settings/connections/**', async (route) => {
     if (route.request().method() === 'PUT') {
       await route.fulfill({
         status: 400,
@@ -152,8 +157,63 @@ test('a failed save shows the server error', async ({ page }) => {
     await route.fallback();
   });
 
-  await page.getByRole('button', { name: 'Save & apply' }).click();
+  await page.getByRole('button', { name: 'Save connection' }).click();
   await expect(page.getByText('Save failed: HTTP 400: No model configured.')).toBeVisible();
+});
+
+test('a second connection can be added, activated and deleted', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  await page.getByRole('button', { name: '+ Add connection' }).click();
+  await page.locator('input[placeholder="e.g. OpenRouter or Local Ollama"]').fill('Local Ollama');
+  await page.locator('label', { hasText: 'Provider' }).locator('select').selectOption('custom');
+  await page.locator('input[placeholder^="https://"]').fill('http://localhost:11434/v1');
+  await page.locator('label', { hasText: 'API key' }).locator('input').fill('');
+  await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+
+  await expect(page.getByText(/Saved Local Ollama/)).toBeVisible();
+  const post = state.requests.find(
+    (r) => r.method === 'POST' && r.path === '/api/settings/connections',
+  );
+  expect(post.body).toMatchObject({
+    label: 'Local Ollama',
+    baseUrl: 'http://localhost:11434/v1',
+  });
+
+  // The list now shows both connections, the new one is not active yet. (The first ul of
+  // the section is the connection list; the second is the model list of the form.)
+  const rows = page.locator('section').first().locator('ul').first().locator('li');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText('Local Ollama');
+
+  await rows.nth(1).getByRole('button', { name: 'Use' }).click();
+  await expect(rows.nth(1)).toContainText('(active)');
+  const activate = state.requests.find(
+    (r) => r.method === 'PUT' && r.path === '/api/settings/connections/local-ollama/activate',
+  );
+  expect(activate).toBeTruthy();
+  expect(state.settings.activeConnection).toBe('local-ollama');
+
+  await rows.nth(0).getByRole('button', { name: 'Delete' }).click();
+  await expect(rows).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test('the key of an old settings file is taken over into the browser once', async ({ page }) => {
+  const errors = trackErrors(page);
+  const state = createState({ legacyKey: 'sk-legacy' });
+  await mockApi(page, state);
+  await page.goto(UI);
+
+  await expect(page.getByText(/moved into this browser/)).toBeVisible();
+  const stored = await page.evaluate(() => localStorage.getItem('providerKeys'));
+  expect(JSON.parse(stored)).toEqual({ default: 'sk-legacy' });
+  // The server dropped it, so a second call hands nothing over.
+  expect(state.legacyKey).toBe('');
+  expect(errors).toEqual([]);
 });
 
 test('the test search shows the preview and its latency', async ({ page }) => {

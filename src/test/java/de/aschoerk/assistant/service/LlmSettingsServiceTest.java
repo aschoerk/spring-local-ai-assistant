@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.aschoerk.assistant.config.AiProvider;
 import de.aschoerk.assistant.config.AiSettings;
 import de.aschoerk.assistant.config.AppProperties;
+import de.aschoerk.assistant.config.LlmConnection;
+import de.aschoerk.assistant.web.ConnectionRequest;
 import de.aschoerk.assistant.web.SettingsRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -211,53 +213,129 @@ class LlmSettingsServiceTest {
             AiProvider.OLLAMA.defaultBaseUrl(), "", "", 0.7))).isNull();
     }
 
-    // ------------------------------------------------------------- foreign base URL
+    // ------------------------------------------------------------- connections
 
     @Test
-    void foreignBaseUrlProblemIsNullWhenTheKeyIsReentered(@TempDir Path dir) {
+    void aFreshServiceHasOneConnectionBuiltFromTheProperties(@TempDir Path dir) {
         AppProperties props = props(dir);
-        props.getAi().setApiKey("stored-key");
+        props.getAi().setProvider("openai");
+        props.getAi().setModel("gpt-4o-mini");
+
         LlmSettingsService service = new LlmSettingsService(props);
 
-        assertThat(service.foreignBaseUrlProblem(
-            request(null, "http://other/v1", "new-key", null, null))).isNull();
+        assertThat(service.connections()).hasSize(1);
+        assertThat(service.currentConnection()).isEqualTo(AiSettings.DEFAULT_CONNECTION_ID);
+        assertThat(service.connections().get(0).model()).isEqualTo("gpt-4o-mini");
     }
 
     @Test
-    void foreignBaseUrlProblemIsNullWhenTheBaseUrlIsUnchanged(@TempDir Path dir) {
-        AppProperties props = props(dir);
-        props.getAi().setApiKey("stored-key");
-        LlmSettingsService service = new LlmSettingsService(props);
-
-        assertThat(service.foreignBaseUrlProblem(
-            request(null, service.current().baseUrl(), null, null, null))).isNull();
-    }
-
-    @Test
-    void foreignBaseUrlProblemIsReportedWhenTheHostChangesWithoutAKey(@TempDir Path dir) {
-        AppProperties props = props(dir);
-        props.getAi().setApiKey("stored-key");
-        LlmSettingsService service = new LlmSettingsService(props);
-
-        assertThat(service.foreignBaseUrlProblem(
-            request(null, "http://other/v1", null, null, null)))
-            .contains("entering the API key");
-    }
-
-    @Test
-    void foreignBaseUrlProblemIsNullWithoutAStoredKey(@TempDir Path dir) {
+    void addConnectionStoresASecondEndpointWithoutAKey(@TempDir Path dir) throws Exception {
         LlmSettingsService service = new LlmSettingsService(props(dir));
 
-        assertThat(service.foreignBaseUrlProblem(
-            request(null, "http://other/v1", null, null, null))).isNull();
+        service.addConnection(new ConnectionRequest(null, "Local Ollama", "ollama",
+            "http://localhost:11434/v1", null, "llama3.2", List.of("llama3.2", "qwen3")));
+
+        assertThat(service.connections()).hasSize(2);
+        LlmConnection added = service.connection("local-ollama");
+        assertThat(added).isNotNull();
+        assertThat(added.baseUrl()).isEqualTo("http://localhost:11434/v1");
+        assertThat(added.availableModels()).containsExactly("llama3.2", "qwen3");
+        assertThat(Files.readString(dir.resolve("ai-settings.json"))).doesNotContain("apiKey");
     }
 
     @Test
-    void foreignBaseUrlProblemIsNullForANullRequest(@TempDir Path dir) {
-        AppProperties props = props(dir);
-        props.getAi().setApiKey("stored-key");
+    void addConnectionRejectsAMissingKeyForAProviderThatNeedsOne(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
 
-        assertThat(new LlmSettingsService(props).foreignBaseUrlProblem(null)).isNull();
+        assertThatThrownBy(() -> service.addConnection(new ConnectionRequest(null, "Second",
+            "openai", "http://x/v1", "", "gpt-4o", List.of("gpt-4o"))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("requires an API key");
+        assertThat(service.connections()).hasSize(1);
+    }
+
+    @Test
+    void addConnectionAcceptsAKeyItDoesNotStore(@TempDir Path dir) throws Exception {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        service.addConnection(new ConnectionRequest(null, "Second", "openai", "http://x/v1",
+            "sk-secret-key", "gpt-4o", List.of("gpt-4o")));
+
+        assertThat(service.connections()).hasSize(2);
+        assertThat(Files.readString(dir.resolve("ai-settings.json"))).doesNotContain("sk-secret-key");
+    }
+
+    @Test
+    void updateConnectionKeepsTheIdAndChangesTheModel(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2")));
+
+        service.updateConnection("second", new ConnectionRequest(null, "Second", "ollama",
+            "http://x/v1", null, "qwen3", List.of("qwen3")));
+
+        LlmConnection updated = service.connection("second");
+        assertThat(updated.model()).isEqualTo("qwen3");
+        assertThat(updated.availableModels()).containsExactly("qwen3");
+    }
+
+    @Test
+    void theLastConnectionCannotBeDeleted(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        assertThatThrownBy(() -> service.deleteConnection(AiSettings.DEFAULT_CONNECTION_ID))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("last connection");
+    }
+
+    @Test
+    void deletingTheActiveConnectionActivatesAnotherOne(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2")));
+
+        service.deleteConnection(AiSettings.DEFAULT_CONNECTION_ID);
+
+        assertThat(service.connections()).hasSize(1);
+        assertThat(service.currentConnection()).isEqualTo("second");
+    }
+
+    @Test
+    void activateConnectionSwitchesTheActiveOne(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2")));
+
+        service.activateConnection("second");
+
+        assertThat(service.currentConnection()).isEqualTo("second");
+        assertThat(service.current().baseUrl()).isEqualTo("http://x/v1");
+        assertThat(new LlmSettingsService(props(dir)).currentConnection()).isEqualTo("second");
+    }
+
+    @Test
+    void selectConnectionModelSwitchesConnectionAndModelTogether(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2", "qwen3")));
+
+        Map<String, Object> view = service.selectConnectionModel("second", "qwen3");
+
+        assertThat(view.get("activeConnection")).isEqualTo("second");
+        assertThat(view.get("model")).isEqualTo("qwen3");
+        assertThat(service.current().baseUrl()).isEqualTo("http://x/v1");
+    }
+
+    @Test
+    void selectConnectionModelRejectsAModelOfAnotherConnection(@TempDir Path dir) {
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+        service.addConnection(new ConnectionRequest(null, "Second", "ollama", "http://x/v1",
+            null, "llama3.2", List.of("llama3.2")));
+
+        assertThatThrownBy(() -> service.selectConnectionModel("second", "gpt-4o"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("not in the list of available models");
+        assertThat(service.currentConnection()).isEqualTo(AiSettings.DEFAULT_CONNECTION_ID);
     }
 
     // ------------------------------------------------------------- updateSettings
@@ -271,16 +349,19 @@ class LlmSettingsServiceTest {
             request("openai", "http://x/v1", "new-key", "gpt-4o", 0.3));
 
         assertThat(view.get("provider")).isEqualTo("openai");
-        assertThat(service.current().apiKey()).isEqualTo("new-key");
         assertThat(service.current().temperature()).isEqualTo(0.3);
 
         JsonNode persisted = new ObjectMapper()
             .readTree(Files.readString(dir.resolve("ai-settings.json")));
-        assertThat(persisted.path("provider").asText()).isEqualTo("openai");
-        assertThat(persisted.path("baseUrl").asText()).isEqualTo("http://x/v1");
-        assertThat(persisted.path("apiKey").asText()).isEqualTo("new-key");
-        assertThat(persisted.path("model").asText()).isEqualTo("gpt-4o");
         assertThat(persisted.path("temperature").asDouble()).isEqualTo(0.3);
+        assertThat(persisted.path("activeConnection").asText()).isEqualTo("default");
+        JsonNode conn = persisted.path("connections").get(0);
+        assertThat(conn.path("provider").asText()).isEqualTo("openai");
+        assertThat(conn.path("baseUrl").asText()).isEqualTo("http://x/v1");
+        assertThat(conn.path("model").asText()).isEqualTo("gpt-4o");
+        // The key was used to validate the candidate and is not part of the file.
+        assertThat(persisted.has("apiKey")).isFalse();
+        assertThat(conn.has("apiKey")).isFalse();
     }
 
     @Test
@@ -293,19 +374,20 @@ class LlmSettingsServiceTest {
             .hasMessageContaining("requires an API key");
     }
 
+    /**
+     * The key used to be stored, so a host change without re-entering it was refused.
+     * With the key living in the browser the server has nothing to protect: the request
+     * that talks to the new host brings its own key.
+     */
     @Test
-    void updateSettingsRejectsAKeylessHostChange(@TempDir Path dir) {
+    void updateSettingsAcceptsAHostChangeWithoutAKey(@TempDir Path dir) {
         AppProperties props = props(dir);
-        props.getAi().setApiKey("stored-key");
+        props.getAi().setApiKey("fallback-key");
         LlmSettingsService service = new LlmSettingsService(props);
-        String originalBaseUrl = service.current().baseUrl();
 
-        assertThatThrownBy(() -> service.updateSettings(
-            request(null, "http://other/v1", null, null, null)))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("re-enter the API key");
-        // The stored settings are unchanged.
-        assertThat(service.current().baseUrl()).isEqualTo(originalBaseUrl);
+        service.updateSettings(request(null, "http://other/v1", null, null, null));
+
+        assertThat(service.current().baseUrl()).isEqualTo("http://other/v1");
     }
 
     // ------------------------------------------------------------- persistence
@@ -316,7 +398,6 @@ class LlmSettingsServiceTest {
             {
               "provider": "openai",
               "baseUrl": "http://persisted/v1",
-              "apiKey": "persisted-key",
               "model": "persisted-model",
               "temperature": 0.1
             }
@@ -328,9 +409,36 @@ class LlmSettingsServiceTest {
 
         assertThat(current.provider()).isEqualTo(AiProvider.OPENAI);
         assertThat(current.baseUrl()).isEqualTo("http://persisted/v1");
-        assertThat(current.apiKey()).isEqualTo("persisted-key");
         assertThat(current.model()).isEqualTo("persisted-model");
         assertThat(current.temperature()).isEqualTo(0.1);
+    }
+
+    /**
+     * A file written by an older version still contains the key. It is handed to the
+     * browser once — so the user does not have to type it again — and dropped from the
+     * file, which is then rewritten without it.
+     */
+    @Test
+    void theKeyOfAnOldSettingsFileIsHandedOverOnceAndThenRemoved(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("ai-settings.json"), """
+            {
+              "provider": "openai",
+              "baseUrl": "http://persisted/v1",
+              "apiKey": "persisted-key",
+              "model": "persisted-model",
+              "temperature": 0.1
+            }
+            """);
+        LlmSettingsService service = new LlmSettingsService(props(dir));
+
+        // The stored settings never carry the key.
+        assertThat(service.current().apiKey()).isEmpty();
+        assertThat(service.takeoverKey()).isEqualTo("persisted-key");
+        // Only once, and the file no longer holds it.
+        assertThat(service.takeoverKey()).isNull();
+        assertThat(Files.readString(dir.resolve("ai-settings.json")))
+            .doesNotContain("persisted-key");
+        assertThat(new LlmSettingsService(props(dir)).takeoverKey()).isNull();
     }
 
     @Test

@@ -32,10 +32,14 @@ test('page loads without errors and shows the main controls', async ({ page }) =
     '/angular/shell-test',
   );
 
-  // The model selector is filled from /api/settings.
+  // The model selector is filled from /api/settings: every model of every connection,
+  // named "Label / model", with the active one selected.
   const modelSelect = page.locator('select').first();
-  await expect(modelSelect).toHaveValue('mock-model');
-  await expect(modelSelect.locator('option')).toHaveText(['mock-model', 'mock-model-mini']);
+  await expect(modelSelect).toHaveValue('default|mock-model');
+  await expect(modelSelect.locator('option')).toHaveText([
+    'Custom / mock-model',
+    'Custom / mock-model-mini',
+  ]);
 
   // No saved chats yet.
   await expect(page.getByText('No saved chats yet.')).toBeVisible();
@@ -98,12 +102,14 @@ test('switching the model calls PUT /api/settings/model and shows a status', asy
   await page.goto('/');
   await waitForApp(page);
 
-  await page.locator('select').first().selectOption('mock-model-mini');
+  await page.locator('select').first().selectOption('default|mock-model-mini');
 
   await expect(page.getByText('Using mock-model-mini')).toBeVisible();
   const put = state.requests.find((r) => r.method === 'PUT' && r.path === '/api/settings/model');
-  expect(put.body).toEqual({ model: 'mock-model-mini' });
-  expect(state.settings.model).toBe('mock-model-mini');
+  // The selector names the connection too, so picking a model of another connection
+  // switches the connection as well.
+  expect(put.body).toEqual({ model: 'mock-model-mini', connection: 'default' });
+  expect(state.settings.connections[0].model).toBe('mock-model-mini');
 });
 
 test('the API token is stored in localStorage and sent as a Bearer header', async ({ page }) => {

@@ -22,3 +22,4 @@ src/main/resources/static/angular/
 ui/node_modules/
 ui/.angular/
 ui/dist/
+TODO.md

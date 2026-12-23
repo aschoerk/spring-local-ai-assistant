@@ -40,10 +40,6 @@ public class ProviderProbeService {
 
     /** Lists every model id the provider offers, for the model picker. */
     public Map<String, Object> listModels(SettingsRequest request) {
-        String guard = settings.foreignBaseUrlProblem(request);
-        if (guard != null) {
-            return failure(guard, 0, null);
-        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings.current() : settings.merge(settings.current(), request);
@@ -76,10 +72,6 @@ public class ProviderProbeService {
 
     /** Checks that the provider endpoint answers and that the API key is accepted. */
     public Map<String, Object> testProvider(SettingsRequest request) {
-        String guard = settings.foreignBaseUrlProblem(request);
-        if (guard != null) {
-            return failure(guard, 0, null);
-        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings.current() : settings.merge(settings.current(), request);
@@ -114,10 +106,6 @@ public class ProviderProbeService {
 
     /** Sends a minimal prompt to the configured model and reports the answer plus latency. */
     public Map<String, Object> testModel(SettingsRequest request) {
-        String guard = settings.foreignBaseUrlProblem(request);
-        if (guard != null) {
-            return failure(guard, 0, null);
-        }
         AiSettings candidate;
         try {
             candidate = request == null ? settings.current() : settings.merge(settings.current(), request);

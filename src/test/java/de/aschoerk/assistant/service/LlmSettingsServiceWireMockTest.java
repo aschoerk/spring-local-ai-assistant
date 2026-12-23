@@ -11,36 +11,39 @@ import java.nio.file.Path;
 import static de.aschoerk.assistant.service.LlmTestSupport.harness;
 import static de.aschoerk.assistant.service.LlmTestSupport.request;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * WireMock tests for {@link LlmSettingsService}: applying settings and the rule that a
- * stored API key is never carried over to a different host.
+ * WireMock tests for {@link LlmSettingsService}: applying settings and the rule that the
+ * server stores no API key, so a key sent with a request is used for that request only.
  */
 @WireMockTest
 class LlmSettingsServiceWireMockTest {
 
+    /**
+     * The key used to live in the settings file and was therefore refused for a new host.
+     * Now the browser sends the key with every request, so changing the base URL needs no
+     * key at all — the fallback from {@code app.ai.api-key} keeps the candidate valid.
+     */
     @Test
-    void updateSettingsRequiresTheKeyAgainWhenTheBaseUrlChanges(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+    void updateSettingsAcceptsABaseUrlChangeWithoutAKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         LlmHarness service = harness(wm, tempDir);
 
-        assertThatThrownBy(() -> service.updateSettings(
-            new SettingsRequest("custom", "http://other.example/v1", null, "mock-model", 0.0)))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("re-enter the API key");
+        service.updateSettings(
+            new SettingsRequest("custom", "http://other.example/v1", null, "mock-model", 0.0));
 
-        assertThat(service.current().baseUrl()).isEqualTo(wm.getHttpBaseUrl() + "/v1");
+        assertThat(service.current().baseUrl()).isEqualTo("http://other.example/v1");
     }
 
+    /** A key sent with the update is used to validate it and is not kept. */
     @Test
-    void updateSettingsAcceptsABaseUrlChangeWithANewKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+    void updateSettingsDoesNotKeepTheKeyItWasGiven(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
         LlmHarness service = harness(wm, tempDir);
 
         service.updateSettings(
             new SettingsRequest("custom", "http://other.example/v1", "new-key", "mock-model", 0.0));
 
-        assertThat(service.current().baseUrl()).isEqualTo("http://other.example/v1");
-        assertThat(service.current().apiKey()).isEqualTo("new-key");
+        // The fallback from the properties, not the key from the request.
+        assertThat(service.current().apiKey()).isEqualTo("dummy-key");
     }
 
     @Test

@@ -11,9 +11,12 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiError, SettingsApi } from './settings-api';
+import { ProviderKeys } from './provider-keys';
 import {
   AllowlistView,
+  ConnectionPayload,
   FetchForm,
+  LlmConnection,
   LlmForm,
   LlmPayload,
   LlmView,
@@ -33,6 +36,8 @@ const EMPTY_LLM: LlmView = {
   apiKeyConfigured: false,
   apiKeyMasked: '',
   apiKeyRequired: true,
+  activeConnection: '',
+  connections: [],
 };
 
 const EMPTY_TOOLS: ToolsView = {
@@ -70,6 +75,7 @@ const EMPTY_TOOLS: ToolsView = {
 })
 export class SettingsPage implements OnInit {
   private readonly api = inject(SettingsApi);
+  private readonly keys = inject(ProviderKeys);
 
   // ---- global status
   readonly busy = signal(false);
@@ -91,6 +97,12 @@ export class SettingsPage implements OnInit {
     models: [],
     temperature: 0.7,
   });
+  /** Id of the connection the form edits; '' means the form defines a new one. */
+  readonly editingId = signal('');
+  readonly editingLabel = signal('');
+  /** True while the key field shows the stored key instead of dots. */
+  readonly showKey = signal(false);
+  readonly connections = computed<LlmConnection[]>(() => this.llm().connections || []);
   readonly modelList = signal<string[]>([]);
   readonly modelFilter = signal('');
   readonly modelOpen = signal(false);
@@ -153,12 +165,36 @@ export class SettingsPage implements OnInit {
       this.providers.set(presets);
       this.applyLlm(llm);
       this.applyTools(toolSettings);
+      // A settings file written by an older version still holds the key. Take it over
+      // into this browser once, so the user does not have to type it again.
+      await this.takeoverLegacyKey();
       await this.loadAllowlist();
       await this.loadModels(false);
     } catch (e) {
       if (!this.reportAuth(e)) {
         this.setStatus('Could not load settings: ' + message(e), false);
       }
+    }
+  }
+
+  /**
+   * Moves the key of an old {@code ai-settings.json} into this browser. The server drops
+   * it from the file, so this happens exactly once; afterwards the call returns ''.
+   */
+  private async takeoverLegacyKey(): Promise<void> {
+    try {
+      const key = await this.api.takeoverKey();
+      if (key && this.llm().activeConnection && !this.keys.has(this.llm().activeConnection)) {
+        this.keys.set(this.llm().activeConnection, key);
+        this.llmForm.update((f) => ({ ...f, apiKey: key }));
+        this.setStatus(
+          'The API key from the old settings file was moved into this browser. ' +
+            'The server no longer stores it.',
+          true,
+        );
+      }
+    } catch {
+      // Not fatal: the user can enter the key by hand.
     }
   }
 
@@ -196,14 +232,86 @@ export class SettingsPage implements OnInit {
 
   private applyLlm(s: LlmView): void {
     this.llm.set(s);
+    const active = (s.connections || []).find((c) => c.id === s.activeConnection);
+    if (active) {
+      this.fillForm(active, s.temperature);
+    } else {
+      // A server without a connection list: keep the flat fields.
+      this.editingId.set(s.activeConnection || '');
+      this.editingLabel.set(s.providerLabel || '');
+      this.llmForm.set({
+        provider: s.provider,
+        baseUrl: s.baseUrl,
+        apiKey: this.keys.get(s.activeConnection || ''),
+        model: s.model,
+        models: (s.models || (s.model ? [s.model] : [])).slice(),
+        temperature: s.temperature,
+      });
+    }
+    this.showKey.set(false);
+  }
+
+  private fillForm(c: LlmConnection, temperature: number): void {
+    this.editingId.set(c.id);
+    this.editingLabel.set(c.label || c.providerLabel || c.id);
     this.llmForm.set({
-      provider: s.provider,
-      baseUrl: s.baseUrl,
-      apiKey: '',
-      model: s.model,
-      models: (s.models || (s.model ? [s.model] : [])).slice(),
-      temperature: s.temperature,
+      provider: c.provider,
+      baseUrl: c.baseUrl,
+      apiKey: this.keys.get(c.id),
+      model: c.model,
+      models: (c.models || (c.model ? [c.model] : [])).slice(),
+      temperature,
     });
+  }
+
+  /** Selects a connection for editing; the form is filled from the stored connection. */
+  editConnection(id: string): void {
+    const conn = this.connections().find((c) => c.id === id);
+    if (!conn) return;
+    this.fillForm(conn, this.llm().temperature);
+    this.showKey.set(false);
+    this.modelList.set([]);
+    this.modelError.set('');
+    this.modelInfo.set('');
+  }
+
+  /** Empties the form so it defines a new connection. */
+  newConnection(): void {
+    const preset = this.providers()[0];
+    this.editingId.set('');
+    this.editingLabel.set('');
+    this.llmForm.set({
+      provider: preset?.id || '',
+      baseUrl: preset?.baseUrl || '',
+      apiKey: '',
+      model: preset?.defaultModel || '',
+      models: preset?.defaultModel ? [preset.defaultModel] : [],
+      temperature: this.llm().temperature,
+    });
+    this.showKey.set(false);
+    this.modelList.set([]);
+    this.modelError.set('');
+    this.modelInfo.set('');
+  }
+
+  /** True when this browser holds a key for the connection being edited. */
+  keyStored(): boolean {
+    return this.keys.has(this.editingId());
+  }
+
+  /** True when this browser holds a key for the given connection. */
+  keyStoredFor(id: string): boolean {
+    return this.keys.has(id);
+  }
+
+  /** "sk-or-…c0ffee" — enough to identify a key, not enough to use it. */
+  maskKey(key: string): string {
+    return ProviderKeys.mask(key);
+  }
+
+  /** The key the form currently holds for the connection being edited. */
+  private keyForForm(): string {
+    return (this.llmForm().apiKey || '').trim() || this.keys.get(this.editingId());
   }
 
   private llmPayload(): LlmPayload {
@@ -215,8 +323,26 @@ export class SettingsPage implements OnInit {
       models: f.models,
       temperature: f.temperature,
     };
-    if (f.apiKey && f.apiKey.trim()) {
-      body.apiKey = f.apiKey;
+    const key = this.keyForForm();
+    if (key) {
+      body.apiKey = key;
+    }
+    return body;
+  }
+
+  private connectionPayload(): ConnectionPayload {
+    const f = this.llmForm();
+    const body: ConnectionPayload = {
+      label: this.editingLabel().trim() || undefined,
+      provider: f.provider,
+      baseUrl: f.baseUrl,
+      model: f.model,
+      models: f.models,
+      temperature: f.temperature,
+    };
+    const key = this.keyForForm();
+    if (key) {
+      body.apiKey = key;
     }
     return body;
   }
@@ -281,8 +407,8 @@ export class SettingsPage implements OnInit {
   }
 
   async loadModels(announce: boolean): Promise<void> {
-    const llm = this.llm();
-    if (!this.llmForm().apiKey && llm.apiKeyRequired && !llm.apiKeyConfigured) {
+    const preset = this.providers().find((p) => p.id === this.llmForm().provider);
+    if (!this.keyForForm() && preset?.requiresApiKey) {
       this.modelList.set(this.llmForm().models.slice());
       this.modelError.set('');
       return;
@@ -364,16 +490,81 @@ export class SettingsPage implements OnInit {
     }
   }
 
-  async saveLlm(): Promise<void> {
+  /**
+   * Saves the connection the form edits. The API key goes along to validate the
+   * connection and is then kept in this browser — the server stores none.
+   */
+  async saveConnection(): Promise<void> {
     this.busy.set(true);
-    this.setStatus('Saving LLM settings…', true);
+    this.setStatus('Saving LLM connection…', true);
     try {
-      const data = await this.api.saveLlm(this.llmPayload());
+      const id = this.editingId();
+      const payload = this.connectionPayload();
+      const data = id
+        ? await this.api.updateConnection(id, payload)
+        : await this.api.addConnection(payload);
+      // The server assigns the id of a new connection; the key is stored under it.
+      const savedId = id || this.newestConnectionId(data, payload);
+      if (savedId) {
+        this.keys.set(savedId, this.keyForForm());
+      }
       this.applyLlm(data);
-      this.setStatus(`Applied ${data.providerLabel} / ${data.model}`, true);
+      const conn = (data.connections || []).find((c) => c.id === savedId);
+      if (conn) {
+        this.fillForm(conn, data.temperature);
+      }
+      this.setStatus(
+        `Saved ${conn ? conn.label + ' / ' + conn.model : data.model}` +
+          (this.keys.has(savedId) ? ' — API key kept in this browser' : ''),
+        true,
+      );
     } catch (e) {
       if (!this.reportAuth(e)) {
         this.setStatus('Save failed: ' + message(e), false);
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** The id the server gave the connection that was just added. */
+  private newestConnectionId(data: LlmView, payload: ConnectionPayload): string {
+    const known = new Set(this.connections().map((c) => c.id));
+    const added = (data.connections || []).find((c) => !known.has(c.id));
+    if (added) return added.id;
+    // Fall back to a match on the fields that identify the connection.
+    const match = (data.connections || []).find(
+      (c) => c.provider === payload.provider && c.baseUrl === payload.baseUrl,
+    );
+    return match?.id || data.activeConnection || '';
+  }
+
+  async activateConnection(id: string): Promise<void> {
+    this.busy.set(true);
+    try {
+      const data = await this.api.activateConnection(id);
+      this.applyLlm(data);
+      this.setStatus(`New messages go to ${data.providerLabel} / ${data.model}`, true);
+    } catch (e) {
+      if (!this.reportAuth(e)) {
+        this.setStatus('Could not activate the connection: ' + message(e), false);
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async deleteConnection(id: string): Promise<void> {
+    this.busy.set(true);
+    try {
+      const data = await this.api.deleteConnection(id);
+      // The key of a deleted connection is useless; drop it from this browser too.
+      this.keys.remove(id);
+      this.applyLlm(data);
+      this.setStatus('Connection deleted', true);
+    } catch (e) {
+      if (!this.reportAuth(e)) {
+        this.setStatus('Could not delete the connection: ' + message(e), false);
       }
     } finally {
       this.busy.set(false);

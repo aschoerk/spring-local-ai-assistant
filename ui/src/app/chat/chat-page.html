@@ -89,11 +89,11 @@
           <select [ngModel]="model()" (ngModelChange)="model.set($event); selectModel()"
                   [disabled]="busy() || streaming()"
                   class="border rounded px-2 py-1.5 bg-white disabled:opacity-50">
-            @for (m of availableModels(); track m) {
-              <option [value]="m">{{ m }}</option>
+            @for (c of modelChoices(); track c.value) {
+              <option [value]="c.value">{{ c.label }}</option>
             }
           </select>
-          @if (availableModels().length === 0) {
+          @if (modelChoices().length === 0) {
             <span class="text-xs text-gray-500">
               No models available — add some on the
               <a href="/angular/settings" class="text-blue-600">settings page</a>.
@@ -332,9 +332,9 @@
             <select [ngModel]="messageModel()" (ngModelChange)="messageModel.set($event)"
                     [disabled]="streaming() || uploading()"
                     class="border rounded px-1.5 py-0.5 bg-white text-xs disabled:opacity-50 max-w-[16rem]">
-              <option value="">active — {{ model() || 'default' }}</option>
-              @for (m of availableModels(); track m) {
-                <option [value]="m">{{ m }}</option>
+              <option value="">active — {{ settings().model || 'default' }}</option>
+              @for (c of modelChoices(); track c.value) {
+                <option [value]="c.value">{{ c.label }}</option>
               }
             </select>
           </label>

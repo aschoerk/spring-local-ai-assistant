@@ -2,26 +2,54 @@ package de.aschoerk.assistant.config;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable snapshot of the LLM connection settings.
+ * Immutable snapshot of the LLM settings: the configured connections, which one is
+ * active, and the temperature.
  *
- * <p>{@code models} is the set of models the user made available on the settings page;
- * {@code model} is the one currently selected for chatting. The chat page only offers
- * the models from {@code models}.</p>
+ * <p>{@code apiKey} is not part of the stored state. It is attached for the duration of
+ * one request — the browser holds the keys and sends the one that belongs to the
+ * connection being used — so the accessors {@link #provider()}, {@link #baseUrl()},
+ * {@link #apiKey()} and {@link #model()} describe the active connection as it is used
+ * right now.</p>
  */
-public record AiSettings(AiProvider provider,
-                         String baseUrl,
-                         String apiKey,
-                         String model,
-                         double temperature,
-                         List<String> models) {
+public final class AiSettings {
 
     /** Fallback key for local providers that do not check credentials but require a non-blank value. */
     private static final String NO_KEY = "not-needed";
+
+    /** Id of the connection created from the flat, single-connection settings format. */
+    public static final String DEFAULT_CONNECTION_ID = "default";
+
+    private static final LlmConnection NONE =
+        new LlmConnection("", "", AiProvider.OPENROUTER, "", "", List.of());
+
+    private final List<LlmConnection> connections;
+    private final String activeConnection;
+    private final double temperature;
+    private final String apiKey;
+
+    public AiSettings(List<LlmConnection> connections, String activeConnection,
+                      double temperature, String apiKey) {
+        this.connections = List.copyOf(connections == null ? List.of() : connections);
+        this.activeConnection = activeConnection == null ? "" : activeConnection;
+        this.temperature = temperature;
+        this.apiKey = apiKey == null ? "" : apiKey;
+    }
+
+    /**
+     * Single-connection settings. The connection is stored under
+     * {@link #DEFAULT_CONNECTION_ID}, so a caller that only knows one endpoint keeps
+     * working.
+     */
+    public AiSettings(AiProvider provider, String baseUrl, String apiKey, String model,
+                      double temperature, List<String> models) {
+        this(List.of(new LlmConnection(DEFAULT_CONNECTION_ID,
+                provider == null ? "" : provider.label(), provider, baseUrl, model, models)),
+            DEFAULT_CONNECTION_ID, temperature, apiKey);
+    }
 
     /** Convenience constructor for callers that only know the active model. */
     public AiSettings(AiProvider provider, String baseUrl, String apiKey, String model,
@@ -30,22 +58,49 @@ public record AiSettings(AiProvider provider,
             model == null || model.isBlank() ? List.of() : List.of(model));
     }
 
-    public AiSettings {
-        models = normalizeModels(models);
+    // ------------------------------------------------------------------ state
+
+    public List<LlmConnection> connections() {
+        return connections;
     }
 
-    /** De-duplicates, trims and drops blank entries while keeping the user's order. */
-    private static List<String> normalizeModels(List<String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        LinkedHashSet<String> unique = new LinkedHashSet<>();
-        for (String m : raw) {
-            if (m != null && !m.isBlank()) {
-                unique.add(m.trim());
+    public String activeConnection() {
+        return active().id();
+    }
+
+    /** The connection the accessors below describe; never {@code null}. */
+    public LlmConnection active() {
+        for (LlmConnection c : connections) {
+            if (c.id().equals(activeConnection)) {
+                return c;
             }
         }
-        return List.copyOf(unique);
+        return connections.isEmpty() ? NONE : connections.get(0);
+    }
+
+    public AiProvider provider() {
+        return active().provider();
+    }
+
+    public String baseUrl() {
+        return active().baseUrl();
+    }
+
+    public String apiKey() {
+        return apiKey;
+    }
+
+    public String model() {
+        return active().model();
+    }
+
+    /** The models of the active connection. */
+    public List<String> models() {
+        return active().availableModels();
+    }
+
+    public double temperature() {
+        return temperature;
     }
 
     public boolean hasApiKey() {
@@ -70,52 +125,88 @@ public record AiSettings(AiProvider provider,
 
     /** Sanitised view for the UI/API — never exposes the raw key. */
     public Map<String, Object> toView() {
+        LlmConnection a = active();
         Map<String, Object> view = new LinkedHashMap<>();
-        view.put("provider", provider.id());
-        view.put("providerLabel", provider.label());
-        view.put("baseUrl", baseUrl);
-        view.put("model", model);
-        view.put("models", availableModels());
+        view.put("provider", a.provider().id());
+        view.put("providerLabel", a.provider().label());
+        view.put("baseUrl", a.baseUrl());
+        view.put("model", a.model());
+        view.put("models", a.availableModels());
         view.put("temperature", temperature);
         view.put("apiKeyConfigured", hasApiKey());
         view.put("apiKeyMasked", maskedApiKey());
-        view.put("apiKeyRequired", provider.requiresApiKey());
+        view.put("apiKeyRequired", a.provider().requiresApiKey());
+        view.put("activeConnection", a.id());
+        List<Map<String, Object>> conns = new ArrayList<>();
+        for (LlmConnection c : connections) {
+            conns.add(c.toView());
+        }
+        view.put("connections", conns);
         return view;
     }
 
     /**
-     * Models the chat page may offer. Falls back to the active model when the list is
-     * empty (e.g. a settings file written before the list existed).
+     * Models the chat page may offer for the active connection. Falls back to the active
+     * model when the list is empty (e.g. a settings file written before the list existed).
      */
     public List<String> availableModels() {
-        if (!models.isEmpty()) {
-            return models;
-        }
-        return model == null || model.isBlank() ? List.of() : List.of(model);
-    }
-
-    public AiSettings withApiKey(String newApiKey) {
-        return new AiSettings(provider, baseUrl, newApiKey, model, temperature, models);
-    }
-
-    public AiSettings withModel(String newModel) {
-        return new AiSettings(provider, baseUrl, apiKey, newModel, temperature, models);
-    }
-
-    /** Replaces the model list; the active model is kept when still present, else the first. */
-    public AiSettings withModels(List<String> newModels) {
-        List<String> normalized = normalizeModels(newModels);
-        String active = model;
-        if (normalized.isEmpty()) {
-            active = "";
-        } else if (active == null || !normalized.contains(active)) {
-            active = normalized.get(0);
-        }
-        return new AiSettings(provider, baseUrl, apiKey, active, temperature, normalized);
+        return active().availableModels();
     }
 
     /** Copy of the model list, for callers that want to mutate it. */
     public List<String> modelsCopy() {
-        return new ArrayList<>(availableModels());
+        return active().modelsCopy();
+    }
+
+    // ------------------------------------------------------------------ copies
+
+    public AiSettings withApiKey(String newApiKey) {
+        return new AiSettings(connections, activeConnection, temperature, newApiKey);
+    }
+
+    public AiSettings withTemperature(double newTemperature) {
+        return new AiSettings(connections, activeConnection, newTemperature, apiKey);
+    }
+
+    /** Replaces the active model of the active connection. */
+    public AiSettings withModel(String newModel) {
+        return replaceActive(active().withModel(newModel));
+    }
+
+    /** Replaces the model list of the active connection. */
+    public AiSettings withModels(List<String> newModels) {
+        return replaceActive(active().withModels(newModels));
+    }
+
+    /** Switches the active connection; unknown ids are rejected. */
+    public AiSettings withConnection(String id) {
+        if (id == null || id.isBlank()) {
+            return this;
+        }
+        for (LlmConnection c : connections) {
+            if (c.id().equals(id)) {
+                return new AiSettings(connections, id, temperature, apiKey);
+            }
+        }
+        throw new IllegalArgumentException("Unknown connection '" + id + "'.");
+    }
+
+    /** Switches to the given connection and selects one of its models. */
+    public AiSettings withConnectionModel(String connectionId, String newModel) {
+        AiSettings switched = withConnection(connectionId);
+        return switched.withModel(newModel);
+    }
+
+    /** Replaces one connection by its id and keeps the rest untouched. */
+    public AiSettings withReplaced(LlmConnection updated) {
+        List<LlmConnection> list = new ArrayList<>(connections.size());
+        for (LlmConnection c : connections) {
+            list.add(c.id().equals(updated.id()) ? updated : c);
+        }
+        return new AiSettings(list, activeConnection, temperature, apiKey);
+    }
+
+    private AiSettings replaceActive(LlmConnection updated) {
+        return withReplaced(updated);
     }
 }

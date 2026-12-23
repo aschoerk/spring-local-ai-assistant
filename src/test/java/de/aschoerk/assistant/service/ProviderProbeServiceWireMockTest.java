@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
@@ -89,17 +90,23 @@ class ProviderProbeServiceWireMockTest {
         verify(postRequestedFor(urlPathEqualTo("/v1/responses")));
     }
 
-    /** The stored key must never be sent to a host the user did not configure. */
+    /**
+     * The server stores no key, so the probe sends the key that came with the request —
+     * not the {@code app.ai.api-key} fallback — to the host that request names.
+     */
     @Test
-    void testProviderRefusesForeignBaseUrlWithoutItsOwnKey(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
-        LlmHarness service = harness(wm, tempDir);
+    void testProviderSendsTheKeyFromTheRequestToTheRequestedHost(WireMockRuntimeInfo wm,
+                                                                 @TempDir Path tempDir) {
+        stubFor(get(urlPathEqualTo("/v1/models")).willReturn(okJson("""
+            { "object": "list", "data": [ { "id": "mock-model" } ] }
+            """)));
 
-        Map<String, Object> result = service.testProvider(
-            new SettingsRequest("custom", "http://evil.example/v1", null, "mock-model", 0.0));
+        Map<String, Object> result = harness(wm, tempDir).testProvider(
+            new SettingsRequest("custom", wm.getHttpBaseUrl() + "/v1", "other-key", "mock-model", 0.0));
 
-        assertThat(result.get("ok")).isEqualTo(false);
-        assertThat(String.valueOf(result.get("error"))).contains("requires entering the API key");
-        verify(0, getRequestedFor(urlPathEqualTo("/v1/models")));
+        assertThat(result.get("ok")).isEqualTo(true);
+        verify(getRequestedFor(urlPathEqualTo("/v1/models"))
+            .withHeader("Authorization", equalTo("Bearer other-key")));
     }
 
     @Test

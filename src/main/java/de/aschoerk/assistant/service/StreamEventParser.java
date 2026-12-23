@@ -62,18 +62,15 @@ final class StreamEventParser {
                     listener.onEvent("delta", Map.of("text", text));
                 }
             }
-            case "response.output_item.added" -> trackFunctionCall(
-                node.path("output_index").asInt(round.toolCalls.size()), node.path("item"), false, round);
-            case "response.function_call_arguments.delta" -> draftFor(
-                    node.path("output_index").asInt(round.toolCalls.size()), round)
-                .arguments.append(node.path("delta").asText(""));
-            case "response.function_call_arguments.done" -> draftFor(
-                    node.path("output_index").asInt(round.toolCalls.size()), round)
-                .setArguments(node.path("arguments").asText(""));
+            case "response.output_item.added" ->
+                trackFunctionCall(node, node.path("item"), false, round);
+            case "response.function_call_arguments.delta" ->
+                draftForEvent(node, round).arguments.append(node.path("delta").asText(""));
+            case "response.function_call_arguments.done" ->
+                draftForEvent(node, round).setArguments(node.path("arguments").asText(""));
             case "response.output_item.done" -> {
                 JsonNode item = node.path("item");
-                trackFunctionCall(node.path("output_index").asInt(round.toolCalls.size()),
-                    item, true, round);
+                trackFunctionCall(node, item, true, round);
                 trackReasoningItem(node.path("output_index").asInt(round.reasoningItems.size()),
                     item, round);
                 // Images, audio and video arrive as finished output items.
@@ -163,7 +160,7 @@ final class StreamEventParser {
         for (JsonNode item : response.path("output")) {
             String itemType = item.path("type").asText("");
             if ("function_call".equals(itemType)) {
-                trackFunctionCall(index, item, true, round);
+                trackFunctionCall(item, item, true, round);
             } else if ("reasoning".equals(itemType)) {
                 trackReasoningItem(index, item, round);
             } else if ("message".equals(itemType)) {
@@ -189,7 +186,8 @@ final class StreamEventParser {
     }
 
     /** Records a {@code function_call} output item the provider announced (or finished). */
-    private static void trackFunctionCall(int index, JsonNode item, boolean complete, StreamRound round) {
+    private static void trackFunctionCall(JsonNode node, JsonNode item, boolean complete,
+                                          StreamRound round) {
         if (!"function_call".equals(item.path("type").asText(""))) {
             return;
         }
@@ -199,7 +197,9 @@ final class StreamEventParser {
         // them up by id instead of creating a second draft for the same call.
         ToolCallDraft draft = callId.isEmpty() ? null : findByCallId(callId, round);
         if (draft == null) {
-            draft = draftFor(index, round);
+            // An output_item event announces a call; it is never a continuation of the
+            // call before it, so an unknown one starts a new draft.
+            draft = draftForEvent(node, round, true);
         }
         if (!callId.isEmpty()) {
             draft.id = callId;
@@ -211,6 +211,43 @@ final class StreamEventParser {
         if (complete) {
             draft.setArguments(item.path("arguments").asText(""));
         }
+    }
+
+    /**
+     * The draft an event belongs to.
+     *
+     * <p>An event is identified by the item it refers to: {@code item.call_id} or
+     * {@code item.id} on an {@code output_item} event, {@code item_id} on an arguments
+     * delta. The item id is what makes the deltas of one call land on the draft its name
+     * was announced on. llama-server sends no {@code output_index} at all, so falling back
+     * to the number of drafts seen so far would start a new, nameless draft on every
+     * event — the name would stay on the first one and the arguments would end up on
+     * another.</p>
+     */
+    private static ToolCallDraft draftForEvent(JsonNode node, StreamRound round) {
+        return draftForEvent(node, round, false);
+    }
+
+    private static ToolCallDraft draftForEvent(JsonNode node, StreamRound round, boolean announce) {
+        JsonNode item = node.path("item");
+        String callId = Texts.firstNonBlank(item.path("call_id").asText(""),
+            node.path("call_id").asText(""));
+        if (!callId.isEmpty()) {
+            ToolCallDraft byCallId = findByCallId(callId, round);
+            if (byCallId != null) {
+                return byCallId;
+            }
+        }
+        String itemId = Texts.firstNonBlank(item.path("id").asText(""),
+            node.path("item_id").asText(""));
+        Integer index = node.has("output_index") ? node.path("output_index").asInt(0) : null;
+        if (!itemId.isEmpty()) {
+            return round.draftForItemId(itemId, index);
+        }
+        if (index != null) {
+            return round.draftAtIndex(index);
+        }
+        return announce ? round.newToolCallDraft() : round.lastOrNewDraft();
     }
 
     /**
@@ -245,9 +282,5 @@ final class StreamEventParser {
             }
         }
         return null;
-    }
-
-    private static ToolCallDraft draftFor(int index, StreamRound round) {
-        return round.toolCalls.computeIfAbsent(index, key -> new ToolCallDraft());
     }
 }

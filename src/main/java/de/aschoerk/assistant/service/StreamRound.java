@@ -12,7 +12,68 @@ import java.util.Set;
 final class StreamRound {
 
     final StringBuilder text = new StringBuilder();
+    /**
+     * The tool calls of this round, in stream order. The key only orders them; which draft
+     * an event belongs to is decided by the provider's item id, because llama-server sends
+     * no {@code output_index} at all (see {@link #draftForItemId(String, Integer)}).
+     */
     final Map<Integer, ToolCallDraft> toolCalls = new LinkedHashMap<>();
+    /** Drafts by the provider's item id, so a delta reaches the call it belongs to. */
+    private final Map<String, ToolCallDraft> toolCallsByItemId = new LinkedHashMap<>();
+    /** Drafts by the provider's {@code output_index}, for providers that report one. */
+    private final Map<Integer, ToolCallDraft> toolCallsByIndex = new LinkedHashMap<>();
+    private int nextToolCallKey;
+
+    /**
+     * The draft of a streamed item id, created on first sight. An {@code index} the event
+     * also carries is remembered, so a later event that names only the index reaches the
+     * same draft.
+     */
+    ToolCallDraft draftForItemId(String itemId, Integer index) {
+        ToolCallDraft draft = toolCallsByItemId.get(itemId);
+        if (draft == null) {
+            draft = index == null ? null : toolCallsByIndex.get(index);
+            if (draft == null) {
+                draft = newToolCallDraft();
+            }
+            toolCallsByItemId.put(itemId, draft);
+        }
+        if (index != null) {
+            toolCallsByIndex.put(index, draft);
+        }
+        return draft;
+    }
+
+    /** The draft at a stream position, for providers that report {@code output_index}. */
+    ToolCallDraft draftAtIndex(int index) {
+        ToolCallDraft draft = toolCallsByIndex.get(index);
+        if (draft == null) {
+            draft = newToolCallDraft();
+            toolCallsByIndex.put(index, draft);
+        }
+        return draft;
+    }
+
+    /**
+     * The draft of the call streamed last, or a new one when nothing streamed yet. Used
+     * when an event carries neither an item id nor an index, so all of them are taken to
+     * belong to the one call that is being streamed.
+     */
+    ToolCallDraft lastOrNewDraft() {
+        ToolCallDraft last = null;
+        for (ToolCallDraft draft : toolCalls.values()) {
+            last = draft;
+        }
+        return last != null ? last : newToolCallDraft();
+    }
+
+    /** A fresh draft for a call the provider just announced. */
+    ToolCallDraft newToolCallDraft() {
+        ToolCallDraft draft = new ToolCallDraft();
+        toolCalls.put(nextToolCallKey++, draft);
+        return draft;
+    }
+
     /**
      * The reasoning items of this round, in stream order, keyed by item id so a repeated
      * item (the final {@code response} repeats what already streamed) replaces the

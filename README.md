@@ -46,14 +46,15 @@ Or put them in `application.yml` / a local profile (do not commit secrets).
 
 ### Keeping the settings files away from the tools
 
-The settings files contain the API key, and the model controls the file and shell tools.
-Both therefore refuse the settings files:
+The settings files hold the provider connections (base URL, models) — the API keys live
+in the browser — and the model controls the file and shell tools. Both therefore refuse
+the settings files:
 
 - `readFile` / `writeFile` / `editFile` / `deleteFile` / `listFiles` / `grepFiles` and the git tools
   (`gitStatus`, `gitDiff`, `gitLog`) reject `ai-settings.json` and `tool-settings.json`
   (and everything inside `CONFIG_DIR`, when set) with
   `Path is in the protected configuration directory`. `grepFiles` additionally skips
-  protected paths while walking a directory, so a search for the API key finds nothing.
+  protected paths while walking a directory, so a search for a key finds nothing.
 - Shell commands run inside a [bubblewrap](https://github.com/containers/bubblewrap)
   sandbox: the settings files are replaced by an empty `/dev/null`, `CONFIG_DIR` by an
   empty read-only tmpfs, and only a small set of environment variables (`PATH`, `HOME`,
@@ -309,9 +310,9 @@ mvn spring-boot:run
 
 Then open http://localhost:4300
 
-The server binds to `127.0.0.1` by default — it stores API keys and can run shell
-commands, so it should not be reachable from the network. Set
-`SERVER_ADDRESS=0.0.0.0` only if remote access is genuinely needed.
+The server binds to `127.0.0.1` by default — it can run shell commands and receives the
+API keys the browser sends with each request, so it should not be reachable from the
+network. Set `SERVER_ADDRESS=0.0.0.0` only if remote access is genuinely needed.
 
 As `llmuser` you can run it directly (no sudo needed).
 
@@ -320,10 +321,18 @@ As `llmuser` you can run it directly (no sudo needed).
 Open http://localhost:4300/angular/settings (also reachable via **⚙ Settings** in the chat header).
 It changes and persists the following without restarting the application:
 
-- **LLM connection** – provider, base URL, API key, temperature and the list of **available
-  models** (searchable picker; add as many as you like, remove with ×, pick the active one with
-  the radio button), with *Test provider* and *Test model* buttons. Only the models in this
-  list are offered on the chat page.
+- **LLM connections** – any number of endpoints, each with a label, provider, base URL and
+  the list of **available models** (searchable picker; add as many as you like, remove with
+  ×, pick the active one with the radio button), with *Test provider* and *Test model*
+  buttons. One connection is the active one; the chat page's model list offers the models
+  of all of them as `Label / model`, and picking one switches the connection too.
+- **API keys** – kept in the browser's `localStorage`, one per connection, and sent with
+  the request that needs them (`X-Provider-Key` on the chat calls, the request body on the
+  settings and probe calls). The server stores no key: `ai-settings.json` holds the
+  connections only, and `app.ai.api-key` remains as an optional server-side fallback. A key
+  from an `ai-settings.json` written by an older version is handed to the first browser
+  that asks for it (`POST /api/settings/keys/takeover`) and then removed from the file.
+  Another browser has to enter its own keys.
 - **Web search (SearXNG)** – base URL, language, categories, result count, timeout and output
   limit, plus a *Test search* box. An empty base URL disables web search.
 - **Fetch tool** – enable/disable, timeout, output limit and allow/deny lists of host suffixes.

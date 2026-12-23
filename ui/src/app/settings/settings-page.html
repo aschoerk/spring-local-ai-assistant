@@ -19,14 +19,69 @@
            : 'bg-red-50 text-red-800 border border-red-200'">{{ status() }}</div>
   }
 
-  <!-- ============================ LLM connection ============================ -->
+  <!-- ============================ LLM connections ============================ -->
   <section class="bg-white rounded-lg shadow p-4 mb-5">
     <div class="flex items-center justify-between mb-3">
-      <h2 class="font-semibold text-gray-800">LLM connection</h2>
+      <h2 class="font-semibold text-gray-800">LLM connections</h2>
       <span class="text-xs text-gray-500">{{ llm().providerLabel ? llm().providerLabel + ' / ' + llm().model : '' }}</span>
     </div>
 
+    <p class="text-xs text-gray-500 mb-3">
+      A connection is a provider, its base URL and the models it offers. Several can be
+      configured; the active one is used for new messages. The API keys stay in this
+      browser's <code>localStorage</code> — the server stores none, so another browser
+      has to enter its own.
+    </p>
+
+    <!-- the configured connections -->
+    <ul class="border rounded divide-y mb-3 text-sm">
+      @for (c of connections(); track c.id) {
+        <li class="flex items-center gap-2 px-3 py-2"
+            [class]="c.id === editingId() ? 'bg-blue-50' : ''">
+          <div class="flex-1 min-w-0">
+            <div class="truncate">
+              <span class="font-medium">{{ c.label }}</span>
+              <span class="text-gray-500"> · {{ c.providerLabel }} / {{ c.model }}</span>
+              @if (c.id === llm().activeConnection) {
+                <span class="ml-1 text-xs text-green-700">(active)</span>
+              }
+              <span class="ml-1 text-xs"
+                    [class]="keyStoredFor(c.id) ? 'text-green-700' : (c.requiresApiKey ? 'text-amber-600' : 'text-gray-400')">
+                {{ keyStoredFor(c.id) ? '🔑 key in this browser' : (c.requiresApiKey ? 'no key in this browser' : 'no key needed') }}
+              </span>
+            </div>
+            <div class="text-xs text-gray-400 truncate">{{ c.baseUrl }}</div>
+          </div>
+          <button type="button" (click)="editConnection(c.id)" [disabled]="busy()"
+                  class="bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded text-xs disabled:opacity-50">Edit</button>
+          @if (c.id !== llm().activeConnection) {
+            <button type="button" (click)="activateConnection(c.id)" [disabled]="busy()"
+                    class="bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded text-xs disabled:opacity-50">Use</button>
+            <button type="button" (click)="deleteConnection(c.id)" [disabled]="busy()"
+                    class="bg-red-100 hover:bg-red-200 text-red-800 px-2 py-1 rounded text-xs disabled:opacity-50">Delete</button>
+          }
+        </li>
+      }
+      @if (connections().length === 0) {
+        <li class="px-3 py-2 text-xs text-gray-500">No connections configured.</li>
+      }
+    </ul>
+
+    <div class="flex items-center gap-2 mb-3">
+      <button type="button" (click)="newConnection()" [disabled]="busy()"
+              class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-50">+ Add connection</button>
+      <span class="text-xs text-gray-500">
+        {{ editingId() ? 'Editing ' + editingLabel() : 'Defining a new connection' }}
+      </span>
+    </div>
+
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <label class="flex flex-col gap-1">
+        <span class="text-gray-600">Label</span>
+        <input [ngModel]="editingLabel()" (ngModelChange)="editingLabel.set($event)"
+               class="border rounded px-2 py-1.5" placeholder="e.g. OpenRouter or Local Ollama"/>
+      </label>
+
       <label class="flex flex-col gap-1">
         <span class="text-gray-600">Provider</span>
         <select [ngModel]="llmForm().provider" (ngModelChange)="llmForm.update(f => ({ ...f, provider: $event }))"
@@ -123,18 +178,31 @@
       </label>
 
       <label class="flex flex-col gap-1 md:col-span-2">
-        <span class="text-gray-600">
-          API key
-          @if (llm().apiKeyConfigured) {
-            <span class="text-xs text-gray-400">— currently {{ llm().apiKeyMasked }}</span>
+        <span class="text-gray-600 flex items-center justify-between">
+          <span>
+            API key
+            <span class="text-xs text-gray-400">— kept in this browser only</span>
+          </span>
+          @if (keyStored()) {
+            <button type="button" (click)="showKey.set(!showKey())"
+                    class="text-xs text-blue-600">{{ showKey() ? 'Hide' : 'Show' }}</button>
           }
         </span>
         <input [ngModel]="llmForm().apiKey" (ngModelChange)="llmForm.update(f => ({ ...f, apiKey: $event }))"
-               type="password" autocomplete="off" class="border rounded px-2 py-1.5"
-               [placeholder]="llm().apiKeyConfigured ? 'leave empty to keep the current key' : 'API key'"/>
-        @if (llm().apiKeyConfigured && llmForm().apiKey === '' && llmForm().baseUrl !== llm().baseUrl) {
-          <span class="text-xs text-amber-600">Base URL changed — the API key must be re-entered for the new host.</span>
-        }
+               [type]="showKey() ? 'text' : 'password'" autocomplete="off" class="border rounded px-2 py-1.5"
+               [placeholder]="keyStored() ? 'stored in this browser — edit or clear it' : 'API key'"/>
+        <span class="text-xs text-gray-500">
+          @if (keyStored()) {
+            This browser holds a key for this connection ({{ maskKey(llmForm().apiKey || '') }}).
+            It is sent with each request that uses the connection and is never written to the
+            server's settings file.
+          } @else if (llmForm().apiKey) {
+            The key is stored in this browser when you save.
+          } @else {
+            No key stored in this browser for this connection. A provider that requires one
+            will refuse the request until you enter it.
+          }
+        </span>
       </label>
 
       <label class="flex flex-col gap-1">
@@ -149,8 +217,10 @@
                 class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test provider</button>
         <button (click)="testModel()" [disabled]="busy()"
                 class="bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded disabled:opacity-50">Test model</button>
-        <button (click)="saveLlm()" [disabled]="busy()"
-                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">Save &amp; apply</button>
+        <button (click)="saveConnection()" [disabled]="busy()"
+                class="bg-blue-600 text-white hover:bg-blue-700 px-3 py-1.5 rounded disabled:opacity-50">
+          {{ editingId() ? 'Save connection' : 'Add connection' }}
+        </button>
       </div>
     </div>
   </section>

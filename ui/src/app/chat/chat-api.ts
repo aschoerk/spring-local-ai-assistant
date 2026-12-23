@@ -140,14 +140,24 @@ export class ChatApi {
     return res.waiting ?? 0;
   }
 
-  /** POST /api/chat/stream and yields the decoded SSE frames. */
+  /**
+   * POST /api/chat/stream and yields the decoded SSE frames.
+   *
+   * {@code extraHeaders} carries the provider key the browser holds for the connection
+   * this message uses ({@code X-Provider-Key}); the server stores no key of its own.
+   */
   async *streamChat(
     body: unknown,
     signal: AbortSignal,
+    extraHeaders: Record<string, string> = {},
   ): AsyncGenerator<StreamFrame> {
     const res = await this.fetch('/api/chat/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...extraHeaders,
+      },
       body: JSON.stringify(body),
       signal,
     });

@@ -10,29 +10,35 @@ import java.util.List;
  * they are linked to the stored user message and their extracted text is added to the
  * model input.</p>
  *
- * <p>{@code model} is an optional <em>per-message</em> model override: the chat page's
- * composer can pick another model for a single message (e.g. an image-generation model)
- * without changing the active model of the connection. It must be one of the models
- * offered by the settings page; blank means "use the active model".</p>
+ * <p>{@code model} and {@code connection} are an optional <em>per-message</em> override:
+ * the chat page's composer can send one message to another connection or model (e.g. a
+ * local model or an image-generation model) without changing the active one. The model
+ * must be one of the models offered for that connection; blank means "use the active
+ * connection" and "use its active model".</p>
  *
  * <p>{@code editMessageId} turns the request into an edit of an earlier user message:
  * that message and everything after it are removed from the conversation, and the new
  * {@code message} is appended and answered as the current turn.</p>
  */
 public record ChatRequest(String message, String conversationId, List<String> attachmentIds,
-                          String model, Long editMessageId) {
+                          String model, Long editMessageId, String connection) {
 
     public ChatRequest(String message, String conversationId) {
-        this(message, conversationId, List.of(), null, null);
+        this(message, conversationId, List.of(), null, null, null);
     }
 
     public ChatRequest(String message, String conversationId, List<String> attachmentIds) {
-        this(message, conversationId, attachmentIds, null, null);
+        this(message, conversationId, attachmentIds, null, null, null);
     }
 
     public ChatRequest(String message, String conversationId, List<String> attachmentIds,
                        String model) {
-        this(message, conversationId, attachmentIds, model, null);
+        this(message, conversationId, attachmentIds, model, null, null);
+    }
+
+    public ChatRequest(String message, String conversationId, List<String> attachmentIds,
+                       String model, Long editMessageId) {
+        this(message, conversationId, attachmentIds, model, editMessageId, null);
     }
 
     @Override
@@ -43,5 +49,10 @@ public record ChatRequest(String message, String conversationId, List<String> at
     /** The requested model, or {@code null} when the active model should be used. */
     public String modelOverride() {
         return model == null || model.isBlank() ? null : model.trim();
+    }
+
+    /** The requested connection, or {@code null} when the active one should be used. */
+    public String connectionOverride() {
+        return connection == null || connection.isBlank() ? null : connection.trim();
     }
 }

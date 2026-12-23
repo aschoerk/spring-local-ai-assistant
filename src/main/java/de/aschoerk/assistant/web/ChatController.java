@@ -45,6 +45,21 @@ public class ChatController {
 
     private static final Logger LOG = LoggerFactory.getLogger(ChatController.class);
 
+    /**
+     * The API key the browser holds for the connection this request talks to. The server
+     * stores no key, so every chat request carries the one that belongs to it; the header
+     * is only read for the duration of that request.
+     */
+    public static final String PROVIDER_KEY_HEADER = "X-Provider-Key";
+
+    /**
+     * The connection this request should use instead of the active one. Lets the chat page
+     * send a single message to another configured connection without switching the active
+     * one; the connection itself (URL, model list) is stored server-side, only the key
+     * travels with the request.
+     */
+    public static final String PROVIDER_CONNECTION_HEADER = "X-Provider-Connection";
+
     private final ChatService chat;
     private final LlmSettingsService settings;
     private final ChatHistoryService history;
@@ -79,7 +94,9 @@ public class ChatController {
     }
 
     @PostMapping("/chat")
-    public Map<String, Object> chat(@RequestBody(required = false) ChatRequest body) {
+    public Map<String, Object> chat(@RequestBody(required = false) ChatRequest body,
+                                    @RequestHeader(value = PROVIDER_KEY_HEADER, required = false) String providerKey,
+                                    @RequestHeader(value = PROVIDER_CONNECTION_HEADER, required = false) String providerConnection) {
         ChatRequest request = body == null ? new ChatRequest("", null) : body;
         String message = request.message() == null ? "" : request.message().trim();
         if (message.isBlank() && request.attachmentIds().isEmpty()) {
@@ -89,10 +106,13 @@ public class ChatController {
             message = "(see attached files)";
         }
 
+        String connectionOverride = request.connectionOverride() != null
+            ? request.connectionOverride() : blankToNull(providerConnection);
+
         PreparedChat prepared;
         try {
             prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
-                request.modelOverride(), request.editMessageId());
+                request.modelOverride(), request.editMessageId(), connectionOverride, providerKey);
         } catch (IllegalArgumentException e) {
             return Map.of("error", e.getMessage());
         }
@@ -100,7 +120,7 @@ public class ChatController {
         ChatAnswer answer;
         try {
             answer = chat.chat(prepared.turns(), prepared.modelMessage(), prepared.images(),
-                prepared.modelOverride());
+                prepared.modelOverride(), prepared.connectionOverride(), providerKey);
         } catch (Exception e) {
             String reply = "Error calling model (" + settings.describeCurrent() + "): " + e.getMessage();
             answer = new ChatAnswer(reply, settings.currentModel(), null, null, null);
@@ -123,7 +143,9 @@ public class ChatController {
      * {@code error}.
      */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter chatStream(@RequestBody(required = false) ChatRequest body) {
+    public SseEmitter chatStream(@RequestBody(required = false) ChatRequest body,
+                                 @RequestHeader(value = PROVIDER_KEY_HEADER, required = false) String providerKey,
+                                 @RequestHeader(value = PROVIDER_CONNECTION_HEADER, required = false) String providerConnection) {
         ChatRequest request = body == null ? new ChatRequest("", null) : body;
         String message = request.message() == null ? "" : request.message().trim();
         SseEmitter emitter = new SseEmitter(0L);
@@ -138,10 +160,13 @@ public class ChatController {
             message = "(see attached files)";
         }
 
+        String connectionOverride = request.connectionOverride() != null
+            ? request.connectionOverride() : blankToNull(providerConnection);
+
         PreparedChat prepared;
         try {
             prepared = prepareChat(request.conversationId(), message, request.attachmentIds(),
-                request.modelOverride(), request.editMessageId());
+                request.modelOverride(), request.editMessageId(), connectionOverride, providerKey);
         } catch (RuntimeException e) {
             stream.send("error", Map.of("message", errorMessage(e)));
             emitter.complete();
@@ -162,7 +187,8 @@ public class ChatController {
                 // reach the browser. A method reference would fall back to the default
                 // (non-interactive) and silently skip every approval.
                 ChatAnswer answer = chat.streamChat(prepared.turns(), prepared.modelMessage(), stream,
-                    prepared.conversationId(), prepared.images(), prepared.modelOverride());
+                    prepared.conversationId(), prepared.images(), prepared.modelOverride(),
+                    prepared.connectionOverride(), providerKey);
                 Long messageId = history.append(prepared.conversationId(), ChatHistoryService.ROLE_ASSISTANT,
                     answer.content(), answer.model(), answer.promptTokens(), answer.completionTokens(),
                     answer.cacheReadTokens(), answer.cacheWriteTokens(), answer.costUsd(), answer.rounds(),
@@ -270,7 +296,8 @@ public class ChatController {
      * context.
      */
     private PreparedChat prepareChat(String requestedId, String message, List<String> attachmentIds,
-                                     String modelOverride, Long editMessageId) {
+                                     String modelOverride, Long editMessageId,
+                                     String connectionOverride, String providerKey) {
         String conversationId;
         List<ChatHistoryService.ChatTurn> turns;
         if (editMessageId != null) {
@@ -296,14 +323,30 @@ public class ChatController {
         String modelMessage = ChatService.withAttachments(message,
             history.attachmentTexts(userMessageId));
         // Images are only sent when the model that will answer can actually read them;
-        // otherwise the model would reject the request. A per-message model override is
-        // checked instead of the active model, so the override decides.
-        String effectiveModel = modelOverride != null ? modelOverride : settings.currentModel();
+        // otherwise the model would reject the request. A per-message model or connection
+        // override is checked instead of the active one, so the override decides — and the
+        // capability list has to be fetched from the overridden host, not the active one.
+        de.aschoerk.assistant.config.AiSettings effective = settings.current();
+        if (connectionOverride != null && effective != null) {
+            try {
+                effective = effective.withConnection(connectionOverride);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(e.getMessage());
+            }
+        }
+        // The capability list is read from the provider, so it needs the key of the
+        // connection that will answer — the one the browser sent, not a server-side one.
+        if (effective != null && providerKey != null && !providerKey.isBlank()) {
+            effective = effective.withApiKey(providerKey.trim());
+        }
+        String effectiveModel = modelOverride != null ? modelOverride
+            : effective != null ? effective.model() : settings.currentModel();
         List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images =
-            capabilities.supportsImages(settings.current(), effectiveModel)
+            capabilities.supportsImages(effective, effectiveModel)
                 ? history.attachmentImages(userMessageId)
                 : List.of();
-        return new PreparedChat(conversationId, turns, modelMessage, images, modelOverride);
+        return new PreparedChat(conversationId, turns, modelMessage, images, modelOverride,
+            connectionOverride);
     }
 
     /** The payload both chat endpoints return/report once the answer is complete. */
@@ -459,9 +502,14 @@ public class ChatController {
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
+    /** Header values arrive as "" when the client sends the header empty; treat that as absent. */
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
     private record PreparedChat(String conversationId, List<ChatHistoryService.ChatTurn> turns,
                                 String modelMessage,
                                 List<de.aschoerk.assistant.history.AttachmentService.AttachmentImage> images,
-                                String modelOverride) {
+                                String modelOverride, String connectionOverride) {
     }
 }

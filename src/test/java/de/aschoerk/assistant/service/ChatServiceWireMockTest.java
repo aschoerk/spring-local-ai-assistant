@@ -1,5 +1,7 @@
 package de.aschoerk.assistant.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
@@ -18,6 +20,7 @@ import java.util.Map;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.findAll;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
@@ -206,6 +209,48 @@ class ChatServiceWireMockTest {
             .withRequestBody(containing("first question"))
             .withRequestBody(containing("first answer"))
             .withRequestBody(containing("follow up")));
+    }
+
+    /**
+     * Every {@code input[]} item needs a {@code type}: llama-server answers an item that
+     * carries only {@code role} and {@code content} with HTTP 400 "Cannot determine type
+     * of 'item'", which made the second message of a conversation fail before a single
+     * token was generated. OpenAI and OpenRouter accept the typeless form, so only a
+     * local llama.cpp server showed the problem.
+     */
+    @Test
+    void everyInputItemOfARequestCarriesAType(WireMockRuntimeInfo wm, @TempDir Path tempDir) throws Exception {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<ChatHistoryService.ChatTurn> history = List.of(
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_USER, "first question"),
+            new ChatHistoryService.ChatTurn(ChatHistoryService.ROLE_ASSISTANT, "first answer"));
+
+        assertThat(service.chat(history, "follow up").content()).isEqualTo("OK");
+
+        String body = findAll(postRequestedFor(urlPathEqualTo("/v1/responses")))
+            .get(0).getBodyAsString();
+        JsonNode input = new ObjectMapper().readTree(body).path("input");
+
+        assertThat(input.isArray()).isTrue();
+        for (JsonNode item : input) {
+            assertThat(item.path("type").asText(""))
+                .as("input item %s has no type", item)
+                .isNotEmpty();
+        }
+        // The replayed assistant turn is a message item that still carries its text.
+        JsonNode assistant = null;
+        for (JsonNode item : input) {
+            if ("assistant".equals(item.path("role").asText(""))) {
+                assistant = item;
+            }
+        }
+        assertThat(assistant).as("assistant turn of the history is replayed").isNotNull();
+        assertThat(assistant.path("type").asText()).isEqualTo("message");
+        assertThat(assistant.path("content").toString()).contains("first answer");
     }
 
     /**
@@ -843,6 +888,49 @@ class ChatServiceWireMockTest {
     }
 
     /**
+     * A reasoning item whose content array is empty is not replayed: llama-server answers
+     * one with HTTP 400 ("item['content'] is empty") and sends such an item whenever a
+     * round's reasoning produced no text. An item that does carry content is still
+     * replayed, so the chain of thought is not lost.
+     */
+    @Test
+    void aReasoningItemWithoutContentIsNotReplayed(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_empty","summary":[],"content":[],"encrypted_content":"","status":"completed"}}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","id":"rs_full","summary":[],"content":[{"type":"reasoning_text","text":"check the machine"}],"encrypted_content":"","status":"completed"}}
+
+                data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"getSystemInfo","arguments":"{}"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-r1","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"call_id\":\"call_1\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","output_index":0,"delta":"8 cores"}
+
+                data: {"type":"response.completed","response":{"id":"resp-r2","status":"completed","usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.streamChat(List.of(), "which cpu?", (type, data) -> { }).content())
+            .isEqualTo("8 cores");
+
+        String followUp = findAll(postRequestedFor(urlPathEqualTo("/v1/responses")))
+            .stream().map(request -> request.getBodyAsString())
+            .filter(body -> body.contains("\"call_id\":\"call_1\""))
+            .findFirst().orElseThrow();
+        assertThat(followUp).doesNotContain("rs_empty");
+        assertThat(followUp).contains("rs_full");
+    }
+
+    /**
      * A message the user sends while the answer is running cuts the tool round short: the
      * call in progress is executed, the remaining calls of that round are answered as
      * skipped, and the next round reads the steer instead of the plan the model made
@@ -958,4 +1046,213 @@ class ChatServiceWireMockTest {
             .withRequestBody(containing("8 cores, "))
             .withRequestBody(containing("and the memory?")));
     }
+
+    /**
+     * llama-server answers HTTP 500 when the tool call it generated was cut off mid-JSON
+     * ("Failed to parse tool call arguments as JSON ... unexpected end of input"). The round
+     * produced nothing, so it is sent once more — with a hint, since the model never saw
+     * the failed attempt.
+     */
+    @Test
+    void aToolCallTheServerCouldNotParseIsRetriedAndRecovers(WireMockRuntimeInfo wm,
+                                                             @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .inScenario("truncated tool call")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willSetStateTo("retried")
+            .willReturn(aResponse().withStatus(500)
+                .withHeader("Content-Type", "application/json")
+                .withBody(TRUNCATED_TOOL_CALL_ERROR)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .inScenario("truncated tool call")
+            .whenScenarioStateIs("retried")
+            .willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        assertThat(service.chat("what is new with Lutnick?").content()).isEqualTo("OK");
+
+        verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+        // The retry tells the model what was wrong with the call it never saw rejected.
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("arguments were cut off before the JSON was complete")));
+    }
+
+    /**
+     * When the retry hits the same limit, the user gets an explanation of the truncation
+     * and the knob that fixes it, not just the provider's JSON error.
+     */
+    @Test
+    void aRepeatedlyTruncatedToolCallIsExplained(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(aResponse().withStatus(500)
+            .withHeader("Content-Type", "application/json")
+            .withBody(TRUNCATED_TOOL_CALL_ERROR)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> service.chat("what is new with Lutnick?"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("cut off mid-JSON")
+            .hasMessageContaining("n_predict")
+            .hasMessageContaining("Failed to parse tool call arguments as JSON");
+
+        verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    /**
+     * llama-server does not always fail the request: when the generation runs into the
+     * output limit it reports the response as completed and hands the tool call back with
+     * its arguments cut off mid-JSON. Running that call fails inside the tool and shows
+     * "Tool 'webSearch' failed: ...", so the round is treated like the HTTP 500 case: the
+     * call is not executed and the round is sent once more with the hint.
+     */
+    @Test
+    void aCompletedRoundWithBrokenToolCallArgumentsIsRetriedAndRecovers(WireMockRuntimeInfo wm,
+                                                                       @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .inScenario("broken arguments")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willSetStateTo("retried")
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"webSearch","arguments":""}}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"webSearch","arguments":"{\\"query\\":\\""}}
+
+                data: {"type":"response.completed","response":{"id":"resp-broken","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .inScenario("broken arguments")
+            .whenScenarioStateIs("retried")
+            .willReturn(sse(STREAM_COMPLETE)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> events = new ArrayList<>();
+        assertThat(service.streamChat(List.of(), "what is new with Lutnick?",
+            (type, data) -> events.add(type)).content()).isEqualTo("OK");
+
+        verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+        verify(postRequestedFor(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("arguments were cut off before the JSON was complete")));
+        // The broken call never reached the tool.
+        assertThat(events).doesNotContain("tool-call");
+    }
+
+    /**
+     * When the retry produces broken arguments again, the user gets an explanation naming
+     * the call and the knob that fixes the truncation, not "Tool 'webSearch' failed".
+     */
+    @Test
+    void aRepeatedlyBrokenToolCallIsExplained(WireMockRuntimeInfo wm, @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"webSearch","arguments":"{\\"query\\":\\""}}
+
+            data: {"type":"response.completed","response":{"id":"resp-broken","status":"completed"}}
+
+            """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> service.chat("what is new with Lutnick?"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("webSearch")
+            .hasMessageContaining("not a complete JSON object")
+            .hasMessageContaining("n_predict");
+
+        verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    /**
+     * llama-server sends no {@code output_index} at all: the call is announced on
+     * {@code output_item.added} (with {@code call_id}), its arguments arrive as deltas
+     * that name only {@code item_id}, and {@code output_item.done} repeats the call. All
+     * three belong to one call — the name must not stay on a draft of its own while the
+     * arguments land on a nameless one.
+     */
+    @Test
+    void aToolCallStreamedWithoutOutputIndexStaysOneCall(WireMockRuntimeInfo wm,
+                                                         @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"name\":\"getSystemInfo\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"getSystemInfo","arguments":"","status":"in_progress"}}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"}"}
+
+                data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"getSystemInfo","arguments":"{}","status":"completed"}}
+
+                data: {"type":"response.completed","response":{"id":"resp-a","status":"completed"}}
+
+                """)));
+        stubFor(post(urlPathEqualTo("/v1/responses"))
+            .withRequestBody(containing("\"type\":\"function_call_output\""))
+            .willReturn(sse("""
+                data: {"type":"response.output_text.delta","delta":"system ok"}
+
+                data: {"type":"response.completed","response":{"id":"resp-b","status":"completed"}}
+
+                """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        List<String> toolCalls = new ArrayList<>();
+        assertThat(service.streamChat(List.of(), "which system is this?", (type, data) -> {
+            if ("tool-call".equals(type)) {
+                toolCalls.add(String.valueOf(data.get("name")));
+            }
+        }).content()).isEqualTo("system ok");
+
+        assertThat(toolCalls).containsExactly("getSystemInfo");
+        // One call, one output: the follow-up request must not carry a nameless second call.
+        String followUp = findAll(postRequestedFor(urlPathEqualTo("/v1/responses")))
+            .stream().map(request -> request.getBodyAsString())
+            .filter(body -> body.contains("\"type\":\"function_call_output\""))
+            .findFirst().orElseThrow();
+        assertThat(followUp.split("\"type\":\"function_call\"", -1)).hasSize(2);
+        assertThat(followUp).doesNotContain("\"name\":\"\"");
+    }
+
+    /**
+     * The same stream shape with the arguments cut off: the explanation has to name the
+     * tool the model asked for, not an empty name.
+     */
+    @Test
+    void aTruncatedCallWithoutOutputIndexIsNamedInTheExplanation(WireMockRuntimeInfo wm,
+                                                                 @TempDir Path tempDir) {
+        stubFor(post(urlPathEqualTo("/v1/responses")).willReturn(sse("""
+            data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"webSearch","arguments":"","status":"in_progress"}}
+
+            data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{"}
+
+            data: {"type":"response.completed","response":{"id":"resp-a","status":"completed"}}
+
+            """)));
+
+        LlmHarness service = harness(wm, tempDir);
+        service.updateSettings(request(wm, "mock-model"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> service.chat("what is new with Lutnick?"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("the tool 'webSearch'")
+            .hasMessageContaining("not a complete JSON object")
+            .hasMessageNotContaining("tool ''");
+
+        verify(2, postRequestedFor(urlPathEqualTo("/v1/responses")));
+    }
+
+    /** The error a llama-server returns when the generated tool call arguments are `{`. */
+    private static final String TRUNCATED_TOOL_CALL_ERROR = """
+        {"error":{"code":500,"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 1, column 2: syntax error while parsing object key - unexpected end of input; expected string literal","type":"server_error"}}
+        """;
 }
