@@ -153,7 +153,7 @@ public class PlaywrightTools {
             command.add(setprivExecutable);
             command.add("--no-new-privs");
         }
-        command.addAll(Sandbox.arguments(bwrapExecutable, props, dir, true,
+        command.addAll(Sandbox.arguments(bwrapExecutable, props, dir,
             List.of("PLAYWRIGHT_BROWSERS_PATH"), roBindBack(nodeExecutable)));
         command.add(nodeExecutable);
         command.add(cli.toString());
@@ -221,8 +221,9 @@ public class PlaywrightTools {
 
     /**
      * Paths that must stay readable after {@code $HOME} is replaced by an empty tmpfs:
-     * the directory tree that holds {@code node} (an nvm install lives under {@code $HOME})
-     * and the Playwright browser cache.
+     * the directory tree that holds {@code node} (an nvm install lives under {@code $HOME}).
+     * The Playwright browser cache is bound back by {@link Sandbox#homeReadOnlyBinds()},
+     * which every sandboxed process gets.
      */
     private static List<Path> roBindBack(String nodeExecutable) {
         List<Path> keep = new ArrayList<>();
@@ -235,12 +236,6 @@ public class PlaywrightTools {
                 Path top = homePath.relativize(node).getName(0);
                 keep.add(homePath.resolve(top));
             }
-        }
-        String browsers = System.getenv("PLAYWRIGHT_BROWSERS_PATH");
-        if (browsers != null && !browsers.isBlank()) {
-            keep.add(Path.of(browsers).toAbsolutePath().normalize());
-        } else if (home != null && !home.isBlank()) {
-            keep.add(Path.of(home).toAbsolutePath().normalize().resolve(".cache/ms-playwright"));
         }
         return keep;
     }

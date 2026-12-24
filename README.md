@@ -59,20 +59,45 @@ the settings files:
   sandbox: the settings files are replaced by an empty `/dev/null`, `CONFIG_DIR` by an
   empty read-only tmpfs, and only a small set of environment variables (`PATH`, `HOME`,
   `LANG`, …) is passed through — so `env` does not reveal `AI_API_KEY` either.
+  The root file system is read-only; the allowed base path is the only place that is
+  writable. `$HOME` is replaced by an empty tmpfs capped at `SANDBOX_TMPFS_MB` (default
+  512), so `~/.m2`, `~/.cache` and `~/.npmrc` are not visible and nothing
+  can be written next to the configuration directory. A few directories under `$HOME`
+  (the caches the tools need) are mounted back as tmpfs. Two paths the tools only read
+  are bound back read-only for every sandboxed process: `~/.gitconfig`, so a commit does
+  not need an explicit `user.name` / `user.email`, and the Playwright browser cache
+  (`$PLAYWRIGHT_BROWSERS_PATH`, or `~/.cache/ms-playwright`), so a shell command does not
+  download the browsers again. `runAngular` and `runPlaywright` additionally bind back the
+  directory tree that holds `node` when it lives under `$HOME`.
+
+  Maven therefore uses the repository under the base path: `MAVEN_OPTS` carries
+  `-Dmaven.repo.local=<base>/.m2/repository` for every `mvn` call — from `runMaven` as
+  well as from a shell command — and `runMaven` passes the same property on the command
+  line. If `<base>/.m2/settings.xml` exists it is bound read-only to `~/.m2/settings.xml`
+  and passed with `-s`, so mirrors and profiles configured there apply. Copy the host's
+  `~/.m2` there once to avoid downloading every dependency again:
+
+  ```bash
+  mkdir -p ~/shared/.m2 && cp -a ~/.m2/repository ~/shared/.m2/
+  ```
 
 | Variable        | Default | Meaning                                                                    |
 |-----------------|---------|----------------------------------------------------------------------------|
 | `CONFIG_DIR`    | *(empty)* | Empty protects only the settings files. Set it to the run directory (`just run-as`, Docker) to hide the whole directory. `off` disables the protection. |
 | `SHELL_SANDBOX` | `true`  | Run shell commands in the bubblewrap sandbox. Without `bwrap` installed the shell tool refuses to run while the settings files are protected. |
+| `SANDBOX_TMPFS_MB` | `512` | Size cap in MB for the tmpfs that replaces `$HOME` and for the cache tmpfs mounts inside the sandbox. |
 
 The allowed base path always wins: a `shared/` directory nested inside `CONFIG_DIR`
 (the `just run-as` layout) stays readable and writable, while the settings files next to
 it stay hidden.
 
 > The sandbox is a strong obstacle, not a proof: it relies on bubblewrap being installed
-> and on the kernel refusing `/proc/<pid>/root` access across the sandbox boundary. Keep
-> the app running as an unprivileged user (see `PrivilegeGuard`) and do not share the
-> configuration directory with the tools.
+> and on the kernel refusing `/proc/<pid>/root` access across the sandbox boundary.
+> `--unshare-pid` is passed, so the sandboxed process gets its own `/proc` and cannot
+> reach a host process's `/proc/<pid>/root`; the remaining protection against that path is
+> the kernel's permission check on the symlink, which refuses a process that is neither
+> the target's parent nor privileged. Keep the app running as an unprivileged user
+> (see `PrivilegeGuard`) and do not share the configuration directory with the tools.
 
 ### API token
 

@@ -104,6 +104,20 @@ public class AppProperties {
     private boolean shellSandbox = true;
 
     /**
+     * Let sandboxed processes reach the network. Off means the sandbox gets its own
+     * network namespace, so a tool call cannot fetch or upload anything. Turn it on when
+     * the model needs to reach a package registry or a local service.
+     */
+    private boolean sandboxNetwork = true;
+
+    /**
+     * Size limit in megabytes for each tmpfs the sandbox mounts ({@code /tmp},
+     * {@code /dev/shm}, {@code $HOME}). Zero means no limit. The tmpfs lives in RAM, so
+     * an unbounded one lets a single tool call fill the machine's memory.
+     */
+    private int sandboxTmpfsMb = 512;
+
+    /**
      * Bearer token that clients must send as {@code Authorization: Bearer <token>} on
      * every {@code /api/*} request. Empty or blank disables the check, so existing
      * setups keep working unchanged.
@@ -193,6 +207,10 @@ public class AppProperties {
     public void setConfigDir(String configDir) { this.configDir = configDir; }
     public boolean isShellSandbox() { return shellSandbox; }
     public void setShellSandbox(boolean shellSandbox) { this.shellSandbox = shellSandbox; }
+    public boolean isSandboxNetwork() { return sandboxNetwork; }
+    public void setSandboxNetwork(boolean sandboxNetwork) { this.sandboxNetwork = sandboxNetwork; }
+    public int getSandboxTmpfsMb() { return sandboxTmpfsMb; }
+    public void setSandboxTmpfsMb(int sandboxTmpfsMb) { this.sandboxTmpfsMb = sandboxTmpfsMb; }
     public String getApiToken() { return apiToken; }
     public void setApiToken(String apiToken) { this.apiToken = apiToken; }
     public String getToolsSettingsFile() { return toolsSettingsFile; }

@@ -29,7 +29,7 @@ class FileToolsTest {
             .isEqualTo("Wrote notes/hello.txt (8 chars)");
         // writeFile creates the parent directories itself.
         assertThat(base.resolve("notes/hello.txt")).exists();
-        assertThat(tools.readFile("notes/hello.txt", null, null, null, null)).isEqualTo("hi there");
+        assertThat(tools.readFile("notes/hello.txt", null, null)).isEqualTo("hi there");
     }
 
     @Test
@@ -39,7 +39,7 @@ class FileToolsTest {
 
         tools.writeFile("a.txt", "new");
 
-        assertThat(tools.readFile("a.txt", null, null, null, null)).isEqualTo("new");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("new");
     }
 
     @Test
@@ -59,7 +59,7 @@ class FileToolsTest {
     void refusesPathsThatEscapeTheAllowedBase(@TempDir Path base) {
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("../secret.txt", null, null, null, null))
+        assertThat(tools.readFile("../secret.txt", null, null))
             .isEqualTo("Error: Path traversal attempt blocked: ../secret.txt");
         assertThat(tools.writeFile("../evil.sh", "rm -rf /"))
             .isEqualTo("Error: Path traversal attempt blocked: ../evil.sh");
@@ -72,7 +72,7 @@ class FileToolsTest {
         Files.createDirectories(base.resolve("sub"));
         Files.writeString(base.resolve("inside.txt"), "ok");
 
-        assertThat(tools(base).readFile("sub/../inside.txt", null, null, null, null)).isEqualTo("ok");
+        assertThat(tools(base).readFile("sub/../inside.txt", null, null)).isEqualTo("ok");
     }
 
     @Test
@@ -80,43 +80,58 @@ class FileToolsTest {
         Files.createDirectories(base.resolve("sub"));
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("nope.txt", null, null, null, null)).isEqualTo("Not a regular file");
-        assertThat(tools.readFile("sub", null, null, null, null)).isEqualTo("Not a regular file");
+        assertThat(tools.readFile("nope.txt", null, null)).isEqualTo("Not a regular file");
+        assertThat(tools.readFile("sub", null, null)).isEqualTo("Not a regular file");
         assertThat(tools.listFiles("nope")).isEqualTo("Path does not exist");
         assertThat(tools.listFiles("sub")).isEqualTo(""); // empty directory: no entries
     }
 
     @Test
-    void truncatesLargeFilesAndReportsTheNextOffset(@TempDir Path base) throws Exception {
-        Files.writeString(base.resolve("big.txt"), "x".repeat(100_001));
+    void readsTheWholeFileWhenItFitsTheLimit(@TempDir Path base) throws Exception {
+        Files.writeString(base.resolve("small.txt"), "one\ntwo\n");
 
-        String result = tools(base).readFile("big.txt", null, null, null, null);
-
-        assertThat(result).startsWith("x".repeat(100_000));
-        assertThat(result).endsWith(
-            "\n[... truncated at char 100000 of 100001, line 1, continue with offset=100000]");
+        assertThat(tools(base).readFile("small.txt", null, null)).isEqualTo("one\ntwo");
     }
 
     @Test
-    void theTrailerNamesTheLineTheCutFellOn(@TempDir Path base) throws Exception {
-        // Three lines of ten characters each; the cut lands inside the second line.
-        Files.writeString(base.resolve("lines.txt"), "0123456789\nabcdefghij\nklmnopqrst\n");
+    void cutsAtTheShellOutputLimit(@TempDir Path base) throws Exception {
+        // One line of 30_000 characters: 80 characters for one selected line is below the
+        // shell output limit of 20_000 characters, so the shell limit is the budget.
+        Files.writeString(base.resolve("long.txt"), "x".repeat(30_000));
 
-        String result = tools(base).readFile("lines.txt", null, 15, null, null);
+        String result = tools(base).readFile("long.txt", null, null);
 
-        assertThat(result).isEqualTo("0123456789\nabcd"
-            + "\n[... truncated at char 15 of 33, line 2, continue with offset=15]");
+        assertThat(result).startsWith("x".repeat(20_000));
+        assertThat(result).endsWith("\n[... truncated at char 20000 of line 1]");
     }
 
     @Test
-    void honoursOffsetAndLimit(@TempDir Path base) throws Exception {
-        Files.writeString(base.resolve("text.txt"), "0123456789");
+    void eightyCharsPerLineRaiseTheBudgetAboveTheShellLimit(@TempDir Path base) throws Exception {
+        // 300 lines of 200 characters: 300 * 80 = 24_000 characters, above the shell limit.
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 300; i++) sb.append("y".repeat(200)).append('\n');
+        Files.writeString(base.resolve("wide.txt"), sb.toString());
+
+        String result = tools(base).readFile("wide.txt", null, null);
+
+        // 119 lines take 119 * 201 - 1 characters, the 120th would pass 24_000.
+        assertThat(result).startsWith("y".repeat(200) + "\n" + "y".repeat(200));
+        assertThat(result).endsWith("\n[... truncated at line 119, continue with startLine=120]");
+    }
+
+    @Test
+    void theBudgetFollowsTheNumberOfSelectedLines(@TempDir Path base) throws Exception {
+        // The same file read as a whole gets 300 * 80 = 24_000 characters, read as lines
+        // 1-101 only 101 * 80 = 8_080, so the shell limit of 20_000 applies to that range.
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 300; i++) sb.append("y".repeat(200)).append('\n');
+        Files.writeString(base.resolve("wide.txt"), sb.toString());
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("text.txt", 3, 4, null, null))
-            .isEqualTo("3456\n[... truncated at char 7 of 10, line 1, continue with offset=7]");
-        assertThat(tools.readFile("text.txt", 8, 100, null, null)).isEqualTo("89");
-        assertThat(tools.readFile("text.txt", 20, 10, null, null)).isEqualTo("");
+        assertThat(tools.readFile("wide.txt", null, null))
+            .endsWith("\n[... truncated at line 119, continue with startLine=120]");
+        assertThat(tools.readFile("wide.txt", 1, 101))
+            .endsWith("\n[... truncated at line 99, continue with startLine=100]");
     }
 
     @Test
@@ -124,30 +139,18 @@ class FileToolsTest {
         Files.writeString(base.resolve("lines.txt"), "one\ntwo\nthree\nfour\nfive\n");
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("lines.txt", null, null, 2, 4)).isEqualTo("two\nthree\nfour");
+        assertThat(tools.readFile("lines.txt", 2, 4)).isEqualTo("two\nthree\nfour");
         // No endLine reads to the end of the file.
-        assertThat(tools.readFile("lines.txt", null, null, 4, null)).isEqualTo("four\nfive");
-        assertThat(tools.readFile("lines.txt", null, null, 3, 3)).isEqualTo("three");
+        assertThat(tools.readFile("lines.txt", 4, null)).isEqualTo("four\nfive");
+        assertThat(tools.readFile("lines.txt", 3, 3)).isEqualTo("three");
+        // No startLine starts at line 1.
+        assertThat(tools.readFile("lines.txt", null, 1)).isEqualTo("one");
         // A range past the end yields what is there, a start past the end yields nothing.
-        assertThat(tools.readFile("lines.txt", null, null, 4, 99)).isEqualTo("four\nfive");
-        assertThat(tools.readFile("lines.txt", null, null, 9, null)).isEqualTo("");
-        // startLine wins over offset, and a missing trailing newline is not invented.
-        assertThat(tools.readFile("lines.txt", 3, null, 1, 1)).isEqualTo("one");
+        assertThat(tools.readFile("lines.txt", 4, 99)).isEqualTo("four\nfive");
+        assertThat(tools.readFile("lines.txt", 9, null)).isEqualTo("");
+        // A missing trailing newline is not invented.
         Files.writeString(base.resolve("nonl.txt"), "a\nb");
-        assertThat(tools.readFile("nonl.txt", null, null, 1, 2)).isEqualTo("a\nb");
-    }
-
-    @Test
-    void aLineRangeIsCutAtTheLimitWithATrailer(@TempDir Path base) throws Exception {
-        Files.writeString(base.resolve("lines.txt"), "aaaa\nbbbb\ncccc\ndddd\n");
-        FileTools tools = tools(base);
-
-        // Two whole lines fit in 10 characters, the third does not.
-        assertThat(tools.readFile("lines.txt", null, 10, 1, null))
-            .isEqualTo("aaaa\nbbbb\n[... truncated at line 2, continue with startLine=3]");
-        // The first selected line alone exceeds the limit.
-        assertThat(tools.readFile("lines.txt", null, 3, 2, 3))
-            .isEqualTo("bbb\n[... truncated at char 3 of line 2]");
+        assertThat(tools.readFile("nonl.txt", 1, 2)).isEqualTo("a\nb");
     }
 
     @Test
@@ -155,9 +158,9 @@ class FileToolsTest {
         Files.writeString(base.resolve("lines.txt"), "one\ntwo\n");
         FileTools tools = tools(base);
 
-        assertThat(tools.readFile("lines.txt", null, null, 0, null))
+        assertThat(tools.readFile("lines.txt", 0, null))
             .isEqualTo("Error: startLine must be at least 1");
-        assertThat(tools.readFile("lines.txt", null, null, 3, 2))
+        assertThat(tools.readFile("lines.txt", 3, 2))
             .isEqualTo("Error: endLine must not be before startLine");
     }
 
@@ -171,7 +174,7 @@ class FileToolsTest {
         assertThat(tools.editFile("a.txt", "two", "TWO"))
             .isEqualTo("Edited a.txt (replaced 3 chars with 3 chars at char 4)\n"
                 + "lines 1-3 now read:\n1| one\n2| TWO\n3| three");
-        assertThat(tools.readFile("a.txt", null, null, null, null)).isEqualTo("one\nTWO\nthree\n");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("one\nTWO\nthree");
     }
 
     @Test
@@ -182,7 +185,7 @@ class FileToolsTest {
         assertThat(tools.editFile("a.txt", " drop", ""))
             .isEqualTo("Edited a.txt (replaced 5 chars with 0 chars at char 4)\n"
                 + "line 1 now read:\n1| keep keep");
-        assertThat(tools.readFile("a.txt", null, null, null, null)).isEqualTo("keep keep\n");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("keep keep");
     }
 
     @Test
@@ -193,7 +196,7 @@ class FileToolsTest {
         assertThat(tools.editFile("a.txt", "goodbye", "x"))
             .isEqualTo("Error: oldText not found in a.txt. Nothing was changed; "
                 + "read the file again and copy the text exactly.");
-        assertThat(tools.readFile("a.txt", null, null, null, null)).isEqualTo("hello\n");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("hello");
     }
 
     @Test
@@ -204,7 +207,7 @@ class FileToolsTest {
         assertThat(tools.editFile("a.txt", "x = 1", "x = 2"))
             .isEqualTo("Error: oldText matches 2 times in a.txt (first at char 0). "
                 + "Nothing was changed; include more surrounding lines so the match is unique.");
-        assertThat(tools.readFile("a.txt", null, null, null, null)).isEqualTo("x = 1\nx = 1\n");
+        assertThat(tools.readFile("a.txt", null, null)).isEqualTo("x = 1\nx = 1");
     }
 
     @Test
@@ -272,7 +275,7 @@ class FileToolsTest {
         props.setToolsSettingsFile(base.resolve("tool-settings.json").toString());
         FileTools tools = new FileTools(props);
 
-        assertThat(tools.readFile("ai-settings.json", null, null, null, null))
+        assertThat(tools.readFile("ai-settings.json", null, null))
             .isEqualTo("Error: Path is protected (settings files and the configuration "
                 + "directory are off limits): ai-settings.json");
         assertThat(tools.writeFile("ai-settings.json", "{}"))
@@ -292,7 +295,7 @@ class FileToolsTest {
         props.setApiTokenFile(tokenFile.toString());
         FileTools tools = new FileTools(props);
 
-        assertThat(tools.readFile("api-token", null, null, null, null))
+        assertThat(tools.readFile("api-token", null, null))
             .isEqualTo("Error: Path is protected (settings files and the configuration "
                 + "directory are off limits): api-token");
         // Other files in the same directory stay usable.
@@ -309,7 +312,7 @@ class FileToolsTest {
         props.setConfigDir(config.toString());
         FileTools tools = new FileTools(props);
 
-        assertThat(tools.readFile("config/ai-settings.json", null, null, null, null))
+        assertThat(tools.readFile("config/ai-settings.json", null, null))
             .isEqualTo("Error: Path is protected (settings files and the configuration "
                 + "directory are off limits): config/ai-settings.json");
         assertThat(tools.listFiles("config"))
@@ -386,6 +389,6 @@ class FileToolsTest {
         FileTools tools = new FileTools(props);
 
         assertThat(tools.writeFile("notes.txt", "ok")).isEqualTo("Wrote notes.txt (2 chars)");
-        assertThat(tools.readFile("notes.txt", null, null, null, null)).isEqualTo("ok");
+        assertThat(tools.readFile("notes.txt", null, null)).isEqualTo("ok");
     }
 }

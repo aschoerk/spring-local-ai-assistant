@@ -2,6 +2,7 @@ package de.aschoerk.assistant.web;
 
 import de.aschoerk.assistant.config.AppProperties;
 import de.aschoerk.assistant.service.ChatEventListener;
+import de.aschoerk.assistant.tools.SandboxCheck;
 import de.aschoerk.assistant.tools.ShellApprovalService;
 import de.aschoerk.assistant.tools.ShellCommand;
 import de.aschoerk.assistant.tools.ShellTools;
@@ -80,6 +81,23 @@ public class ShellTestController {
         out.put("persistentAllowlist", approvals.persistentAllowlist());
         out.put("sessionAllowlist", approvals.sessionAllowlist());
         out.put("alwaysAsk", approvals.alwaysAskList());
+        return out;
+    }
+
+    /**
+     * Probes the sandbox from the inside and reports which tools still work and which
+     * lost something to the read-only root or the empty {@code $HOME}.
+     */
+    @GetMapping("/sandbox-check")
+    public Map<String, Object> sandboxCheck() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("results", SandboxCheck.run(props).stream().map(result -> {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("tool", result.tool());
+            entry.put("status", result.status());
+            entry.put("detail", result.detail());
+            return entry;
+        }).toList());
         return out;
     }
 

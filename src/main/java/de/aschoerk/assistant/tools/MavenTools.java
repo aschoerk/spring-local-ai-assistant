@@ -45,10 +45,16 @@ public class MavenTools {
 
     private final AppProperties props;
     private final String mvnExecutable;
+    /** {@code setpriv} path when available, so Maven runs with no-new-privs. */
+    private final String setprivExecutable;
+    /** {@code bwrap} path when available; used to mask the configuration directory. */
+    private final String bwrapExecutable;
 
     public MavenTools(AppProperties props) {
         this.props = props;
         this.mvnExecutable = findMvn();
+        this.setprivExecutable = Sandbox.detectSetpriv();
+        this.bwrapExecutable = Sandbox.detectBwrap();
     }
 
     private static String findMvn() {
@@ -127,10 +133,39 @@ public class MavenTools {
         }
 
         List<String> command = new ArrayList<>();
+        if (setprivExecutable != null) {
+            command.add(setprivExecutable);
+            command.add("--no-new-privs");
+        }
+        boolean sandboxed = props.isShellSandbox() && bwrapExecutable != null;
+        if (props.isShellSandbox() && !sandboxed) {
+            List<Path> maskedDirs = Sandbox.maskedDirectories(props);
+            if (!maskedDirs.isEmpty() || !Sandbox.maskedFiles(props, maskedDirs).isEmpty()) {
+                return "Error: the shell sandbox is unavailable (bubblewrap is not installed), so "
+                    + "runMaven would expose the settings files. Install 'bwrap' or set "
+                    + "SHELL_SANDBOX=false to accept that risk.";
+            }
+        }
+        if (sandboxed) {
+            command.addAll(Sandbox.arguments(bwrapExecutable, props, dir,
+                List.of("JAVA_HOME"), List.of()));
+        }
         command.add(mvnExecutable);
         // Batch mode and no transfer progress: the output stays readable for the model.
         command.add("-B");
         command.add("-ntp");
+        // The repository under the base path: inside the sandbox $HOME is an empty tmpfs,
+        // so ~/.m2/repository is neither visible nor writable. Passing the property on the
+        // command line works for every mvn version, MAVEN_OPTS is set as well.
+        Path repository = Sandbox.mavenRepository(props);
+        if (repository != null) {
+            command.add("-Dmaven.repo.local=" + repository);
+        }
+        Path settings = Sandbox.mavenSettings(props);
+        if (settings != null) {
+            command.add("-s");
+            command.add(settings.toString());
+        }
         command.add("-f");
         command.add(dir.resolve("pom.xml").toString());
         command.addAll(goalList);
@@ -142,13 +177,21 @@ public class MavenTools {
         builder.directory(dir.toFile());
         Map<String, String> env = builder.environment();
         env.clear();
-        for (String name : ENV_PASSTHROUGH) {
-            String value = System.getenv(name);
-            if (value != null && !value.isBlank()) {
-                env.put(name, value);
+        if (!sandboxed) {
+            for (String name : ENV_PASSTHROUGH) {
+                String value = System.getenv(name);
+                if (value != null && !value.isBlank()) {
+                    env.put(name, value);
+                }
+            }
+            env.putIfAbsent("PATH", "/usr/local/bin:/usr/bin:/bin");
+            // Without the sandbox $HOME is the real one, but the repository under the base
+            // path is the one the sandboxed runs use — keep both on the same repository.
+            String mavenOpts = Sandbox.mavenOpts(props);
+            if (mavenOpts != null) {
+                env.put("MAVEN_OPTS", mavenOpts);
             }
         }
-        env.putIfAbsent("PATH", "/usr/local/bin:/usr/bin:/bin");
         builder.redirectErrorStream(true);
 
         int timeoutSeconds = Math.max(1, props.getMavenTimeoutSeconds());

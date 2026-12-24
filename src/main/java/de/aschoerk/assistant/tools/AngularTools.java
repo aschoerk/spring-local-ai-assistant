@@ -222,7 +222,7 @@ public class AngularTools {
         }
         if (bwrapExecutable != null) {
             List<String> sandboxArgs = new ArrayList<>(
-                Sandbox.arguments(bwrapExecutable, props, dir, true, List.of(), roBindBack(nodeExecutable)));
+                Sandbox.arguments(bwrapExecutable, props, dir, List.of(), roBindBack(nodeExecutable)));
             // Sandbox.arguments ends with "--". The npm/ng environment goes in front of it:
             // inside the sandbox the inherited HOME is the real one, and npm must not write
             // its cache and logs there.

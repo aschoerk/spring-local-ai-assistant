@@ -140,7 +140,7 @@ public class ShellTools {
                 argv.add("--no-new-privs");
             }
             if (props.isShellSandbox() && bwrapExecutable != null) {
-                argv.addAll(Sandbox.arguments(bwrapExecutable, props, cwd, false,
+                argv.addAll(Sandbox.arguments(bwrapExecutable, props, cwd,
                     List.of(), List.of()));
             }
             argv.add(shellExecutable);
@@ -149,6 +149,13 @@ public class ShellTools {
             ProcessBuilder pb = new ProcessBuilder(argv);
             pb.directory(cwd.toFile());
             pb.redirectErrorStream(false);
+            // Unsandboxed the child inherits this process' environment, so MAVEN_OPTS is set
+            // here as well: every mvn call uses the repository under the base path. Inside
+            // the sandbox Sandbox.arguments passes the same value with --setenv.
+            String mavenOpts = Sandbox.mavenOpts(props);
+            if (mavenOpts != null) {
+                pb.environment().put("MAVEN_OPTS", mavenOpts);
+            }
             proc = pb.start();
             final Process process = proc;
 

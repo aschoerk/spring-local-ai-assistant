@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.Reader;
 import java.nio.file.*;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -62,76 +61,50 @@ public class FileTools {
     }
 
     @Tool(description = "Read the text content of a file under the allowed base path. Relative path only. "
-        + "Two ways to pick the part to read. By character: offset is the character offset to start "
-        + "reading at (default 0); limit is the maximum number of characters to return (default "
-        + "100000). By line, like sed -n <start>,<end>p: startLine is the 1-based line to start at "
-        + "and endLine the last line to include (omit endLine to read to the end of the file); "
-        + "startLine wins over offset, and limit still caps the number of characters returned. "
-        + "When the result is cut short, it ends with a truncation trailer that names the line the "
-        + "cut fell on and the next offset or startLine to continue from, so the continuation can "
-        + "be aimed at a line in a file with long lines.")
-    public String readFile(String relativePath, Integer offset, Integer limit,
-                           Integer startLine, Integer endLine) {
+        + "The part to read is picked by line, like sed -n <start>,<end>p: startLine is the "
+        + "1-based line to start at (default 1) and endLine the last line to include (omit "
+        + "endLine to read to the end of the file). The result is cut at the shell output limit "
+        + "or 80 characters per selected line, whichever is larger. When the result is cut "
+        + "short, it ends with a truncation trailer that names the line to continue from, so "
+        + "the continuation can be aimed at a line in a file with long lines.")
+    public String readFile(String relativePath, Integer startLine, Integer endLine) {
         try {
             Path p = resolveSafe(relativePath);
             if (!Files.isRegularFile(p)) return "Not a regular file";
-            int start = offset == null ? 0 : offset;
-            int max = limit == null ? 100_000 : limit;
-            if (start < 0) return "Error: offset must not be negative";
-            if (max <= 0) return "Error: limit must be positive";
-            if (startLine != null) return readLines(p, startLine, endLine, max);
-            try (Reader reader = Files.newBufferedReader(p)) {
-                char[] buf = new char[8192];
-                // Read (not skip) up to the offset: counting the newlines passed is what lets
-                // the trailer name a line instead of only a character position.
-                long skipped = 0;
-                long line = 1;
-                int n;
-                while (skipped < start) {
-                    n = reader.read(buf, 0, (int) Math.min(buf.length, start - skipped));
-                    if (n <= 0) break;
-                    for (int i = 0; i < n; i++) {
-                        if (buf[i] == '\n') line++;
-                    }
-                    skipped += n;
-                }
-                StringBuilder out = new StringBuilder(Math.min(max, 8192));
-                while (out.length() < max
-                        && (n = reader.read(buf, 0, Math.min(buf.length, max - out.length()))) != -1) {
-                    out.append(buf, 0, n);
-                }
-                // Count the remaining characters so the trailer can report the total size.
-                long total = skipped + out.length();
-                boolean truncated = false;
-                while ((n = reader.read(buf)) != -1) {
-                    total += n;
-                    truncated = true;
-                }
-                if (truncated) {
-                    long end = skipped + out.length();
-                    for (int i = 0; i < out.length(); i++) {
-                        if (out.charAt(i) == '\n') line++;
-                    }
-                    out.append("\n[... truncated at char ").append(end)
-                        .append(" of ").append(total)
-                        .append(", line ").append(line)
-                        .append(", continue with offset=").append(end).append("]");
-                }
-                return out.toString();
-            }
+            int from = startLine == null ? 1 : startLine;
+            if (from < 1) return "Error: startLine must be at least 1";
+            if (endLine != null && endLine < from) return "Error: endLine must not be before startLine";
+            long lines = endLine != null ? (long) endLine - from + 1
+                : Math.max(0L, (long) countLines(p) - from + 1);
+            return readLines(p, from, endLine, maxChars(lines));
         } catch (Exception e) {
             return "Error: " + e.getMessage();
         }
     }
 
     /**
-     * The line-addressed half of {@link #readFile}: returns lines {@code startLine} to
-     * {@code endLine} (both inclusive, 1-based), joined by newlines, cut at {@code max}
-     * characters with a trailer naming the line to continue from.
+     * The character budget for reading {@code lines} lines: the shell output limit, or 80
+     * characters per line, whichever is larger.
+     */
+    private int maxChars(long lines) {
+        long perLine = lines <= 0 ? 0 : lines * 80L;
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(props.getShellMaxOutputChars(), perLine));
+    }
+
+    /** Counts the lines of {@code p}, counting a final line without newline as a line. */
+    private int countLines(Path p) throws IOException {
+        int lines = 0;
+        try (BufferedReader reader = Files.newBufferedReader(p)) {
+            while (reader.readLine() != null) lines++;
+        }
+        return lines;
+    }
+
+    /**
+     * Returns lines {@code startLine} to {@code endLine} (both inclusive, 1-based), joined by
+     * newlines, cut at {@code max} characters with a trailer naming the line to continue from.
      */
     private String readLines(Path p, int startLine, Integer endLine, int max) throws IOException {
-        if (startLine < 1) return "Error: startLine must be at least 1";
-        if (endLine != null && endLine < startLine) return "Error: endLine must not be before startLine";
         StringBuilder out = new StringBuilder();
         try (BufferedReader reader = Files.newBufferedReader(p)) {
             String text;

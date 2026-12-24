@@ -156,7 +156,7 @@ final class ConversationItems {
         int omitted = content.length() - head - tail;
         String truncated = content.substring(0, head)
             + "\n" + TRUNCATION_MARKER + omitted
-            + " chars omitted — re-read with offset if needed]"
+            + " chars omitted — re-read a narrower line range if needed]"
             + content.substring(content.length() - tail);
         Map<String, Object> copy = new LinkedHashMap<>(item);
         copy.put("output", truncated);
