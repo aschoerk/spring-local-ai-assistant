@@ -2,6 +2,7 @@ package de.aschoerk.assistant.service;
 
 import de.aschoerk.assistant.config.ModelSettings;
 import de.aschoerk.assistant.tools.ToolInvocationContext;
+import de.aschoerk.assistant.tools.WebSearchTools;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,7 +62,8 @@ final class ToolCallExecutor {
         } else if ("fetchUrl".equals(draft.name) && fetchCalls[0] >= MAX_FETCHES_PER_TURN) {
             ok = false;
             result = "Fetch budget for this answer is used up (" + MAX_FETCHES_PER_TURN
-                + " pages). Answer with what you already have, or ask the user for a specific URL.";
+                + " pages). Answer with what you already have, search again for further pages, "
+                + "or ask the user for a specific URL.";
         } else {
             if ("fetchUrl".equals(draft.name)) {
                 fetchCalls[0]++;
@@ -76,6 +78,12 @@ final class ToolCallExecutor {
             } catch (RuntimeException | Error e) {
                 ok = false;
                 result = "Tool '" + draft.name + "' failed: " + Texts.rootMessage(e);
+            }
+            // A search that returned hits puts new pages in front of the model, so the
+            // fetch budget starts over: the pages of the latest search are the ones worth
+            // reading. A search without hits (or a failed one) grants nothing.
+            if (ok && "webSearch".equals(draft.name) && WebSearchTools.hasResults(result)) {
+                fetchCalls[0] = 0;
             }
         }
         String content = result == null ? "" : result;

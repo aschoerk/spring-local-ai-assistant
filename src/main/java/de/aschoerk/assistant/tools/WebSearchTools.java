@@ -38,6 +38,9 @@ public class WebSearchTools {
 
     private static final String USER_AGENT = "spring-local-ai-assistant/0.1";
 
+    /** Start of every result that carries hits; see {@link #hasResults(String)}. */
+    private static final String RESULTS_PREFIX = "SearXNG results for \"";
+
     private final AppProperties.Search search;
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -54,6 +57,16 @@ public class WebSearchTools {
         or \"year\" — use it for news and \"current\"/\"latest\" questions. Cite the URLs you used.""")
     public String webSearch(String query, String timeRange) {
         return webSearch(search, query, timeRange);
+    }
+
+    /**
+     * Whether a {@link #webSearch(String, String)} result carries search hits. The fetch
+     * budget of an answer hangs on this: only a search that put new pages in front of the
+     * model earns a fresh budget, so a broken or empty SearXNG cannot hand out fetches
+     * round after round.
+     */
+    public static boolean hasResults(String result) {
+        return result != null && result.startsWith(RESULTS_PREFIX);
     }
 
     /** Runs a search with explicit settings; used by the settings page test button. */
@@ -144,7 +157,7 @@ public class WebSearchTools {
         StringBuilder sb = new StringBuilder();
         sb.append(hits.isEmpty()
             ? "SearXNG returned no results for \"" + query + "\"."
-            : "SearXNG results for \"" + query + "\" (" + hits.size() + " shown):");
+            : RESULTS_PREFIX + query + "\" (" + hits.size() + " shown):");
 
         int i = 0;
         for (JsonNode result : hits) {
