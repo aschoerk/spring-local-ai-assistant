@@ -40,7 +40,7 @@ const monacoStub = `
 (function () {
   var calls = {
     config: [], require: [], createDiffEditor: [], createModel: [],
-    updateOptions: [], setModel: [], disposed: []
+    updateOptions: [], setModel: [], revealFirstDiff: [], disposed: []
   };
   window.__monaco = calls;
   function req(deps, cb) {
@@ -56,6 +56,7 @@ const monacoStub = `
           options: options,
           visible: window.getComputedStyle(el).display !== 'none'
         });
+        var diffListeners = [];
         return {
           updateOptions: function (o) { calls.updateOptions.push(o); },
           setModel: function (m) {
@@ -63,6 +64,16 @@ const monacoStub = `
               original: m.original ? m.original.value : null,
               modified: m.modified ? m.modified.value : null
             });
+            // Monaco computes the diff of the new models and then fires
+            // onDidUpdateDiff; the page scrolls to the first change on that.
+            diffListeners.forEach(function (l) { l(); });
+          },
+          onDidUpdateDiff: function (listener) {
+            diffListeners.push(listener);
+            return { dispose: function () {} };
+          },
+          revealFirstDiff: function () {
+            calls.revealFirstDiff.push(calls.setModel.length);
           },
           dispose: function () { calls.disposed.push('editor'); }
         };

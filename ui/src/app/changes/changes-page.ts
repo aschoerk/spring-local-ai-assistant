@@ -15,6 +15,8 @@ import {
   monacoHandles,
   loadMonaco,
   queueRender,
+  revealFirstDiff,
+  watchDiffUpdates,
 } from './monaco';
 import { loadPanelSizes, savePanelSize } from '../chat/panel-sizes';
 
@@ -259,9 +261,10 @@ export class ChangesPage implements OnInit {
         renderSideBySide: this.sideBySide(),
         automaticLayout: true,
         originalEditable: false,
-        renderOverviewRuler: false,
+        renderOverviewRuler: true,
         ignoreTrimWhitespace: false,
       });
+      watchDiffUpdates(monacoHandles.editor);
     } else {
       monacoHandles.editor.updateOptions({ renderSideBySide: this.sideBySide() });
     }
@@ -270,6 +273,8 @@ export class ChangesPage implements OnInit {
     const language = d.language || 'plaintext';
     monacoHandles.originalModel = monacoApi.editor.createModel(d.original, language);
     monacoHandles.modifiedModel = monacoApi.editor.createModel(d.modified, language);
+    // The scroll waits for the diff of these models, which setModel triggers.
+    revealFirstDiff();
     monacoHandles.editor.setModel({
       original: monacoHandles.originalModel,
       modified: monacoHandles.modifiedModel,

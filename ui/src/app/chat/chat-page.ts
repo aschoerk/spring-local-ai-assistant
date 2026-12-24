@@ -5,6 +5,7 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
+  computed,
   inject,
   signal,
   viewChild,
@@ -280,6 +281,21 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   /** Size of the message box in px; null keeps the rows attribute. */
   readonly inputWidth = signal<number | null>(null);
   readonly inputHeight = signal<number | null>(null);
+
+  /**
+   * Width of the row that holds the message box and its buttons. Until the box has been
+   * dragged the row fills the column, which keeps the buttons at the column's right edge;
+   * once the box has been dragged the row shrinks onto it, so the buttons sit right beside
+   * it.
+   */
+  readonly inputRowWidth = computed(() => (this.inputWidth() !== null ? 'max-content' : null));
+
+  /**
+   * Right edge the message box may be dragged to: the right edge of the thread frame,
+   * which carries the assistant's messages. The column is that wide unless the frame was
+   * dragged wider, so the cap is the larger of the two and the buttons stay inside it.
+   */
+  readonly inputRowMaxWidth = computed(() => `max(100%, ${this.threadWidth() ?? 0}px)`);
 
   private readonly messagesEl = viewChild<ElementRef<HTMLDivElement>>('messagesBox');
   private readonly editorTextEl = viewChild<ElementRef<HTMLTextAreaElement>>('editorText');

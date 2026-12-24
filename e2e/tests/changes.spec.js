@@ -139,6 +139,8 @@ test('opening a file creates the diff editor after the container is visible', as
     renderSideBySide: true,
     automaticLayout: true,
     originalEditable: false,
+    // The overview ruler marks the changes in the bar beside the scrollbar.
+    renderOverviewRuler: true,
   });
   expect(calls.createModel).toEqual([
     { value: 'class Foo { int a = 1; }', language: 'java' },
@@ -147,6 +149,8 @@ test('opening a file creates the diff editor after the container is visible', as
   expect(calls.setModel).toEqual([
     { original: 'class Foo { int a = 1; }', modified: 'class Foo { int a = 2; }' },
   ]);
+  // The scroll to the first change happens once the diff of the set models is there.
+  expect(calls.revealFirstDiff).toEqual([1]);
   expect(errors).toEqual([]);
 });
 
@@ -209,6 +213,8 @@ test('switching files reuses the editor and replaces both models', async ({ page
   expect(calls.setModel).toHaveLength(2);
   expect(calls.setModel[1]).toEqual({ original: '', modified: '# Notes\n' });
   expect(calls.createModel[2].language).toBe('markdown');
+  // Each file scrolls to its own first change.
+  expect(calls.revealFirstDiff).toEqual([1, 2]);
 });
 
 test('the view toggle updates renderSideBySide on the existing editor', async ({ page }) => {

@@ -5,6 +5,7 @@ import de.aschoerk.assistant.service.FileChangeService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.*;
@@ -61,11 +62,16 @@ public class FileTools {
     }
 
     @Tool(description = "Read the text content of a file under the allowed base path. Relative path only. "
-        + "offset is the character offset to start reading at (default 0); limit is the maximum "
-        + "number of characters to return (default 100000). When the file is longer, the result "
-        + "ends with a truncation trailer that names the line the cut fell on and the next offset "
-        + "to continue from, so the continuation can be aimed at a line in a file with long lines.")
-    public String readFile(String relativePath, Integer offset, Integer limit) {
+        + "Two ways to pick the part to read. By character: offset is the character offset to start "
+        + "reading at (default 0); limit is the maximum number of characters to return (default "
+        + "100000). By line, like sed -n <start>,<end>p: startLine is the 1-based line to start at "
+        + "and endLine the last line to include (omit endLine to read to the end of the file); "
+        + "startLine wins over offset, and limit still caps the number of characters returned. "
+        + "When the result is cut short, it ends with a truncation trailer that names the line the "
+        + "cut fell on and the next offset or startLine to continue from, so the continuation can "
+        + "be aimed at a line in a file with long lines.")
+    public String readFile(String relativePath, Integer offset, Integer limit,
+                           Integer startLine, Integer endLine) {
         try {
             Path p = resolveSafe(relativePath);
             if (!Files.isRegularFile(p)) return "Not a regular file";
@@ -73,6 +79,7 @@ public class FileTools {
             int max = limit == null ? 100_000 : limit;
             if (start < 0) return "Error: offset must not be negative";
             if (max <= 0) return "Error: limit must be positive";
+            if (startLine != null) return readLines(p, startLine, endLine, max);
             try (Reader reader = Files.newBufferedReader(p)) {
                 char[] buf = new char[8192];
                 // Read (not skip) up to the offset: counting the newlines passed is what lets
@@ -115,6 +122,40 @@ public class FileTools {
         } catch (Exception e) {
             return "Error: " + e.getMessage();
         }
+    }
+
+    /**
+     * The line-addressed half of {@link #readFile}: returns lines {@code startLine} to
+     * {@code endLine} (both inclusive, 1-based), joined by newlines, cut at {@code max}
+     * characters with a trailer naming the line to continue from.
+     */
+    private String readLines(Path p, int startLine, Integer endLine, int max) throws IOException {
+        if (startLine < 1) return "Error: startLine must be at least 1";
+        if (endLine != null && endLine < startLine) return "Error: endLine must not be before startLine";
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader reader = Files.newBufferedReader(p)) {
+            String text;
+            int line = 0;
+            while ((text = reader.readLine()) != null) {
+                line++;
+                if (line < startLine) continue;
+                if (endLine != null && line > endLine) break;
+                int sep = out.length() == 0 ? 0 : 1;
+                if (out.length() + sep + text.length() > max) {
+                    if (out.length() == 0) {
+                        // The first selected line alone is longer than the limit.
+                        return text.substring(0, max) + "\n[... truncated at char " + max
+                            + " of line " + line + "]";
+                    }
+                    out.append("\n[... truncated at line ").append(line - 1)
+                        .append(", continue with startLine=").append(line).append(']');
+                    return out.toString();
+                }
+                if (sep == 1) out.append('\n');
+                out.append(text);
+            }
+        }
+        return out.toString();
     }
 
     @Tool(description = "Write or overwrite a text file under the allowed base path. Relative path only.")

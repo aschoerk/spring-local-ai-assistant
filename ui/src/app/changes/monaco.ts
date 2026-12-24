@@ -21,6 +21,10 @@ export interface MonacoModel {
 export interface MonacoDiffEditor {
   updateOptions(options: Record<string, unknown>): void;
   setModel(model: { original: MonacoModel; modified: MonacoModel }): void;
+  /** Scrolls to the first change (IDiffEditor, since Monaco 0.43). */
+  revealFirstDiff?(): void;
+  /** Fires once the diff for the current models has been computed. */
+  onDidUpdateDiff?(listener: () => void): { dispose(): void };
   dispose(): void;
 }
 
@@ -37,6 +41,33 @@ export const monacoHandles: {
   originalModel: MonacoModel | null;
   modifiedModel: MonacoModel | null;
 } = { editor: null, originalModel: null, modifiedModel: null };
+
+/**
+ * Set while a freshly set model waits for its diff to be computed, so the editor can
+ * then scroll to the first change.
+ */
+let revealPending = false;
+
+function revealFirstDiffNow(): void {
+  if (!revealPending) return;
+  revealPending = false;
+  monacoHandles.editor?.revealFirstDiff?.();
+}
+
+/**
+ * Scrolls the diff editor to the first change. Monaco computes the diff of newly set
+ * models asynchronously, so the scroll waits for `onDidUpdateDiff`; the timer covers
+ * an editor that does not fire that event.
+ */
+export function revealFirstDiff(): void {
+  revealPending = true;
+  setTimeout(() => revealFirstDiffNow(), 400);
+}
+
+/** Wires the diff-computed event of a freshly created editor to the pending scroll. */
+export function watchDiffUpdates(editor: MonacoDiffEditor): void {
+  editor.onDidUpdateDiff?.(() => revealFirstDiffNow());
+}
 
 /**
  * Renders are queued so two quick clicks cannot interleave: each one waits for the

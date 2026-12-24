@@ -172,6 +172,12 @@ test('Stop aborts a pending stream and keeps the bubble', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0);
 
+  // The two buttons are stacked: Steer on top, both in the same column.
+  const steerBox = await page.getByRole('button', { name: 'Steer' }).boundingBox();
+  const stopBox = await page.getByRole('button', { name: 'Stop' }).boundingBox();
+  expect(steerBox.y + steerBox.height).toBeLessThanOrEqual(stopBox.y);
+  expect(Math.abs(steerBox.x - stopBox.x)).toBeLessThanOrEqual(1);
+
   await page.getByRole('button', { name: 'Stop' }).click();
   await expect(page.locator('#messages .md').last()).toContainText('(stopped)');
   await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden();
@@ -449,6 +455,67 @@ test('the dragged sizes of the chat list, thread frame and message box survive a
   await expect.poll(() => widthOf('textarea')).toBe(before.input.w);
   await expect.poll(() => heightOf('textarea')).toBe(before.input.h);
   expect(await stored()).toEqual(before);
+});
+
+test('the send button follows the message box when it is resized and stays on screen', async ({
+  page,
+}) => {
+  const state = createState();
+  await mockApi(page, state);
+  await page.goto('/');
+  await waitForApp(page);
+
+  const textarea = page.locator('textarea').first();
+  const send = page.getByRole('button', { name: 'Send' });
+  const edges = async (locator) => {
+    const b = await locator.boundingBox();
+    return { left: Math.round(b.x), right: Math.round(b.x + b.width), width: Math.round(b.width) };
+  };
+  const dragCorner = async (dx) => {
+    await textarea.scrollIntoViewIfNeeded();
+    const b = await textarea.boundingBox();
+    await page.mouse.move(b.x + b.width - 4, b.y + b.height - 4);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width - 4 + dx, b.y + b.height - 4, { steps: 8 });
+    await page.mouse.up();
+  };
+
+  // Dragged 200px narrower, the box and the button move together: the button keeps its
+  // distance to the box and its own place in the row.
+  await textarea.scrollIntoViewIfNeeded();
+  const boxBefore = await edges(textarea);
+  const sendBefore = await edges(send);
+  await dragCorner(-200);
+  await expect
+    .poll(async () => Math.abs((await edges(textarea)).width - (boxBefore.width - 200)))
+    .toBeLessThanOrEqual(2);
+  await expect
+    .poll(async () => Math.abs((await edges(send)).left - (sendBefore.left - 200)))
+    .toBeLessThanOrEqual(2);
+
+  // Dragged far wider than the column, the box stops where the assistant's messages end:
+  // the button's right edge lines up with the right edge of the thread frame.
+  const frame = page.locator('.resize').first();
+  await dragCorner(600);
+  await expect(send).toBeVisible();
+  const boxWide = await edges(textarea);
+  const sendWide = await edges(send);
+  const frameWide = await edges(frame);
+  expect(sendWide.left).toBeGreaterThanOrEqual(boxWide.right);
+  expect(Math.abs(sendWide.right - frameWide.right)).toBeLessThanOrEqual(2);
+
+  // The limit follows the frame: dragged wider, the box may grow with it.
+  const frameBox = await frame.boundingBox();
+  await page.mouse.move(frameBox.x + frameBox.width - 4, frameBox.y + frameBox.height - 4);
+  await page.mouse.down();
+  await page.mouse.move(frameBox.x + frameBox.width - 4 + 300, frameBox.y + frameBox.height - 4, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await dragCorner(400);
+  const frameWider = await edges(frame);
+  const sendWider = await edges(send);
+  expect(Math.abs(sendWider.right - frameWider.right)).toBeLessThanOrEqual(2);
 });
 
 test('the chat list width is clamped to its bounds and ignored below md', async ({ page }) => {
