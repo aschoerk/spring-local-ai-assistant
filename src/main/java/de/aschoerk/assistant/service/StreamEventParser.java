@@ -7,6 +7,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -53,6 +55,21 @@ final class StreamEventParser {
                 String reasoning = node.path("delta").asText("");
                 if (!reasoning.isEmpty()) {
                     listener.onEvent("thinking", Map.of("text", reasoning));
+                    LoopDetector.Finding loop = round.loop.accept(reasoning);
+                    if (loop != null) {
+                        LOG.warn("Reasoning looks degenerate after {} word(s) "
+                                + "({}, streak={}, distinctRatio={}): {}",
+                            loop.words(), loop.reason(), loop.streak(),
+                            String.format(Locale.ROOT, "%.2f", loop.distinctRatio()),
+                            loop.sample());
+                        Map<String, Object> loopEvent = new LinkedHashMap<>();
+                        loopEvent.put("reason", loop.reason());
+                        loopEvent.put("words", loop.words());
+                        loopEvent.put("streak", loop.streak());
+                        loopEvent.put("distinctRatio", loop.distinctRatio());
+                        loopEvent.put("sample", loop.sample());
+                        listener.onEvent("loop", loopEvent);
+                    }
                 }
             }
             case "response.output_text.delta" -> {

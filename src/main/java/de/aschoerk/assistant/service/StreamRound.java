@@ -13,6 +13,11 @@ final class StreamRound {
 
     final StringBuilder text = new StringBuilder();
     /**
+     * Watches this round's reasoning for degenerate repetition. One per round, so a loop
+     * in an earlier round does not make a later one look degenerate.
+     */
+    final LoopDetector loop = new LoopDetector();
+    /**
      * The tool calls of this round, in stream order. The key only orders them; which draft
      * an event belongs to is decided by the provider's item id, because llama-server sends
      * no {@code output_index} at all (see {@link #draftForItemId(String, Integer)}).

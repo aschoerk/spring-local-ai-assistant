@@ -86,6 +86,12 @@ public class AppProperties {
     private int roundLimitTimeoutSeconds = 120;
 
     /**
+     * How long the loop-notice question waits for an answer. Without an answer the model
+     * is not told that its reasoning repeated itself.
+     */
+    private int loopNoticeTimeoutSeconds = 120;
+
+    /**
      * Directory that holds the settings files (and usually the chat database and the
      * logs). The file and shell tools can neither read nor write it, so the API key in
      * {@code ai-settings.json} never reaches the model.
@@ -195,6 +201,11 @@ public class AppProperties {
     public void setRoundLimitExtraRounds(int roundLimitExtraRounds) {
         this.roundLimitExtraRounds = roundLimitExtraRounds;
     }
+    public int getLoopNoticeTimeoutSeconds() { return loopNoticeTimeoutSeconds; }
+    public void setLoopNoticeTimeoutSeconds(int loopNoticeTimeoutSeconds) {
+        this.loopNoticeTimeoutSeconds = loopNoticeTimeoutSeconds;
+    }
+
     public int getRoundLimitTimeoutSeconds() { return roundLimitTimeoutSeconds; }
     public void setRoundLimitTimeoutSeconds(int roundLimitTimeoutSeconds) {
         this.roundLimitTimeoutSeconds = roundLimitTimeoutSeconds;

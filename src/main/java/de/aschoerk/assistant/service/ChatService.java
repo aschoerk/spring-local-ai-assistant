@@ -67,6 +67,7 @@ public class ChatService {
     private final ModelCapabilityService capabilities;
     private final AppProperties props;
     private final RoundLimitService roundLimit;
+    private final LoopNoticeService loopNotice;
     private final SteerService steers;
 
     public ChatService(LlmSettingsService settings,
@@ -77,6 +78,7 @@ public class ChatService {
                        AppProperties props,
                        ModelCapabilityService capabilities,
                        RoundLimitService roundLimit,
+                       LoopNoticeService loopNotice,
                        SteerService steers) {
         this.settings = settings;
         this.tools = tools;
@@ -84,6 +86,7 @@ public class ChatService {
         this.capabilities = capabilities;
         this.props = props;
         this.roundLimit = roundLimit;
+        this.loopNotice = loopNotice;
         this.steers = steers;
         this.http = http;
         this.streamClient = new ResponsesStreamClient(http, new StreamEventParser(),
@@ -293,6 +296,16 @@ public class ChatService {
             totals.add(round);
             answer.append(round.text);
             media.addAll(round.media);
+
+            // The reasoning of this round repeated itself. Whether the model is told is the
+            // user's call; a granted notice goes into the steer queue, so it reaches the
+            // model the same way a steer does and needs no replay logic of its own.
+            LoopDetector.Finding loop = round.loop.finding();
+            if (loop != null && loopNotice.askToNotify(events, loop)) {
+                String notice = LoopNoticeService.noticeText(loop);
+                steers.steer(conversationId, notice);
+                LOG.info("Loop notice queued for round {}: {}", step + 1, Texts.abbreviate(notice));
+            }
 
             if (round.toolCalls.isEmpty()) {
                 // A steer that arrived while the model was writing its answer still has to

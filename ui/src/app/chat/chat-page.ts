@@ -44,6 +44,15 @@ export interface ChatTool {
   open: boolean;
 }
 
+/**
+ * One step of the reasoning process in the order it happened: a piece of the reasoning
+ * text, or a tool call the model made between two pieces. The thinking window renders
+ * these in sequence, so a tool call sits where the model actually called it.
+ */
+export type ChatSegment =
+  | { kind: 'thinking'; text: string }
+  | { kind: 'tool'; tool: ChatTool };
+
 /** One message of the thread, stored or still streaming. */
 export interface ChatMessage {
   id: number;
@@ -51,6 +60,8 @@ export interface ChatMessage {
   role: string;
   content: string;
   thinking: string;
+  /** Reasoning and tool calls in the order they arrived. */
+  timeline: ChatSegment[];
   tools: ChatTool[];
   requests: unknown[];
   responseMeta: { status?: number; headers?: unknown } | null;
@@ -579,6 +590,30 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
     return text.length > 90 ? text.slice(0, 87) + '…' : text;
   }
 
+  /**
+   * The complete tool arguments, pretty-printed when they are JSON.
+   *
+   * The thinking window shows the request the model sent, so nothing is cut off here.
+   * The result is cached by the raw argument text: the window re-renders on every
+   * streamed delta and the arguments of a finished call never change.
+   */
+  prettyArgs(args: string | undefined): string {
+    if (!args) return '(no arguments)';
+    const cached = this.argsCache.get(args);
+    if (cached !== undefined) return cached;
+    let text = String(args);
+    try {
+      text = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      // not JSON — show the raw arguments as they arrived
+    }
+    if (this.argsCache.size > 200) this.argsCache.clear();
+    this.argsCache.set(args, text);
+    return text;
+  }
+
+  private readonly argsCache = new Map<string, string>();
+
   // ------------------------------------------------------------- Markdown
 
   /**
@@ -879,13 +914,8 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
       }
       this.activeKey = data.id;
       this.streaming.set(this.isStreaming());
-      const stored: ChatMessage[] = (data.messages || []).map((m) => ({
-        id: this.nextId++,
-        dbId: m.id,
-        role: m.role,
-        content: m.content,
-        thinking: '',
-        tools: (m.toolCalls || []).map((t, i) => ({
+      const stored: ChatMessage[] = (data.messages || []).map((m) => {
+        const tools: ChatTool[] = (m.toolCalls || []).map((t, i) => ({
           key: (t.id || t.name || 'tool') + '-' + i,
           id: t.id,
           name: t.name || 'tool',
@@ -896,21 +926,32 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
           result: (t.ok === false ? '⚠️ ' : '') + (t.result || ''),
           durationMs: t.durationMs ?? null,
           open: false,
-        })),
-        requests: [],
-        responseMeta: null,
-        rawResponses: [],
-        streaming: false,
-        done: true,
-        edited: false,
-        model: m.model ?? null,
-        promptTokens: m.promptTokens ?? null,
-        completionTokens: m.completionTokens ?? null,
-        cacheReadTokens: m.cacheReadTokens ?? null,
-        costUsd: m.costUsd ?? null,
-        costSource: null,
-        attachments: m.attachments || [],
-      }));
+        }));
+        return {
+          id: this.nextId++,
+          dbId: m.id,
+          role: m.role,
+          content: m.content,
+          thinking: '',
+          // The reasoning text of a stored answer is not kept; its timeline holds the
+          // tool calls in the order the server recorded them.
+          timeline: tools.map((tool) => ({ kind: 'tool' as const, tool })),
+          tools,
+          requests: [],
+          responseMeta: null,
+          rawResponses: [],
+          streaming: false,
+          done: true,
+          edited: false,
+          model: m.model ?? null,
+          promptTokens: m.promptTokens ?? null,
+          completionTokens: m.completionTokens ?? null,
+          cacheReadTokens: m.cacheReadTokens ?? null,
+          costUsd: m.costUsd ?? null,
+          costSource: null,
+          attachments: m.attachments || [],
+        };
+      });
       // A run that is still going for this chat is shown on top of the stored messages,
       // so switching back to it resumes the view of the answer.
       const run = this.runs[data.id];
@@ -1015,6 +1056,7 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
         role: 'user',
         content: text,
         thinking: '',
+        timeline: [],
         tools: [],
         requests: [],
         responseMeta: null,
@@ -1056,6 +1098,7 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
       role: 'user',
       content: text,
       thinking: '',
+      timeline: [],
       tools: [],
       requests: [],
       responseMeta: null,
@@ -1077,6 +1120,7 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
       role: 'assistant',
       content: '',
       thinking: '',
+      timeline: [],
       tools: [],
       requests: [],
       responseMeta: null,
@@ -1280,14 +1324,24 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
         // The provider's raw SSE stream of this round.
         msg.rawResponses.push(payload);
         break;
-      case 'thinking':
-        msg.thinking += str(payload['text']);
+      case 'thinking': {
+        const text = str(payload['text']);
+        msg.thinking += text;
+        // Consecutive reasoning deltas form one segment; a tool call in between starts a
+        // new one, so the timeline keeps the order the model produced.
+        const last = msg.timeline[msg.timeline.length - 1];
+        if (last && last.kind === 'thinking') {
+          last.text += text;
+        } else {
+          msg.timeline.push({ kind: 'thinking', text });
+        }
         break;
+      }
       case 'delta':
         msg.content += str(payload['text']);
         break;
-      case 'tool-call':
-        msg.tools.push({
+      case 'tool-call': {
+        const tool: ChatTool = {
           key: (str(payload['id']) || str(payload['name'])) + '-' + msg.tools.length,
           id: str(payload['id']) || undefined,
           name: str(payload['name']) || 'tool',
@@ -1298,8 +1352,11 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
           result: '',
           durationMs: null,
           open: false,
-        });
+        };
+        msg.tools.push(tool);
+        msg.timeline.push({ kind: 'tool', tool });
         break;
+      }
       case 'shell-approval':
         this.showApproval(payload as unknown as ApprovalPayload);
         break;

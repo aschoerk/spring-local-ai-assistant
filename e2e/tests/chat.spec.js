@@ -250,6 +250,7 @@ test('thinking and tool calls are rendered and can be expanded', async ({ page }
         event: 'tool-result',
         data: { id: 'call-1', ok: true, result: 'a.txt\nb.txt', durationMs: 42 },
       },
+      { event: 'thinking', data: { text: '\nlet me think again' } },
       { event: 'delta', data: { text: 'Done.' } },
       {
         event: 'done',
@@ -279,7 +280,7 @@ test('thinking and tool calls are rendered and can be expanded', async ({ page }
   const thinking = vis(page.locator('#messages details'));
   await expect(thinking).toBeVisible();
   await expect(thinking.locator('summary')).toHaveText('Thinking…');
-  await expect(thinking.locator('pre')).toHaveText('let me think');
+  await expect(thinking.locator('pre')).toContainText('let me think');
 
   // The thinking window shows the reasoning full screen and closes again. Its button is
   // in the details body, so the block has to be expanded first.
@@ -289,18 +290,37 @@ test('thinking and tool calls are rendered and can be expanded', async ({ page }
   await expect(thinking.locator('pre')).toBeVisible();
   await thinking.getByTitle('Open thinking window').click();
   await expect(thinkingWindow).toBeVisible();
-  await expect(thinkingWindow.locator('pre')).toHaveText('let me think');
+
+  // The window keeps the order the events arrived in: reasoning, the tool call, then
+  // the reasoning that followed it. The request is shown complete, the response folded.
+  const steps = thinkingWindow.locator('pre.thinking-segment, .tool-step');
+  await expect(steps).toHaveCount(3);
+  await expect(steps.nth(0)).toHaveClass(/thinking-segment/);
+  await expect(steps.nth(0)).toHaveText('let me think');
+  await expect(steps.nth(1)).toHaveClass(/tool-step/);
+  await expect(steps.nth(2)).toHaveClass(/thinking-segment/);
+  await expect(steps.nth(2)).toHaveText(/let me think again/);
+  const step = steps.nth(1);
+  await expect(step.locator('code')).toHaveText('listFiles');
+  await expect(step.locator('pre.tool-arguments')).toHaveText('{\n  "path": "/tmp"\n}');
+  const response = step.locator('details.tool-response');
+  await expect(response).not.toHaveAttribute('open', '');
+  await expect(response.locator('pre.tool-result')).toBeHidden();
+  await response.locator('summary').click();
+  await expect(response.locator('pre.tool-result')).toContainText('a.txt');
+
   await thinkingWindow.getByRole('button').click();
   await expect(thinkingWindow).toBeHidden();
 
-  // Tool call box with name, summary and duration.
-  const toolBox = page.locator('#messages').getByText('listFiles');
-  await expect(toolBox).toBeVisible();
-  await expect(page.locator('#messages').getByText('path="/tmp"')).toBeVisible();
-  await expect(page.locator('#messages').getByText('42 ms')).toBeVisible();
+  // Tool call box with name, summary and duration. The name also appears inside the
+  // (hidden) thinking window, so the assertions stay inside the tool list button.
+  const toolButton = page.locator('#messages').getByRole('button', { name: /listFiles/ });
+  await expect(toolButton).toBeVisible();
+  await expect(toolButton).toContainText('listFiles');
+  await expect(toolButton).toContainText('path="/tmp"');
+  await expect(toolButton).toContainText('42 ms');
 
   // Expanding the tool shows its result.
-  const toolButton = page.locator('#messages').getByRole('button', { name: /listFiles/ });
   await toolButton.click();
   await expect(toolButton.locator('xpath=following-sibling::pre')).toContainText('a.txt');
 });
